@@ -19,6 +19,9 @@ gui/test-results/
 gui/e2e/.fixtures/
 gui/.tsbuild/
 
+## Python bytecode, written beside the documentation scripts their tests import
+__pycache__/
+
 ## tools/pbix-extract (standalone C tool, built out of tree)
 tools/pbix-extract/build/
 tools/pbix-extract/build-asan/
