@@ -70,8 +70,8 @@ jobs:
           SQLFLOW_PBIX_EXTRACT: ${{ github.workspace }}/tools/pbix-extract/build/pbix-extract
         run: dotnet test --no-build -c Release --verbosity normal
 
-  # The chat's answer reading, result charting and report naming are plain GUI modules with suites of their
-  # own, run by Node's test runner on the sources as they are, so the job installs nothing.
+  # The GUI's plain modules have suites of their own, run by Node's test runner on the sources as they are. The packages
+  # are installed for the test that runs one: what a page's polling gate does rests on TanStack's own query client.
   gui-unit:
     runs-on: ubuntu-latest
     steps:
@@ -81,6 +81,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: gui/package-lock.json
+
+      - name: Install the GUI's packages
+        working-directory: gui
+        run: npm ci
 
       - name: Unit test the GUI
         working-directory: gui
