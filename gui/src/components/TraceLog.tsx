@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Check, CheckCircle2, CircleAlert, Copy, Download, Eraser, Loader2, Maximize2, OctagonAlert, Radio, TriangleAlert,
+  Check, CheckCircle2, CircleAlert, Copy, Download, Eraser, Loader2, Maximize2, OctagonAlert, Radio, TriangleAlert, Unplug,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -52,8 +52,24 @@ function fmtTime(value: string | null): string {
   return value ? parseUtc(value).toISOString().slice(11, 23) : "-";
 }
 
-/** The live/complete/failed pill for a trace panel header. */
-function StatusPill({ connected, ended, failed }: { connected: boolean; ended: boolean; failed: boolean }) {
+/**
+ * The live/complete/failed pill for a trace panel header; "not live", with why on hover, once the live stream was refused
+ * for good (the run is gone, or no longer this person's to read): the lines shown stay, and none follow.
+ */
+function StatusPill({ connected, ended, failed, refused }: { connected: boolean; ended: boolean; failed: boolean; refused: string | null }) {
+  if (refused !== null && !ended) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground"
+        title={refused}
+        data-testid="trace-not-live"
+      >
+        <Unplug className="size-3.5 shrink-0" />
+        not live
+      </span>
+    );
+  }
+
   if (ended) {
     return (
       <span
@@ -81,6 +97,10 @@ function StatusPill({ connected, ended, failed }: { connected: boolean; ended: b
   );
 }
 
+/** How a tool in the panel header is drawn: a small ghost icon and label, a link an owner adds among them included. */
+export const TRACE_HEADER_ACTION =
+  "inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+
 /** A small ghost icon+label button for the panel header (copy, download, clear). */
 function HeaderButton({
   icon: Icon, label, onClick, disabled, "data-testid": testId,
@@ -97,7 +117,7 @@ function HeaderButton({
       onClick={onClick}
       disabled={disabled}
       data-testid={testId}
-      className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+      className={TRACE_HEADER_ACTION}
     >
       <Icon className="size-3.5 shrink-0" />
       {label}
@@ -292,10 +312,14 @@ function TraceRow({ line, separated }: { line: TraceLine; separated: boolean }) 
  *
  * Held in the workbench's trace tray, the log reports whether it has ended, how, and its current group's problems
  * (Clear notwithstanding), which the title bar's trace indicator shows while the log is out of view.
+ *
+ * `actions` go at the head of the header's tools: what the owner leads from the trace to (a run's page, say), drawn as
+ * {@link TRACE_HEADER_ACTION} draws a tool, so a trace shown away from its subject can still reach it.
  */
 export function TraceLog({
   lines,
   connected,
+  refused = null,
   ended,
   failed,
   currentGroup,
@@ -303,11 +327,15 @@ export function TraceLog({
   fileName,
   emptyLive = "Waiting for the first line…",
   emptyEnded = "No trace to show.",
+  actions,
 }: {
   lines: TraceLine[];
   connected: boolean;
+  /** Why the live stream stopped for good, when it did (the hooks' `refused`): the pill says "not live" with it. */
+  refused?: string | null;
   ended: boolean;
   failed: boolean;
+  actions?: ReactNode;
   currentGroup?: string;
   /** The whole trace as plain text, called on a click (never per render). It can reach past the lines on screen: a
    * run's trace fetches the complete document its server renders. */
@@ -425,6 +453,7 @@ export function TraceLog({
           {visible.length} line{visible.length === 1 ? "" : "s"}
         </span>
         <div className="flex items-center gap-1">
+          {actions}
           {problems.length > 0 ? (
             <button
               type="button"
@@ -462,7 +491,7 @@ export function TraceLog({
             disabled={visible.length === 0}
             data-testid="trace-clear"
           />
-          <StatusPill connected={connected} ended={ended} failed={failed} />
+          <StatusPill connected={connected} ended={ended} failed={failed} refused={refused} />
         </div>
       </div>
 

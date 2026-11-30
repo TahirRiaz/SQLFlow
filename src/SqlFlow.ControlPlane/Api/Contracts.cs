@@ -1,4 +1,6 @@
-﻿using SqlFlow.Core.Runs;
+﻿using System.Text.Json;
+using SqlFlow.Catalog;
+using SqlFlow.Core.Runs;
 
 namespace SqlFlow.ControlPlane.Api;
 
@@ -52,32 +54,52 @@ public sealed record GitRevisionDto(
     string Message);
 
 /// <summary>
-/// One database object's DDL at the two ends of a window: what the snapshot repository held before the window
-/// opened (<c>Before</c>) and what it holds now (<c>After</c>), so a reader sees the net change rather than
-/// replaying one commit at a time.
+/// One database object at the two ends of a window: how it stood before the window opened and how it stands now, so a
+/// reader sees the net change rather than replaying one change at a time. <c>Origin</c> says which history answered.
 ///
-/// A null <c>Before</c> revision means the repository has no commit at or before the window start (the history
-/// begins inside the window), and a null text on either side means the object's file was absent at that
-/// revision: no <c>BeforeText</c> is an object added during the window, no <c>AfterText</c> one dropped in it.
-/// <c>Truncated</c> says at least one side was cut at the inline limit, so a clipped script is never mistaken
-/// for the whole of it.
+/// For a <c>Snapshot</c> change the two sides are the object's DDL as the snapshot repository held it: a null
+/// <c>Before</c> revision means the repository has no commit at or before the window start (the history begins inside
+/// the window), and <c>After</c> is the commit it holds now. For a <c>Sync</c> change both revisions are null and the
+/// two sides are the object's columns, one line each (<c>[name] type NULL</c>): now as the catalog last read them, and
+/// before as they stood ahead of the first change the catalog recorded in the window. <c>Path</c> is the object's file
+/// in the snapshot repository, or its qualified name.
+///
+/// A null text on either side means the object was absent there: no <c>BeforeText</c> is an object added during the
+/// window, no <c>AfterText</c> one dropped in it (or, for a sync change, one the catalog no longer holds columns of).
+/// <c>Truncated</c> says at least one side was cut at the inline limit, so a clipped script is never mistaken for the
+/// whole of it.
 /// </summary>
 public sealed record SchemaObjectCompareDto(
     string Path,
     GitRevisionDto? Before,
-    GitRevisionDto After,
+    GitRevisionDto? After,
     string? BeforeText,
     string? AfterText,
     int LinesAdded,
     int LinesDeleted,
-    bool Truncated);
+    bool Truncated,
+    string Origin);
 
-/// <summary>One object a source-control snapshot found added, changed, or dropped, as the schema-history feed
-/// returns it. <c>CommitSha</c> links the row to the commit that carries the diff.</summary>
+/// <summary>One column a sync change found added, dropped or changed: its type, nullability and 1-based place before
+/// (<c>From</c>, null for an added column) and now (<c>To</c>, null for a dropped one).</summary>
+public sealed record SchemaChangeColumnDto(
+    string Name,
+    string ChangeType,
+    string? FromType,
+    string? ToType,
+    bool? FromNullable,
+    bool? ToNullable,
+    int? FromOrdinal,
+    int? ToOrdinal);
+
+/// <summary>One object found added, changed, or dropped, as the schema-history feed returns it. <c>Origin</c> says what
+/// found it: <c>Snapshot</c>, a source-control run, whose <c>CommitSha</c> links the row to the commit that carries the
+/// diff; or <c>Sync</c>, the catalog's own read of the object's columns (<c>ObjectKey</c>), whose <c>Columns</c> are the
+/// ones that moved. <c>RunId</c> is the run that found it, null for a change a repository sync found.</summary>
 public sealed record SchemaChangeDto(
     long Id,
     Guid RepoId,
-    Guid RunId,
+    Guid? RunId,
     Guid? PipelineId,
     string Database,
     string Category,
@@ -85,7 +107,68 @@ public sealed record SchemaChangeDto(
     string Name,
     string ChangeType,
     string? CommitSha,
-    DateTime OccurredUtc);
+    DateTime OccurredUtc,
+    string Origin,
+    string? ObjectKey,
+    IReadOnlyList<SchemaChangeColumnDto> Columns);
+
+/// <summary>A stored value a refused type change found that does not convert, with how many rows hold it.</summary>
+public sealed record TypeChangeSampleDto(string Value, long Rows);
+
+/// <summary>
+/// One change to the type of an existing column, as a run reported it (<see cref="CatalogColumnTypeChange"/>): the
+/// object (<c>ObjectKey</c>, the catalog key its columns and lineage are keyed by) and the table as the run named it, the
+/// layer (<c>target</c> or <c>view</c>), the column, the types it was from and to, the tier (<c>Widening</c>,
+/// <c>CheckedConversion</c>, <c>Manual</c>) and the outcome (<c>Applied</c>, <c>Pending</c>, <c>Refused</c>,
+/// <c>Manual</c>, <c>KeptWider</c>, <c>Planned</c>, <c>Resumed</c>, <c>RolledBack</c>). <c>NeedsAttention</c> is true for
+/// an outcome an operator has to act on (pending an opt-in, refused, manual, rolled back), the ones that end the run with
+/// a warning. A refusal carries how many stored values do not convert and a sample of them; a manual change carries the
+/// steps to make it by hand; <c>Message</c> explains it in full. <c>OccurredUtc</c> is when the run reported it (its end),
+/// <c>RequestedBy</c> who asked for the run.
+/// </summary>
+public sealed record ColumnTypeChangeDto(
+    long Id,
+    Guid RunId,
+    Guid PipelineId,
+    string ObjectKey,
+    string Table,
+    string Layer,
+    string Column,
+    string FromType,
+    string ToType,
+    string Tier,
+    string Status,
+    bool NeedsAttention,
+    bool RewritesTable,
+    bool IsKey,
+    string? RequiresOptIn,
+    long? Rows,
+    long? FailingValues,
+    IReadOnlyList<TypeChangeSampleDto> Sample,
+    string Message,
+    IReadOnlyList<string> ManualSteps,
+    DateTime OccurredUtc,
+    string? RequestedBy)
+{
+    private static readonly JsonSerializerOptions StoredJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>The row as the API serves it: its stored sample and steps read back from their JSON, and whether its
+    /// outcome needs an operator by the rule the engine warns by (TypeChangeReport in SqlFlow.Core).</summary>
+    public static ColumnTypeChangeDto From(CatalogColumnTypeChange row)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var needsAttention = Enum.TryParse<SqlFlow.Core.Model.TypeChangeStatus>(row.Status, ignoreCase: false, out var status)
+            && SqlFlow.Core.Model.TypeChangeReport.StatusNeedsAttention(status);
+        return new ColumnTypeChangeDto(
+            row.Id, row.RunId, row.PipelineId, row.ObjectKey, row.TableName, row.Layer, row.ColumnName,
+            row.FromType, row.ToType, row.Tier, row.Status, needsAttention, row.RewritesTable, row.IsKey,
+            row.RequiresOptIn, row.Rows, row.FailingValues,
+            row.SampleJson is null ? [] : JsonSerializer.Deserialize<List<TypeChangeSampleDto>>(row.SampleJson, StoredJson) ?? [],
+            row.Message,
+            row.ManualStepsJson is null ? [] : JsonSerializer.Deserialize<List<string>>(row.ManualStepsJson, StoredJson) ?? [],
+            row.OccurredUtc, row.RequestedBy);
+    }
+}
 
 /// <summary>One tracked database's change tally over the requested window, and when it last changed.</summary>
 public sealed record SchemaChangeDatabaseDto(

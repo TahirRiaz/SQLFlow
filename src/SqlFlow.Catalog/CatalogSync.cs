@@ -54,6 +54,9 @@ public sealed record CatalogSyncResult
 
     /// <summary>Schema differences recorded from source-control runs in this pass.</summary>
     public int SchemaChangesAdded { get; init; }
+
+    /// <summary>Changes to existing columns' types recorded from the runs of this pass.</summary>
+    public int TypeChangesAdded { get; init; }
     public bool LineageConnected { get; init; }
 
     /// <summary>The documents the registered sync extensions reconciled beside the flows, tallied across every
@@ -69,7 +72,12 @@ public sealed record CatalogSyncResult
 /// <summary>The per-pass tally of run artifacts and the drill-down detail rows projected from them.</summary>
 internal readonly record struct RunSyncTally(
     int Added, int Skipped, int Failed, int Files, int Assertions, int Statements, int Events, int SurrogateKeys, int Metrics,
-    int SchemaChanges);
+    int SchemaChanges, int TypeChanges);
+
+/// <summary>The drill-down detail rows projected from one run, by table.</summary>
+internal readonly record struct RunDetailTally(
+    int Files, int Assertions, int Statements, int Events, int SurrogateKeys, int Metrics, int SchemaChanges,
+    int TypeChanges);
 
 /// <summary>What a per-run write-back did to the flow's pipeline row.</summary>
 public enum PipelineChange
@@ -94,6 +102,9 @@ public sealed record RecordRunResult
 
     /// <summary>Schema differences recorded from source-control runs in this pass.</summary>
     public int SchemaChangesAdded { get; init; }
+
+    /// <summary>Changes to existing columns' types the run reported.</summary>
+    public int TypeChangesAdded { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
@@ -172,6 +183,14 @@ public sealed class CatalogSync
         _extensions = [.. extensions];
         _moduleDatabases = [.. moduleDatabases];
     }
+
+    /// <summary>
+    /// Whether a run of <paramref name="flowKind"/> keeps its result object on its row (<see cref="CatalogRun.ResultJson"/>)
+    /// when it is recorded from its artifact: a kind a host registered, whose run page and run lists read what it did from
+    /// there, as for a run the queue completed (the control plane's dispatch ledger asks the same of its loader). A
+    /// built-in kind's result is projected into the run's typed columns and detail rows instead.
+    /// </summary>
+    private bool RecordsResult(string flowKind) => _documents.FindKind(flowKind) is not null;
 
     /// <summary>Whether any sync extension is registered, so a caller reports the document tally only when there is one.</summary>
     public bool HasExtensions => _extensions.Count > 0;
@@ -276,7 +295,7 @@ public sealed class CatalogSync
             .Select(r => r.SubscriberInputHash)
             .FirstOrDefaultAsync(ct).ConfigureAwait(false);
 
-        var (runs, runsSkipped, runsFailed) = await PrepareRunsAsync(root, repoId, knownRunIds, warnings, ct).ConfigureAwait(false);
+        var (runs, runsSkipped, runsFailed) = await PrepareRunsAsync(root, repoId, knownRunIds, RecordsResult, warnings, ct).ConfigureAwait(false);
         try
         {
             // The lineage recompute gate: recompute only when an input of the graph could have changed. The
@@ -290,7 +309,12 @@ public sealed class CatalogSync
             // side is an input too: an edited subscribers.yaml, a committed report specification, or a report
             // uploaded to the semantic layer changes the fingerprint without touching any flow.
             var anyExcluded = collected.Flows.Count != flows.Count;
-            var lineageNeeded = forceLineage || includeDerived || anyExcluded || runs.Count > 0
+
+            // A lineage description left out of the flow set (it has the name of a flow that runs, or of another
+            // description) is no pipeline, so no content hash speaks for it. While the estate holds one, lineage is
+            // computed, so the finding that says why it was left out is reported until the document is renamed.
+            var descriptionLeftOut = collected.Descriptions.Count != collected.Flows.Count(f => f.IsLineageDescription);
+            var lineageNeeded = forceLineage || includeDerived || anyExcluded || descriptionLeftOut || runs.Count > 0
                 || !string.Equals(storedSubscriberHash, collected.SubscriberInputHash, StringComparison.Ordinal)
                 || LineageInputsChanged(pipelines, anyUnreadable, storedActiveHashes)
                 || await ExtensionLineageInputsChangedAsync(context, repoId, root, ct).ConfigureAwait(false);
@@ -319,6 +343,13 @@ public sealed class CatalogSync
                     foreach (var warning in report.Warnings)
                     {
                         warnings.Add($"lineage: {warning}");
+                    }
+
+                    // What a lineage description says that could not be used. Reported apart from the lineage above,
+                    // which no description can change.
+                    foreach (var finding in report.Described.Warnings)
+                    {
+                        warnings.Add($"described lineage: {finding}");
                     }
                 }
                 catch (Exception ex) when (ex is SqlFlow.Core.SqlFlowException or IOException or InvalidOperationException)
@@ -350,9 +381,9 @@ public sealed class CatalogSync
                 var scheduleWarnings = new List<string>();
                 var stageable = await DropSchedulesNamedByApiAsync(context, repoId, schedules, scheduleWarnings, ct).ConfigureAwait(false);
 
-                await UpsertRepoAsync(context, repoId, repoName, repoRemoteUrl, root, nowUtc, ct).ConfigureAwait(false);
+                var repoSyncedBefore = await UpsertRepoAsync(context, repoId, repoName, repoRemoteUrl, root, nowUtc, ct).ConfigureAwait(false);
                 var pipelineTally = await ApplyPipelinesAsync(context, repoId, nowUtc, pipelines, presentIds, stageable, excludedFlowPaths, brokenPaths, ct).ConfigureAwait(false);
-                var runTally = await ApplyRunsAsync(context, repoId, runs, runsSkipped, runsFailed, nowUtc, ct).ConfigureAwait(false);
+                var runTally = await ApplyRunsAsync(context, repoId, runs, runsSkipped, runsFailed, report, nowUtc, ct).ConfigureAwait(false);
 
                 (int Objects, int Superseded, int Columns, int Edges, int FlowDeps, int Waves, bool Connected, int PreservedDerived) lineage;
                 if (report is not null)
@@ -360,7 +391,7 @@ public sealed class CatalogSync
                     lineage = await ApplyLineageAsync(
                         context, repoId, report, includeDerived,
                         collected.SchemaRegistrations.Select(r => r.Flow).ToHashSet(StringComparer.OrdinalIgnoreCase),
-                        nowUtc, ct).ConfigureAwait(false);
+                        repoSyncedBefore, nowUtc, ct).ConfigureAwait(false);
                     await ApplyExtractedReportSpecsAsync(context, repoId, collected, nowUtc, ct).ConfigureAwait(false);
                     RecordSubscriberInputs(context, repoId, collected.SubscriberInputHash);
                 }
@@ -422,6 +453,7 @@ public sealed class CatalogSync
                     RunSurrogateKeysAdded = runTally.SurrogateKeys,
                     RunHealthCheckMetricsAdded = runTally.Metrics,
                     SchemaChangesAdded = runTally.SchemaChanges,
+                    TypeChangesAdded = runTally.TypeChanges,
                     ObjectsUpserted = lineage.Objects,
                     ObjectsSuperseded = lineage.Superseded,
                     ObjectColumns = lineage.Columns,
@@ -559,7 +591,9 @@ public sealed class CatalogSync
         return Path.GetFullPath(path).StartsWith(root, comparison);
     }
 
-    private static async Task UpsertRepoAsync(
+    /// <summary>Records the repository and this pass's sighting of it. Returns whether the catalog already held it: false
+    /// for its first sync, whose objects are all new to the catalog without being new to their databases.</summary>
+    private static async Task<bool> UpsertRepoAsync(
         CatalogDbContext context, Guid repoId, string repoName, string? remoteUrl, string root, DateTime nowUtc, CancellationToken ct)
     {
         // Tracked explicitly: the control plane's context defaults to no-tracking, and the updates below (and the
@@ -576,14 +610,14 @@ public sealed class CatalogSync
                 FirstSeenUtc = nowUtc,
                 LastSyncUtc = nowUtc,
             });
+            return false;
         }
-        else
-        {
-            repo.Name = repoName;
-            repo.RemoteUrl = NullIfBlank(remoteUrl) ?? repo.RemoteUrl;
-            repo.RootPath = root;
-            repo.LastSyncUtc = nowUtc;
-        }
+
+        repo.Name = repoName;
+        repo.RemoteUrl = NullIfBlank(remoteUrl) ?? repo.RemoteUrl;
+        repo.RootPath = root;
+        repo.LastSyncUtc = nowUtc;
+        return true;
     }
 
     /// <summary>
@@ -849,6 +883,14 @@ public sealed class CatalogSync
                 row.DefinitionJson = projected.DefinitionJson;
                 row.Active = true;
                 row.LastSeenUtc = nowUtc;
+                if (YamlDocumentLoader.NeverRunReason(projected.Kind) is not null)
+                {
+                    // A lineage description and a report are in no wave. A document rewritten as one keeps nothing of
+                    // the place the flow it replaced had in the plan, which nothing else would reset: a wave is stamped
+                    // only on the flows the plan holds.
+                    row.Wave = -1;
+                }
+
                 updated++;
             }
             else
@@ -990,10 +1032,11 @@ public sealed class CatalogSync
 
     /// <summary>Phase-one scan of the estate's run artifacts: parses each <c>run.json</c> once and keeps ONLY the
     /// runs the catalog does not already know, so nothing is read or parsed twice per pass. Known and duplicate
-    /// runs count as skipped; unreadable, malformed, or over-limit artifacts as failed. The caller owns disposing
-    /// the returned documents once the write phase is done with them.</summary>
+    /// runs count as skipped; unreadable, malformed, or over-limit artifacts as failed. A run of a kind
+    /// <paramref name="recordsResult"/> names keeps its result object on the row (<see cref="RecordsResult"/>). The
+    /// caller owns disposing the returned documents once the write phase is done with them.</summary>
     private static async Task<(List<PreparedRun> Runs, int Skipped, int Failed)> PrepareRunsAsync(
-        string root, Guid repoId, HashSet<Guid> knownRunIds, List<string> warnings, CancellationToken ct)
+        string root, Guid repoId, HashSet<Guid> knownRunIds, Func<string, bool> recordsResult, List<string> warnings, CancellationToken ct)
     {
         var prepared = new List<PreparedRun>();
         var seen = new HashSet<Guid>();
@@ -1029,6 +1072,7 @@ public sealed class CatalogSync
                     continue;
                 }
 
+                run.ResultJson = recordsResult(run.FlowKind) ? CatalogProjection.RunResultJson(document.RootElement) : null;
                 prepared.Add(new PreparedRun(run, document));
                 document = null; // ownership handed to the prepared list.
             }
@@ -1047,9 +1091,13 @@ public sealed class CatalogSync
     }
 
     /// <summary>Inserts the phase-one runs and their drill-down detail, and applies the newest detected
-    /// transform-view projection per pipeline. Runs inside the sync's transaction.</summary>
+    /// transform-view projection per pipeline. Runs inside the sync's transaction. <paramref name="report"/> is the
+    /// lineage this pass computed (null when it computed none): what it says each pipeline writes keys the runs' type
+    /// changes beside the catalog's stored lineage, so a run synced with its pipeline's first lineage is keyed as the
+    /// object it changed.</summary>
     private static async Task<RunSyncTally> ApplyRunsAsync(
-        CatalogDbContext context, Guid repoId, IReadOnlyList<PreparedRun> runs, int skippedInScan, int failedInScan, DateTime nowUtc, CancellationToken ct)
+        CatalogDbContext context, Guid repoId, IReadOnlyList<PreparedRun> runs, int skippedInScan, int failedInScan,
+        LineageReport? report, DateTime nowUtc, CancellationToken ct)
     {
         var skipped = skippedInScan;
         var added = 0;
@@ -1060,6 +1108,8 @@ public sealed class CatalogSync
         var surrogateKeys = 0;
         var metrics = 0;
         var schemaChanges = 0;
+        var typeChanges = 0;
+        var writtenByPipeline = WrittenByPipeline(report, repoId);
 
         // The pre-transaction scan already dropped every run the catalog knew then; re-verify the survivors
         // INSIDE the transaction (in bounded chunks) so a run another node recorded in the meantime is skipped,
@@ -1085,13 +1135,15 @@ public sealed class CatalogSync
             // A run is immutable, so its drill-down detail is inserted exactly once, with the run itself.
             context.Runs.Add(prepared.Run);
             added++;
-            var detail = AddRunDetail(
-                context, prepared.Document.RootElement, prepared.Run.RunId, repoId, pipelineId: prepared.Run.PipelineId);
+            var detail = await AddRunDetailAsync(
+                    context, prepared.Document.RootElement, prepared.Run,
+                    written: writtenByPipeline.GetValueOrDefault(prepared.Run.PipelineId), ct: ct)
+                .ConfigureAwait(false);
 
             // A registration run's objects: this sync's own lineage pass owns the repo's edges, so only the objects
             // and their dictionary are recorded here.
             await ApplySchemaRegistrationAsync(
-                    context, prepared.Document.RootElement, repoId, prepared.Run.PipelineId, replaceEdges: false,
+                    context, prepared.Document.RootElement, repoId, prepared.Run.RunId, prepared.Run.PipelineId, replaceEdges: false,
                     nowUtc, ct)
                 .ConfigureAwait(false);
             files += detail.Files;
@@ -1101,6 +1153,7 @@ public sealed class CatalogSync
             surrogateKeys += detail.SurrogateKeys;
             metrics += detail.Metrics;
             schemaChanges += detail.SchemaChanges;
+            typeChanges += detail.TypeChanges;
 
             var detected = CatalogProjection.PipelineColumnsDetected(prepared.Document.RootElement, repoId, prepared.Run.PipelineId);
             if (detected.Count > 0
@@ -1131,16 +1184,18 @@ public sealed class CatalogSync
         }
 
         return new RunSyncTally(
-            added, skipped, failedInScan, files, assertions, statements, events, surrogateKeys, metrics, schemaChanges);
+            added, skipped, failedInScan, files, assertions, statements, events, surrogateKeys, metrics, schemaChanges,
+            typeChanges);
     }
 
     /// <summary>Adds the immutable drill-down detail of one run (files, assertions, generated SQL, canonical
-    /// events, surrogate keys, health-check metrics) projected from its run.json root. Shared by the full estate
-    /// sync and the per-run write-back, so the detail projection is wired in exactly one place.</summary>
+    /// events, surrogate keys, health-check metrics, schema differences, and the changes to existing columns' types)
+    /// projected from its run.json root. Shared by the full estate sync, the per-run write-back and the run queue's
+    /// completion, so the detail projection is wired in exactly one place.</summary>
     /// <param name="context">The catalog context the detail rows are added to.</param>
     /// <param name="root">The run.json root element the detail is projected from.</param>
-    /// <param name="runId">The run the detail belongs to.</param>
-    /// <param name="repoId">The repo the run belongs to.</param>
+    /// <param name="run">The run the detail belongs to, with its outcome already projected: its id, repo and pipeline
+    /// key every row, and its end and who asked for it date and attribute its type changes.</param>
     /// <param name="existingMaxEventOrdinal">The highest event ordinal already present as a live-streamed row (the
     /// node writes canonical events into the catalog as the run executes). Events at or below it are skipped so
     /// only the missing tail is appended, leaving the live rows - and the stable ids the trace stream already
@@ -1148,12 +1203,19 @@ public sealed class CatalogSync
     /// timeline is inserted.</param>
     /// <param name="existingMaxStatementOrdinal">The same for the generated-SQL stream: the highest statement
     /// ordinal already present as a live-streamed row, so only the missing tail is appended.</param>
-    /// <param name="pipelineId">The run's pipeline, stamped onto the schema-change rows a source-control run
-    /// projects so a difference traces back to the snapshot document that found it.</param>
-    internal static (int Files, int Assertions, int Statements, int Events, int SurrogateKeys, int Metrics, int SchemaChanges) AddRunDetail(
-        CatalogDbContext context, JsonElement root, Guid runId, Guid repoId,
-        int existingMaxEventOrdinal = 0, int existingMaxStatementOrdinal = 0, Guid? pipelineId = null)
+    /// <param name="written">What the lineage a full sync computed in this pass says the run's pipeline writes or creates,
+    /// read beside the catalog's stored lineage to key the run's type changes; null on the paths that compute no lineage.</param>
+    /// <param name="ct">Cancels the reads and writes the type changes need.</param>
+    internal static async Task<RunDetailTally> AddRunDetailAsync(
+        CatalogDbContext context, JsonElement root, CatalogRun run,
+        int existingMaxEventOrdinal = 0, int existingMaxStatementOrdinal = 0,
+        IReadOnlyList<CatalogProjection.WrittenObject>? written = null, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(run);
+        var runId = run.RunId;
+        var repoId = run.RepoId ?? Guid.Empty;
+        var pipelineId = run.PipelineId;
         var files = 0;
         var assertions = 0;
         var statements = 0;
@@ -1217,7 +1279,140 @@ public sealed class CatalogSync
             schemaChanges++;
         }
 
-        return (files, assertions, statements, events, surrogateKeys, metrics, schemaChanges);
+        var typeChanges = await AddTypeChangesAsync(context, root, run, repoId, written ?? [], ct).ConfigureAwait(false);
+        return new RunDetailTally(files, assertions, statements, events, surrogateKeys, metrics, schemaChanges, typeChanges);
+    }
+
+    /// <summary>
+    /// Records the changes to existing columns' types a run reported (<see cref="CatalogProjection.TypeChanges"/>), one
+    /// row each, and makes the catalog's column dictionary follow the ones the run made. Each reported table is keyed as
+    /// the catalog keys the object (<see cref="CatalogProjection.TypeChangeObjectKey"/>), from the objects the run's
+    /// pipeline writes or creates and the pipeline's target server. Rows a projection of the same run already wrote are
+    /// replaced, so projecting a run twice never doubles its history. A change applied to a target column (made by this
+    /// run, or a rewrite an earlier run started and this one finished) sets that column's type in
+    /// <see cref="CatalogObjectColumn"/>, unless the catalog records a later change of the same column made by another
+    /// run, so a run recorded late never moves a column back. Returns how many rows were written.
+    /// </summary>
+    private static async Task<int> AddTypeChangesAsync(
+        CatalogDbContext context, JsonElement root, CatalogRun run, Guid repoId,
+        IReadOnlyList<CatalogProjection.WrittenObject> computed, CancellationToken ct)
+    {
+        var tables = CatalogProjection.TypeChangeTables(root);
+        if (tables.Count == 0)
+        {
+            return 0;
+        }
+
+        // What the catalog knows of the run's pipeline: the server its statements run against, and the objects it writes
+        // or creates, as the stored lineage holds them and as this pass's lineage computed them (where the two key one
+        // object apart, the database-qualified key an earlier sync settled it under is the one taken). A pipeline this
+        // pass added is found in the change tracker; one recorded earlier is read.
+        var pipelineId = run.PipelineId;
+        var targetServer = (await context.Pipelines.FindAsync([pipelineId], ct).ConfigureAwait(false))?.TargetServer;
+        var writes = nameof(LineageRelation.Writes);
+        var creates = nameof(LineageRelation.Creates);
+        var written = (await (
+                    from edge in context.LineageEdges.AsNoTracking()
+                    where edge.PipelineId == pipelineId && (edge.Relation == writes || edge.Relation == creates)
+                    join item in context.Objects.AsNoTracking() on edge.ObjectKey equals item.Key
+                    select new { item.Key, item.Database, item.Schema, item.Name })
+                .Distinct()
+                .ToListAsync(ct).ConfigureAwait(false))
+            .Select(o => new CatalogProjection.WrittenObject(o.Key, o.Database, o.Schema, o.Name))
+            .Concat(computed)
+            .ToList();
+        var keys = tables.ToDictionary(
+            table => table,
+            table => CatalogProjection.TypeChangeObjectKey(table, targetServer, written),
+            StringComparer.Ordinal);
+
+        var occurredUtc = run.EndUtc ?? run.WrittenUtc;
+        var rows = CatalogProjection.TypeChanges(
+            root, run.RunId, repoId, pipelineId, occurredUtc, run.RequestedBy, table => keys[table]);
+
+        var runId = run.RunId;
+        await context.ColumnTypeChanges.Where(c => c.RunId == runId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        foreach (var row in rows)
+        {
+            context.ColumnTypeChanges.Add(row);
+        }
+
+        var applied = rows
+            .Where(r => r.Layer == Core.Model.TypeChangeReport.TargetLayer
+                        && (r.Status == nameof(Core.Model.TypeChangeStatus.Applied) || r.Status == nameof(Core.Model.TypeChangeStatus.Resumed)))
+            .ToList();
+        foreach (var change in applied)
+        {
+            if (await LaterChangeRecordedAsync(context, change, ct).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            var objectKey = change.ObjectKey;
+            var column = change.ColumnName;
+            var toType = change.ToType;
+            await context.ObjectColumns
+                .Where(c => c.ObjectKey == objectKey && c.Name == column)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.DataType, toType), ct)
+                .ConfigureAwait(false);
+        }
+
+        return rows.Count;
+    }
+
+    /// <summary>What a lineage report says each pipeline of <paramref name="repoId"/> writes or creates, with each
+    /// object's identity, by pipeline; empty without a report.</summary>
+    private static Dictionary<Guid, IReadOnlyList<CatalogProjection.WrittenObject>> WrittenByPipeline(
+        LineageReport? report, Guid repoId)
+    {
+        if (report is null)
+        {
+            return [];
+        }
+
+        var objects = report.Objects
+            .GroupBy(o => o.Key, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        return report.Edges
+            .Where(e => e.Relation is LineageRelation.Writes or LineageRelation.Creates && e.Flow is not null)
+            .Select(e => (PipelineId: CatalogIdentity.Pipeline(repoId, e.Flow!), Node: objects.GetValueOrDefault(e.ObjectKey)))
+            .Where(x => x.Node is not null)
+            .GroupBy(x => x.PipelineId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<CatalogProjection.WrittenObject>)g
+                    .Select(x => new CatalogProjection.WrittenObject(x.Node!.Key, x.Node.Database, x.Node.Schema, x.Node.Name))
+                    .Distinct()
+                    .ToList());
+    }
+
+    /// <summary>Whether the catalog records a change of the same column made by another run after
+    /// <paramref name="change"/>: one already stored, or one this pass added and has not saved yet.</summary>
+    private static async Task<bool> LaterChangeRecordedAsync(
+        CatalogDbContext context, CatalogColumnTypeChange change, CancellationToken ct)
+    {
+        static bool Made(string status)
+            => status == nameof(Core.Model.TypeChangeStatus.Applied) || status == nameof(Core.Model.TypeChangeStatus.Resumed);
+
+        if (context.ColumnTypeChanges.Local.Any(c => c.RunId != change.RunId && c.OccurredUtc > change.OccurredUtc
+                && Made(c.Status) && c.Layer == Core.Model.TypeChangeReport.TargetLayer
+                && string.Equals(c.ObjectKey, change.ObjectKey, StringComparison.Ordinal)
+                && string.Equals(c.ColumnName, change.ColumnName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        var applied = nameof(Core.Model.TypeChangeStatus.Applied);
+        var resumed = nameof(Core.Model.TypeChangeStatus.Resumed);
+        var target = Core.Model.TypeChangeReport.TargetLayer;
+        var objectKey = change.ObjectKey;
+        var column = change.ColumnName;
+        var runId = change.RunId;
+        var occurredUtc = change.OccurredUtc;
+        return await context.ColumnTypeChanges.AsNoTracking()
+            .AnyAsync(c => c.ObjectKey == objectKey && c.ColumnName == column && c.OccurredUtc > occurredUtc
+                           && c.RunId != runId && c.Layer == target && (c.Status == applied || c.Status == resumed), ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>The serializer shape of a schema registration run's <c>result</c> (camelCase, enums as names).</summary>
@@ -1231,12 +1426,14 @@ public sealed class CatalogSync
     /// Records what a successful schema registration run (flowType: sch) read: its tables and views go into the
     /// global object registry and data dictionary through the same write a lineage sync uses, and, when
     /// <paramref name="replaceEdges"/>, the run's pipeline's <c>Registers</c> edges are replaced by the objects it
-    /// registered now. The full sync passes false because its own lineage pass owns the repo's edges. Returns whether
-    /// the registered set changed, which is what makes subscriber links worth recomputing. Any other run, a failed
-    /// registration, or a dry run records nothing.
+    /// registered now. The full sync passes false because its own lineage pass owns the repo's edges. The columns it read
+    /// that differ from the ones the catalog held are recorded as schema changes of run <paramref name="runId"/>; an
+    /// object it registers for the first time is recorded as added only when its flow had registered before. Returns
+    /// whether the registered set changed, which is what makes subscriber links worth recomputing. Any other run, a
+    /// failed registration, or a dry run records nothing.
     /// </summary>
     internal static async Task<bool> ApplySchemaRegistrationAsync(
-        CatalogDbContext context, JsonElement root, Guid repoId, Guid? pipelineId, bool replaceEdges,
+        CatalogDbContext context, JsonElement root, Guid repoId, Guid runId, Guid? pipelineId, bool replaceEdges,
         DateTime nowUtc, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -1279,15 +1476,25 @@ public sealed class CatalogSync
                 KeyOrigin = o.KeyColumns.Count > 0 ? LineageModelOrigin.Constraint : null,
             })
             .ToList();
+        // A flow that has registered before has a database the catalog knows, so an object new to the catalog is new to
+        // the database; a first registration only introduces what was already there.
+        var registersRelation = nameof(LineageRelation.Registers);
+        var registeredBefore = await context.LineageEdges.AsNoTracking()
+            .AnyAsync(e => e.RepoId == repoId && e.PipelineId == pipeline && e.Relation == registersRelation, ct)
+            .ConfigureAwait(false);
+        var passColumns = new PassColumns();
+        var changes = new SchemaChangeRecorder(new SchemaChangeScope(repoId, runId, pipeline, registeredBefore), nowUtc);
+
         // A registration reads its database live, so its spelling of every name is the database's own.
-        await UpsertObjectsAsync(context, nodes, static _ => true, nowUtc, ct).ConfigureAwait(false);
+        var touched = await UpsertObjectsAsync(context, nodes, static _ => true, nowUtc, passColumns, changes, ct).ConfigureAwait(false);
+        await WriteObjectColumnsAsync(context, passColumns, touched, changes, ct).ConfigureAwait(false);
+        changes.Stage(context, touched);
 
         if (!replaceEdges)
         {
             return false;
         }
 
-        var registersRelation = nameof(LineageRelation.Registers);
         var previous = (await context.LineageEdges.AsNoTracking()
                 .Where(e => e.RepoId == repoId && e.PipelineId == pipeline && e.Relation == registersRelation)
                 .Select(e => e.ObjectKey)
@@ -1384,7 +1591,7 @@ public sealed class CatalogSync
             var pipelineChange = await UpsertSinglePipelineAsync(context, root, fullFlowPath, repoId, nowUtc, warnings, ct).ConfigureAwait(false);
 
             var runRecorded = false;
-            var detail = (Files: 0, Assertions: 0, Statements: 0, Events: 0, SurrogateKeys: 0, Metrics: 0, SchemaChanges: 0);
+            var detail = default(RunDetailTally);
 
             // A corrupt, oversized, or unreadable run.json is reported as a warning and the run is simply not
             // recorded; the pipeline upsert above still commits (consistent with how the full sync treats a bad
@@ -1406,12 +1613,12 @@ public sealed class CatalogSync
                     }
                     else if (await context.Runs.FindAsync([run.RunId], ct).ConfigureAwait(false) is null)
                     {
+                        run.ResultJson = RecordsResult(run.FlowKind) ? CatalogProjection.RunResultJson(document.RootElement) : null;
                         context.Runs.Add(run);
                         runRecorded = true;
-                        detail = AddRunDetail(
-                            context, document.RootElement, run.RunId, repoId, pipelineId: run.PipelineId);
+                        detail = await AddRunDetailAsync(context, document.RootElement, run, ct: ct).ConfigureAwait(false);
                         await ApplySchemaRegistrationAsync(
-                                context, document.RootElement, repoId, run.PipelineId, replaceEdges: true, nowUtc, ct)
+                                context, document.RootElement, repoId, run.RunId, run.PipelineId, replaceEdges: true, nowUtc, ct)
                             .ConfigureAwait(false);
 
                         // Refresh the pipeline's detected view projection from this run ("latest run wins"),
@@ -1454,6 +1661,7 @@ public sealed class CatalogSync
                 RunSurrogateKeysAdded = detail.SurrogateKeys,
                 RunHealthCheckMetricsAdded = detail.Metrics,
                 SchemaChangesAdded = detail.SchemaChanges,
+                TypeChangesAdded = detail.TypeChanges,
                 Warnings = warnings,
             };
         }, ct).ConfigureAwait(false);
@@ -1662,13 +1870,18 @@ public sealed class CatalogSync
             FlowDependencies = report.FlowDependencies
                 .Select(d => d with { ViaObjects = d.ViaObjects.Select(MapKey).ToList() })
                 .ToList(),
+            // A lineage description that named a flow is connected to that flow's object, so it follows the object
+            // to the identity adopted here.
+            Described = report.Described.Rekey(MapKey),
         };
     }
 
     /// <summary>
-    /// Upserts <paramref name="nodes"/> into the global object registry and refreshes their data dictionary: the one
-    /// object write shared by a lineage sync and a schema registration run. Returns every row touched (updated or
-    /// inserted) and how many column rows were staged.
+    /// Upserts <paramref name="nodes"/> into the global object registry and offers the columns each node carries to the
+    /// pass's data dictionary (<paramref name="columns"/>, written by <see cref="WriteObjectColumnsAsync"/>): the one
+    /// object write shared by a lineage sync and a schema registration run. Every object this inserts is named to
+    /// <paramref name="changes"/>, which records it as added when its pass records new objects. Returns every row
+    /// touched (updated or inserted).
     /// </summary>
     /// <param name="context">The catalog.</param>
     /// <param name="nodes">The objects to record.</param>
@@ -1676,10 +1889,12 @@ public sealed class CatalogSync
     /// object's database, schema and name the one kept: a pass that did not keeps the stored spelling of a name it only
     /// spells differently in case, so the spelling does not change with each kind of pass.</param>
     /// <param name="nowUtc">The pass's time, stamped as each touched object's last sighting.</param>
+    /// <param name="columns">The pass's column sets, which each node's columns are offered to.</param>
+    /// <param name="changes">The pass's schema changes, told of each object this inserts.</param>
     /// <param name="ct">Cancels the reads.</param>
-    private static async Task<(Dictionary<string, CatalogObject> Touched, int Columns)> UpsertObjectsAsync(
+    private static async Task<Dictionary<string, CatalogObject>> UpsertObjectsAsync(
         CatalogDbContext context, IReadOnlyList<Core.Lineage.LineageObjectNode> nodes, Func<string, bool> readLive, DateTime nowUtc,
-        CancellationToken ct)
+        PassColumns columns, SchemaChangeRecorder changes, CancellationToken ct)
     {
         // Objects are GLOBAL (shared across repos by their canonical key): upserted here, and forgotten only once
         // nothing knows them (RemoveUnknownObjectsAsync, after the pass commits). Load only the keys this report
@@ -1740,76 +1955,289 @@ public sealed class CatalogSync
                 var added = CatalogProjection.MapObject(node, nowUtc);
                 context.Objects.Add(added);
                 touchedObjects[node.Key] = added;
+                changes.Inserted(node.Key);
             }
         }
 
-        // Object columns are the data dictionary. Refresh ONLY the objects a tier supplied columns for this
-        // sync (the node carries columns); a failed or offline collection (no columns) never wipes a
-        // previously-collected dictionary. Replace-by-key so a re-read reflects schema changes. Precedence:
-        // an offline (Observed) set must not overwrite a live (Derived) set an earlier connected sync stored,
-        // so a key is refreshed only when this sync's tier is at least as authoritative as what is on record.
-        // A dropped object's columns are NOT cleaned up here: they go with the object itself when a pass forgets it
-        // (RemoveUnknownObjectsAsync), and until then the dictionary keeps what it last read.
-        var columns = 0;
-        var withColumns = nodes.Where(o => o.Columns.Count > 0).ToList();
-        if (withColumns.Count > 0)
+        // Only the objects a tier supplied columns for are offered (the node carries columns), so a failed or offline
+        // collection (no columns) never wipes a previously collected dictionary.
+        foreach (var node in nodes)
         {
-            var candidateKeys = withColumns.Select(o => o.Key).Distinct().ToList();
-            // Distinct per chunk is a true distinct: the chunks partition the keys, so no pair repeats.
-            var existingTiers = await SelectByKeysAsync(
-                    candidateKeys,
-                    chunk => context.ObjectColumns
-                        .Where(c => chunk.Contains(c.ObjectKey))
-                        .Select(c => new { c.ObjectKey, c.Tier })
-                        .Distinct()
-                        .ToListAsync(ct))
-                .ConfigureAwait(false);
-            var existingRankByKey = existingTiers
-                .GroupBy(x => x.ObjectKey, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.Max(x => TierRank(x.Tier)), StringComparer.Ordinal);
+            columns.Offer(node.Key, (node.ColumnsTier ?? Core.Lineage.LineageTier.Observed).ToString(), node.Columns);
+        }
 
-            var nodesToRefresh = withColumns
-                .Where(o => TierRank((o.ColumnsTier ?? Core.Lineage.LineageTier.Observed).ToString())
-                            >= (existingRankByKey.TryGetValue(o.Key, out var rank) ? rank : -1))
-                // One object can be surfaced by more than one flow in a single report: a generated view is
-                // DECLARED by its pre flow (transform.generateView) and READ as the source of its ods flow, so
-                // the node list holds two nodes with the same key, each numbering columns from ordinal 1.
-                // Staging both would violate the (ObjectKey, Ordinal) unique index and abort the ENTIRE repo
-                // sync over one object. Keep a single column set per key: the most authoritative tier, then the
-                // richest declaration.
-                .GroupBy(o => o.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(g => g
-                    .OrderByDescending(o => TierRank((o.ColumnsTier ?? Core.Lineage.LineageTier.Observed).ToString()))
-                    .ThenByDescending(o => o.Columns.Count)
-                    .First())
-                .ToList();
-            var refreshedKeys = nodesToRefresh.Select(o => o.Key).Distinct().ToList();
-            if (refreshedKeys.Count > 0)
+        return touchedObjects;
+    }
+
+    /// <summary>
+    /// The column sets one pass read, at most one per object, which <see cref="WriteObjectColumnsAsync"/> writes. One
+    /// object can be read more than once in a pass: a generated view is DECLARED by its pre flow (transform.generateView)
+    /// and READ as the source of the flow after it, so the report holds two nodes with the same key, each numbering its
+    /// columns from 1; and the run trace's generating DDL gives a column set of its own. Staging two would break the
+    /// dictionary's (ObjectKey, Ordinal) unique index and roll back the whole sync over one object, and comparing two with
+    /// the catalog would record one change twice. So the pass keeps one: the most authoritative tier, then the richest.
+    /// </summary>
+    private sealed class PassColumns
+    {
+        private readonly Dictionary<string, ObjectColumnSet> _sets = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The sets the pass keeps, one per object.</summary>
+        public IReadOnlyCollection<ObjectColumnSet> Sets => _sets.Values;
+
+        /// <summary>Offers one read of an object's columns. It replaces the set the pass holds for the object only when
+        /// it is more authoritative, or as authoritative with more columns; an empty read is no read.</summary>
+        public void Offer(string key, string tier, IReadOnlyList<Core.Lineage.LineageColumn> columns)
+        {
+            if (columns.Count == 0)
             {
-                await ExecuteByKeysAsync(
-                        refreshedKeys, chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
-                    .ConfigureAwait(false);
-                foreach (var node in nodesToRefresh)
+                return;
+            }
+
+            if (_sets.TryGetValue(key, out var held)
+                && (TierRank(held.Tier) > TierRank(tier)
+                    || (TierRank(held.Tier) == TierRank(tier) && held.Columns.Count >= columns.Count)))
+            {
+                return;
+            }
+
+            _sets[key] = new ObjectColumnSet(held?.Key ?? key, tier, columns);
+        }
+    }
+
+    /// <summary>One read of one object's columns, and the tier it was read at.</summary>
+    private sealed record ObjectColumnSet(string Key, string Tier, IReadOnlyList<Core.Lineage.LineageColumn> Columns);
+
+    /// <summary>
+    /// What a pass's schema changes are recorded under (<see cref="CatalogSchemaChange"/>, origin
+    /// <see cref="SchemaChangeOrigins.Sync"/>): the repository, the schema registration run and its flow (none for a
+    /// repository sync), and whether an object new to the catalog is recorded as added. A repository's first sync and a
+    /// flow's first registration record no object as added: everything they find is new to the catalog without being new
+    /// to its database.
+    /// </summary>
+    private sealed record SchemaChangeScope(Guid RepoId, Guid? RunId, Guid? PipelineId, bool RecordsNewObjects);
+
+    /// <summary>
+    /// The schema changes one pass finds, at most one per object, staged once the pass has written its columns. Only a
+    /// database object is recorded (a table, a view, a function: one with a database), never a file, a dataset or a
+    /// subscriber, whose columns are what a flow reads of them rather than a schema.
+    /// </summary>
+    private sealed class SchemaChangeRecorder(SchemaChangeScope scope, DateTime nowUtc)
+    {
+        private readonly HashSet<string> _inserted = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, CatalogSchemaChange> _changes = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The pass inserted this object into the registry: the catalog had never seen it.</summary>
+        public void Inserted(string key) => _inserted.Add(key);
+
+        /// <summary>The pass read the columns of an object the catalog held none for: added with them when the pass
+        /// inserted the object and records new objects, else the first read of it, which is no change.</summary>
+        public void FirstRead(CatalogObject item, IReadOnlyList<SchemaColumnState> columns)
+        {
+            if (scope.RecordsNewObjects && _inserted.Contains(item.Key))
+            {
+                Record(item, SchemaChangeKinds.Added, SchemaColumnDiff.AllAdded(columns));
+            }
+        }
+
+        /// <summary>The pass read an object's columns differently from the columns the catalog held of it.</summary>
+        public void Changed(CatalogObject item, IReadOnlyList<CatalogSchemaChangeColumn> columns)
+            => Record(item, SchemaChangeKinds.Changed, columns);
+
+        /// <summary>Stages every change the pass found, with an object the pass inserted whose columns no read gave
+        /// recorded as added on its own. Returns how many it staged.</summary>
+        public int Stage(CatalogDbContext context, IReadOnlyDictionary<string, CatalogObject> objects)
+        {
+            if (scope.RecordsNewObjects)
+            {
+                foreach (var key in _inserted)
                 {
-                    var tier = (node.ColumnsTier ?? Core.Lineage.LineageTier.Observed).ToString();
-                    foreach (var column in node.Columns)
+                    if (!_changes.ContainsKey(key) && objects.TryGetValue(key, out var item))
                     {
-                        context.ObjectColumns.Add(new CatalogObjectColumn
-                        {
-                            ObjectKey = node.Key,
-                            Ordinal = column.Ordinal,
-                            Name = column.Name,
-                            DataType = column.DataType,
-                            Nullable = column.Nullable,
-                            Tier = tier,
-                        });
-                        columns++;
+                        Record(item, SchemaChangeKinds.Added, []);
                     }
+                }
+            }
+
+            foreach (var change in _changes.Values)
+            {
+                context.SchemaChanges.Add(change);
+            }
+
+            return _changes.Count;
+        }
+
+        private void Record(CatalogObject item, string changeType, IReadOnlyList<CatalogSchemaChangeColumn> columns)
+        {
+            if (string.IsNullOrWhiteSpace(item.Database) || NonDatabaseKinds.Contains(item.Kind, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            _changes[item.Key] = new CatalogSchemaChange
+            {
+                RepoId = scope.RepoId,
+                RunId = scope.RunId,
+                PipelineId = scope.PipelineId,
+                Origin = SchemaChangeOrigins.Sync,
+                ObjectKey = item.Key,
+                Database = item.Database,
+                Category = string.IsNullOrWhiteSpace(item.Kind) ? nameof(Core.Lineage.LineageNodeKind.Unknown) : item.Kind,
+                Schema = item.Schema,
+                Name = item.Name,
+                ChangeType = changeType,
+                OccurredUtc = nowUtc,
+                Columns = [.. columns],
+            };
+        }
+    }
+
+    /// <summary>
+    /// Writes the pass's column sets into the data dictionary and records what moved. A set is written only when its tier
+    /// is at least as authoritative as what the catalog holds of the object (an offline read never overwrites a live one),
+    /// and only when it differs from it, so a re-read that finds the same columns writes nothing. Each set's types are first
+    /// brought up to the type changes runs have applied since (<see cref="ReplayAppliedTypeChangesAsync"/>), as the stored
+    /// columns were, so a re-read of the script a table was created with is not taken for a change back. A set read at the
+    /// same tier as the one held is compared with it column by column (<see cref="SchemaColumnDiff"/>) and a difference is
+    /// recorded as a change; a set read at another tier is a new baseline, since a live read and a parsed script describe
+    /// the same columns in their own words. A dropped object's columns are NOT cleaned up here: they go with the object
+    /// when a pass forgets it (RemoveUnknownObjectsAsync), and until then the dictionary keeps what it last read. Returns
+    /// how many columns the written and unchanged sets hold.
+    /// </summary>
+    private static async Task<int> WriteObjectColumnsAsync(
+        CatalogDbContext context, PassColumns pass, IReadOnlyDictionary<string, CatalogObject> objects, SchemaChangeRecorder changes,
+        CancellationToken ct)
+    {
+        var sets = pass.Sets.ToList();
+        if (sets.Count == 0)
+        {
+            return 0;
+        }
+
+        var keys = sets.Select(s => s.Key).ToList();
+        var stored = (await SelectByKeysAsync(
+                    keys,
+                    chunk => context.ObjectColumns.AsNoTracking().Where(c => chunk.Contains(c.ObjectKey)).ToListAsync(ct))
+                .ConfigureAwait(false))
+            .GroupBy(c => c.ObjectKey, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.OrderBy(c => c.Ordinal).ToList(), StringComparer.OrdinalIgnoreCase);
+
+        // Another write in this transaction (a schema registration run recorded by the same sync) may already have staged
+        // an object's columns: what it staged stands, unless this set outranks it, and the change was its to record.
+        var staged = context.ChangeTracker.Entries<CatalogObjectColumn>()
+            .Where(e => e.State == EntityState.Added)
+            .GroupBy(e => e.Entity.ObjectKey, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Max(e => TierRank(e.Entity.Tier)), StringComparer.OrdinalIgnoreCase);
+
+        // The rows each set would write, one per position (a read that numbered two columns alike keeps the first, as the
+        // unique index demands), for the sets the tier precedence lets through.
+        var candidates = new List<(ObjectColumnSet Set, List<CatalogObjectColumn> Rows, List<CatalogObjectColumn>? Held)>();
+        foreach (var set in sets)
+        {
+            stored.TryGetValue(set.Key, out var held);
+            if (held is not null && TierRank(set.Tier) < held.Max(c => TierRank(c.Tier)))
+            {
+                continue;
+            }
+
+            var rows = set.Columns
+                .GroupBy(c => c.Ordinal)
+                .Select(g => g.First())
+                .OrderBy(c => c.Ordinal)
+                .Select(c => new CatalogObjectColumn
+                {
+                    ObjectKey = set.Key,
+                    Ordinal = c.Ordinal,
+                    Name = c.Name,
+                    DataType = c.DataType,
+                    Nullable = c.Nullable,
+                    Tier = set.Tier,
+                })
+                .ToList();
+            candidates.Add((set, rows, held));
+        }
+
+        await ReplayAppliedTypeChangesAsync(context, [.. candidates.SelectMany(c => c.Rows)], ct).ConfigureAwait(false);
+
+        var columns = 0;
+        var rewrite = new List<(string Key, List<CatalogObjectColumn> Rows)>();
+        foreach (var (set, rows, held) in candidates)
+        {
+            if (staged.TryGetValue(set.Key, out var stagedRank))
+            {
+                if (TierRank(set.Tier) > stagedRank)
+                {
+                    rewrite.Add((set.Key, rows));
+                    columns += rows.Count;
+                }
+
+                continue;
+            }
+
+            columns += rows.Count;
+            if (held is not null && Identical(held, rows))
+            {
+                continue;
+            }
+
+            rewrite.Add((set.Key, rows));
+            if (!objects.TryGetValue(set.Key, out var item))
+            {
+                continue;
+            }
+
+            var after = rows.Select(c => new SchemaColumnState(c.Name, c.DataType, c.Nullable, c.Ordinal)).ToList();
+            if (held is null)
+            {
+                changes.FirstRead(item, after);
+            }
+            else if (held.All(c => string.Equals(c.Tier, set.Tier, StringComparison.Ordinal)))
+            {
+                var before = held.Select(c => new SchemaColumnState(c.Name, c.DataType, c.Nullable, c.Ordinal)).ToList();
+                var moved = SchemaColumnDiff.Compare(before, after);
+                if (moved.Count > 0)
+                {
+                    changes.Changed(item, moved);
                 }
             }
         }
 
-        return (touchedObjects, columns);
+        if (rewrite.Count == 0)
+        {
+            return columns;
+        }
+
+        await ExecuteByKeysAsync(
+                rewrite.Select(r => r.Key).ToList(),
+                chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
+            .ConfigureAwait(false);
+        context.ObjectColumns.AddRange(rewrite.SelectMany(r => r.Rows));
+        return columns;
+    }
+
+    /// <summary>Whether the catalog already holds exactly these rows: the same columns at the same places with the same
+    /// spelling, type, nullability and tier. Only then is the write skipped; any other difference is written, whether or
+    /// not it is a schema change.</summary>
+    private static bool Identical(IReadOnlyList<CatalogObjectColumn> held, IReadOnlyList<CatalogObjectColumn> rows)
+    {
+        if (held.Count != rows.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < held.Count; i++)
+        {
+            var (was, now) = (held[i], rows[i]);
+            if (was.Ordinal != now.Ordinal
+                || !string.Equals(was.Name, now.Name, StringComparison.Ordinal)
+                || !string.Equals(was.DataType, now.DataType, StringComparison.Ordinal)
+                || was.Nullable != now.Nullable
+                || !string.Equals(was.Tier, now.Tier, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The stored kinds of the nodes a flow declaration alone creates, which the endpoint sweep removes once no
@@ -1824,7 +2252,7 @@ public sealed class CatalogSync
     /// transaction opened.</summary>
     private static async Task<(int Objects, int Superseded, int Columns, int Edges, int FlowDeps, int Waves, bool Connected, int PreservedDerived)> ApplyLineageAsync(
         CatalogDbContext context, Guid repoId, LineageReport report, bool includeDerived,
-        IReadOnlySet<string> registrationFlows, DateTime nowUtc, CancellationToken ct)
+        IReadOnlySet<string> registrationFlows, bool repoSyncedBefore, DateTime nowUtc, CancellationToken ct)
     {
         // Identity adoption, the offline half of identity healing: a database-less identity in this report
         // adopts the registry's database-qualified row when exactly one exists for the same server reference
@@ -1835,22 +2263,27 @@ public sealed class CatalogSync
         report = await AdoptResolvedIdentitiesAsync(context, report, ct).ConfigureAwait(false);
 
         var readLive = report.InventoriedServers.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var (touchedObjects, columns) = await UpsertObjectsAsync(context, report.Objects, readLive.Contains, nowUtc, ct).ConfigureAwait(false);
+        var passColumns = new PassColumns();
+        // A repository sync is no run: its changes name the repository alone. Its first sync records no object as added.
+        var changes = new SchemaChangeRecorder(new SchemaChangeScope(repoId, null, null, repoSyncedBefore), nowUtc);
+        var touchedObjects = await UpsertObjectsAsync(context, report.Objects, readLive.Contains, nowUtc, passColumns, changes, ct).ConfigureAwait(false);
 
         // Offline object-body enrichment: fill each resolved object's generating script and interpreted column
         // dictionary from the run-statement trace already persisted in the catalog, so an offline sync (no live
         // catalog to read, no run.json on disk) still shows an object's code and columns, parsed from the exact
-        // T-SQL the engine ran. Additive to the tier-supplied columns above; a live (Derived) set is never
+        // T-SQL the engine ran. Offered beside the tier-supplied columns above; a live (Derived) set is never
         // downgraded.
-        columns += await ApplyObservedObjectScriptsAsync(context, repoId, report, touchedObjects, nowUtc, ct).ConfigureAwait(false);
+        await ApplyObservedObjectScriptsAsync(context, repoId, report, touchedObjects, nowUtc, passColumns, ct).ConfigureAwait(false);
+        var columns = await WriteObjectColumnsAsync(context, passColumns, touchedObjects, changes, ct).ConfigureAwait(false);
+        changes.Stage(context, touchedObjects);
 
-        // Final safety net for the data dictionary: the column set for one object is staged from more than one
-        // path (the report's tier-supplied columns above and the observed-script enrichment), and those paths
-        // delete-by-key against the DATABASE, not against each other's still-pending inserts. If two of them
-        // stage the same (ObjectKey, Ordinal), the unique index throws at SaveChanges and rolls back the WHOLE
-        // repo sync - every pipeline, run, and edge - over a single object. Collapse any duplicate staged column
-        // to the most authoritative tier so one object can never abort the sync. This runs on the change tracker
-        // just before the pass commits, so it catches collisions regardless of which path produced them.
+        // Final safety net for the data dictionary: this pass writes each object's columns once, but a schema
+        // registration run recorded by the same sync stages its objects' columns first, in the same transaction, and
+        // delete-by-key runs against the DATABASE, not against still-pending inserts. If two writes stage the same
+        // (ObjectKey, Ordinal), the unique index throws at SaveChanges and rolls back the WHOLE repo sync (every
+        // pipeline, run, and edge) over a single object. Collapse any duplicate staged column to the most
+        // authoritative tier so one object can never abort the sync. This runs on the change tracker just before the
+        // pass commits, so it catches collisions regardless of which write produced them.
         var stagedDuplicates = context.ChangeTracker.Entries<CatalogObjectColumn>()
             .Where(e => e.State == EntityState.Added)
             .Select(e => e.Entity)
@@ -1950,6 +2383,30 @@ public sealed class CatalogSync
             });
             preservedEdges++;
             edges++;
+        }
+
+        // The described lineage: what this repository's lineage descriptions (flowType: lin) say of steps SQLFlow does
+        // not run. It is stored in the same table so one walk can cross both, under relations of its own
+        // (DescribedReads, DescribedWrites) so that everything reading Reads and Writes, in this pass and in every
+        // other reader, is as it would be without it. The repository's rows were deleted with its other edges above; a
+        // described object has no registry row, so its name is stored on the edge.
+        var describedNames = report.Described.Objects.ToDictionary(o => o.Key, o => o.Name, StringComparer.Ordinal);
+        foreach (var edge in report.Described.Edges)
+        {
+            var name = describedNames.TryGetValue(edge.ObjectKey, out var described)
+                ? described
+                : objectNames.TryGetValue(edge.ObjectKey, out var registered) ? registered : edge.ObjectKey;
+            context.LineageEdges.Add(CatalogProjection.Edge(edge, repoId, CatalogProjection.ShownName(name)));
+        }
+
+        // The optional column level of the described lineage, replaced per repository like the edges.
+        await context.LineageColumnMappings.Where(m => m.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        foreach (var mapping in report.Described.Columns)
+        {
+            foreach (var row in CatalogProjection.ColumnMappings(mapping, repoId))
+            {
+                context.LineageColumnMappings.Add(row);
+            }
         }
 
         // The interpreted data model is this repo's view too (its code exhibited the joins), so it is
@@ -2512,16 +2969,16 @@ public sealed class CatalogSync
         return result;
     }
 
-    private static async Task<int> ApplyObservedObjectScriptsAsync(
+    private static async Task ApplyObservedObjectScriptsAsync(
         CatalogDbContext context, Guid repoId, LineageReport report,
-        IReadOnlyDictionary<string, CatalogObject> touchedObjects, DateTime nowUtc, CancellationToken ct)
+        IReadOnlyDictionary<string, CatalogObject> touchedObjects, DateTime nowUtc, PassColumns passColumns, CancellationToken ct)
     {
         // Index this report's non-file objects by the database-less location key the generated two-part DDL
         // (`[schema].[name]`) resolves to, one location to all the object keys that share it (see EnrichableLocations).
         var keysByLocation = EnrichableLocations(report.Objects);
         if (keysByLocation.Count == 0)
         {
-            return 0;
+            return;
         }
 
         // The objects still awaiting a generating script. Only an object some flow WRITES or CREATES can have a
@@ -2537,7 +2994,7 @@ public sealed class CatalogSync
             StringComparer.Ordinal);
         if (remaining.Count == 0)
         {
-            return 0;
+            return;
         }
 
         // The active pipelines and the server each side of their generated SQL ran against (the target by
@@ -2551,7 +3008,7 @@ public sealed class CatalogSync
             .ToDictionary(g => g.Key, g => (g.First().TargetServer, g.First().SourceServer));
         if (pipelines.Count == 0)
         {
-            return 0;
+            return;
         }
 
         // Every committed run of this repo, newest first: an object's generating statement is taken from the most
@@ -2571,7 +3028,7 @@ public sealed class CatalogSync
             .ToList();
         if (runs.Count == 0)
         {
-            return 0;
+            return;
         }
 
         var runIds = runs.Select(r => r.RunId).ToList();
@@ -2586,7 +3043,7 @@ public sealed class CatalogSync
             .ToDictionary(g => g.Key, g => g.OrderBy(s => s.Ordinal).ToList());
         if (statementsByRun.Count == 0)
         {
-            return 0;
+            return;
         }
 
         // The generating script and column set discovered per resolved object key. First observation wins, and
@@ -2677,59 +3134,86 @@ public sealed class CatalogSync
             row.ScriptUpdatedUtc = nowUtc;
         }
 
-        // Refresh the column dictionary for each resolved object, replace-by-key, honoring the same tier
-        // precedence as the report's own column refresh: an Observed set never overwrites a Derived one.
-        if (columnsByKey.Count == 0)
+        // Offer each resolved object's parsed columns to the pass, which writes them under the same tier precedence as
+        // the report's own: an Observed set never overwrites a Derived one.
+        foreach (var (objectKey, columns) in columnsByKey)
         {
-            return 0;
+            passColumns.Offer(objectKey, nameof(Core.Lineage.LineageTier.Observed), columns);
+        }
+    }
+
+    /// <summary>One type change a run made to a target column, as the column dictionary replays it.</summary>
+    private sealed record AppliedTypeChange(string ObjectKey, string Column, string FromType, string ToType, DateTime OccurredUtc, long Id);
+
+    /// <summary>
+    /// Brings a column dictionary read from what a run once executed (a CREATE TABLE in its trace, or what a flow
+    /// declares) up to the type changes runs have made since (<see cref="CatalogColumnTypeChange"/>): each change made to a
+    /// target column, oldest first, turns a column whose type is still the one the change was from into the one it was to,
+    /// so a re-read never moves a column back to the type it was created with. A column read live (Derived) is the
+    /// database's own type and is left as read; a column whose type no change starts from (the table was created again
+    /// since, say) keeps the type it was read with. The changes are the catalog's and this pass's own, not yet saved.
+    /// </summary>
+    private static async Task ReplayAppliedTypeChangesAsync(
+        CatalogDbContext context, IReadOnlyList<CatalogObjectColumn> rows, CancellationToken ct)
+    {
+        var derived = nameof(Core.Lineage.LineageTier.Derived);
+        var keys = rows
+            .Where(r => r.Tier != derived && r.DataType is not null)
+            .Select(r => r.ObjectKey)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (keys.Count == 0)
+        {
+            return;
         }
 
-        var candidateKeys = columnsByKey.Keys.ToList();
-        var existingTiers = await SelectByKeysAsync(
-                candidateKeys,
-                chunk => context.ObjectColumns
-                    .Where(c => chunk.Contains(c.ObjectKey))
-                    .Select(c => new { c.ObjectKey, c.Tier })
-                    .Distinct()
+        var target = Core.Model.TypeChangeReport.TargetLayer;
+        var applied = nameof(Core.Model.TypeChangeStatus.Applied);
+        var resumed = nameof(Core.Model.TypeChangeStatus.Resumed);
+        var stored = await SelectByKeysAsync(
+                keys,
+                chunk => context.ColumnTypeChanges.AsNoTracking()
+                    .Where(c => chunk.Contains(c.ObjectKey) && c.Layer == target && (c.Status == applied || c.Status == resumed))
+                    .Select(c => new AppliedTypeChange(c.ObjectKey, c.ColumnName, c.FromType, c.ToType, c.OccurredUtc, c.Id))
                     .ToListAsync(ct))
             .ConfigureAwait(false);
-        var existingRankByKey = existingTiers
-            .GroupBy(x => x.ObjectKey, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.Max(x => TierRank(x.Tier)), StringComparer.Ordinal);
-
-        var refreshKeys = candidateKeys
-            .Where(k => TierRank(nameof(Core.Lineage.LineageTier.Observed))
-                        >= (existingRankByKey.TryGetValue(k, out var rank) ? rank : -1))
-            .ToList();
-        if (refreshKeys.Count == 0)
+        var keySet = keys.ToHashSet(StringComparer.Ordinal);
+        var pending = context.ColumnTypeChanges.Local
+            .Where(c => keySet.Contains(c.ObjectKey) && c.Layer == target && (c.Status == applied || c.Status == resumed))
+            .Select(c => new AppliedTypeChange(c.ObjectKey, c.ColumnName, c.FromType, c.ToType, c.OccurredUtc, long.MaxValue));
+        if (stored.Count == 0 && !pending.Any())
         {
-            return 0;
+            return;
         }
 
-        await ExecuteByKeysAsync(
-                refreshKeys, chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
-            .ConfigureAwait(false);
-
-        var written = 0;
-        foreach (var objectKey in refreshKeys)
+        var byColumn = stored.Concat(pending)
+            .GroupBy(c => (c.ObjectKey, Column: c.Column.ToUpperInvariant()))
+            .ToDictionary(g => g.Key, g => g.OrderBy(c => c.OccurredUtc).ThenBy(c => c.Id).ToList());
+        foreach (var row in rows)
         {
-            foreach (var column in columnsByKey[objectKey])
+            if (row.Tier == derived || row.DataType is null
+                || !byColumn.TryGetValue((row.ObjectKey, row.Name.ToUpperInvariant()), out var changes))
             {
-                context.ObjectColumns.Add(new CatalogObjectColumn
+                continue;
+            }
+
+            foreach (var change in changes)
+            {
+                if (SameType(row.DataType, change.FromType))
                 {
-                    ObjectKey = objectKey,
-                    Ordinal = column.Ordinal,
-                    Name = column.Name,
-                    DataType = column.DataType,
-                    Nullable = column.Nullable,
-                    Tier = nameof(Core.Lineage.LineageTier.Observed),
-                });
-                written++;
+                    row.DataType = change.ToType;
+                }
             }
         }
-
-        return written;
     }
+
+    /// <summary>Whether two renderings name the same type: case and spacing aside (<c>DECIMAL(18, 2)</c> is
+    /// <c>decimal(18,2)</c>).</summary>
+    private static bool SameType(string left, string right)
+        => string.Equals(
+            string.Concat(left.Where(c => !char.IsWhiteSpace(c))),
+            string.Concat(right.Where(c => !char.IsWhiteSpace(c))),
+            StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The authority ordering of a column/definition tier: Derived (live) beats Observed (parsed from
     /// a run) beats Declared. An unknown or blank tier ranks below all, so it never blocks a real refresh.</summary>

@@ -201,6 +201,9 @@ pub struct ControlPlane {
     shared: Option<SharedCredentials>,
     /// When the shared file was last read, so it is read again only once another client has written it.
     shared_seen: RwLock<Option<std::time::SystemTime>>,
+    /// When this server last read its config, so a control plane another server of the same prefix names is followed:
+    /// one person's servers of one product reach one control plane, as they hold one sign-in.
+    config_seen: RwLock<Option<std::time::SystemTime>>,
 }
 
 impl ControlPlane {
@@ -213,6 +216,7 @@ impl ControlPlane {
         let base_url = std::env::var("SQLFLOW_CONTROL_PLANE_URL")
             .ok()
             .or(cfg.control_plane_url)
+            .or_else(|| shared.as_ref().and_then(SharedCredentials::current_url))
             .or_else(|| shared.as_ref().and_then(SharedCredentials::only_url))
             .unwrap_or_else(|| config::DEFAULT_URL.to_string());
         let from_environment = ambient_credentials && std::env::var("SQLFLOW_CONTROL_PLANE_TOKEN").is_ok();
@@ -265,6 +269,7 @@ impl ControlPlane {
             renew_lock: tokio::sync::Mutex::new(()),
             shared: None,
             shared_seen: RwLock::new(None),
+            config_seen: RwLock::new(identity.state.config_stamp()),
         }
     }
 
@@ -284,8 +289,61 @@ impl ControlPlane {
     pub fn set_base_url(&self, url: &str) {
         *self.base_url.write().unwrap() = normalize_base(url);
         let mut cfg = self.identity.state.load_config();
+        let another = cfg.control_plane_url.as_deref().map(normalize_base) != Some(self.base_url());
         cfg.control_plane_url = Some(self.base_url());
         let _ = self.identity.state.save_config(&cfg);
+        // This server's own write is nothing for it to follow.
+        *self.config_seen.write().unwrap() = self.identity.state.config_stamp();
+        if another {
+            // Naming another control plane names it for the person's command line too, as `sqlflow use` does; naming the
+            // one it already has (an editor saying it again as it starts) leaves a `sqlflow use` of theirs alone.
+            self.name_current();
+        }
+        self.retake_shared_credential();
+    }
+
+    /// Names this server's control plane the person's current one (`current-control-plane.json`), so a shell or script
+    /// reaches it with no `--url`: done when a person signs in here, or names another control plane, never when a session
+    /// renews. A server given its credential in the environment, or serving over HTTP, names nothing.
+    pub fn name_current(&self) {
+        if let Some(shared) = &self.shared {
+            if let Err(e) = shared.set_current(&self.base_url()) {
+                tracing::warn!("the current control plane could not be named in the shared folder: {e}");
+            }
+        }
+    }
+
+    /// Reads the shared sign-in again for the control plane now named: the one held for it, or none, so a token is
+    /// never sent to a control plane other than the one it was given by. A credential the environment gave stays.
+    fn retake_shared_credential(&self) {
+        if self.shared.is_none() {
+            return;
+        }
+        *self.shared_seen.write().unwrap() = None;
+        self.adopt_shared_credential();
+    }
+
+    /// Follows a control plane another server of this prefix was given since this one last looked (an editor's,
+    /// when its person names another): the address moves, and the sign-in held for it is read on the next adoption.
+    /// Only a server that shares the sign-in follows; one given its credential in the environment, or over HTTP, keeps
+    /// what it was started with.
+    fn follow_shared_config(&self) {
+        if self.shared.is_none() {
+            return;
+        }
+        let stamp = self.identity.state.config_stamp();
+        if *self.config_seen.read().unwrap() == stamp {
+            return;
+        }
+        *self.config_seen.write().unwrap() = stamp;
+        let Some(named) = self.identity.state.load_config().control_plane_url else {
+            return;
+        };
+        let named = normalize_base(&named);
+        if named != self.base_url() {
+            *self.base_url.write().unwrap() = named;
+            *self.shared_seen.write().unwrap() = None;
+        }
     }
 
     pub fn is_authenticated(&self) -> bool {
@@ -331,6 +389,7 @@ impl ControlPlane {
     /// Takes up what another client did to the shared sign-in: `sqlflow login`, an editor signing in or out, another
     /// server renewing. A cheap no-op until the file changes, so it is safe before every request.
     fn adopt_shared_credential(&self) {
+        self.follow_shared_config();
         let Some(shared) = &self.shared else {
             return;
         };
@@ -467,6 +526,7 @@ impl ControlPlane {
                     .map(|s| chrono::Utc::now() + chrono::Duration::seconds(s));
             }
             self.set_token(cache.clone());
+            self.name_current();
             *self.pending_device_code.write().unwrap() = None;
             return Ok(PollOutcome::Approved(cache));
         }
@@ -727,6 +787,81 @@ mod tests {
         assert!(!cp.has_token());
         let err = cp.get("/api/v1/repos", &[]).await.unwrap_err();
         assert!(err.to_string().contains("no bearer on this request"), "{err:#}");
+    }
+
+    /// A client sharing a sign-in through a credential file of its own, with its config in a folder of its own.
+    fn sharing(name: &str) -> (ControlPlane, SharedCredentials, StateStore) {
+        let folder = std::env::temp_dir().join(format!("sqlflow-mcp-cp-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let state = StateStore::in_folder("probe", folder.clone());
+        let identity = ClientIdentity { state: state.clone(), ..ClientIdentity::default() };
+        let mut cp = ControlPlane::new(&identity, "http://localhost:8080", None, true);
+        cp.shared = Some(SharedCredentials::at(folder.join("credentials.json")));
+        (cp, SharedCredentials::at(folder.join("credentials.json")), state)
+    }
+
+    fn session(token: &str) -> TokenCache {
+        TokenCache { access_token: token.to_string(), scope: "read operate author".to_string(), expires_at: None, renews: true }
+    }
+
+    #[test]
+    fn naming_a_control_plane_takes_the_sign_in_held_for_it_and_never_another() {
+        let (cp, shared, _) = sharing("named");
+        shared.save("https://estate.example.com", &session("estate-session")).expect("a credential");
+        cp.adopt_shared_credential();
+        assert!(!cp.has_token(), "nothing is held for the address the client started with");
+
+        cp.set_base_url("https://estate.example.com/");
+        assert_eq!(cp.current_token().map(|t| t.access_token).as_deref(), Some("estate-session"));
+
+        cp.set_base_url("https://elsewhere.example.com");
+        assert!(!cp.has_token(), "a token is not taken to a control plane it was not given by");
+    }
+
+    #[test]
+    fn a_control_plane_another_server_names_is_followed_with_its_sign_in() {
+        let (cp, shared, state) = sharing("followed");
+        shared.save("https://estate.example.com", &session("estate-session")).expect("a credential");
+        // Another server of the same prefix (an editor's, when its person names the control plane) writes the config.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        state.save_config(&config::McpConfig { control_plane_url: Some("https://estate.example.com".into()) }).expect("a config");
+
+        cp.adopt_shared_credential();
+        assert_eq!(cp.base_url(), "https://estate.example.com");
+        assert_eq!(cp.current_token().map(|t| t.access_token).as_deref(), Some("estate-session"));
+    }
+
+    #[test]
+    fn naming_another_control_plane_names_it_for_the_command_line_and_naming_it_again_does_not() {
+        let (cp, shared, state) = sharing("current");
+        cp.set_base_url("https://estate.example.com/");
+        assert_eq!(shared.current_url().as_deref(), Some("https://estate.example.com"));
+
+        // The person names another with `sqlflow use`; the editor saying its own again as it starts leaves that alone.
+        shared.set_current("https://other.example.com").expect("named");
+        cp.set_base_url("https://estate.example.com");
+        assert_eq!(shared.current_url().as_deref(), Some("https://other.example.com"));
+
+        state.save_config(&config::McpConfig { control_plane_url: Some("https://estate.example.com".into()) }).expect("a config");
+        cp.set_base_url("https://third.example.com");
+        assert_eq!(shared.current_url().as_deref(), Some("https://third.example.com"));
+    }
+
+    #[test]
+    fn a_client_given_its_credential_in_the_environment_follows_nothing() {
+        let folder = std::env::temp_dir().join(format!("sqlflow-mcp-cp-{}-environment", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let state = StateStore::in_folder("probe", folder);
+        let identity = ClientIdentity { state: state.clone(), ..ClientIdentity::default() };
+        let cp = ControlPlane::new(&identity, "http://localhost:8080", Some(session("from-the-environment")), true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        state.save_config(&config::McpConfig { control_plane_url: Some("https://estate.example.com".into()) }).expect("a config");
+
+        cp.adopt_shared_credential();
+        assert_eq!(cp.base_url(), "http://localhost:8080");
+        assert_eq!(cp.current_token().map(|t| t.access_token).as_deref(), Some("from-the-environment"));
     }
 
     #[test]

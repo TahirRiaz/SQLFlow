@@ -31,6 +31,14 @@ public static class RunArtifactCollector
         var runsRoots = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var flow in flows)
         {
+            if (flow.NeverRuns)
+            {
+                // A lineage description and a report never run, so they have no run history: neither claims a run
+                // folder (one a flow whose name is written the same way on disk may own) and their folder is no place
+                // to look for runs.
+                continue;
+            }
+
             bySafeName.TryAdd(RunHistoryWriter.SafeName(flow.Node.Name), flow);
             var documentDirectory = Path.GetDirectoryName(Path.Combine(root, flow.Node.File)) ?? root;
             runsRoots.Add(Path.Combine(documentDirectory, ".sqlflow", "runs"));

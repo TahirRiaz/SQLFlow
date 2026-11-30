@@ -30,13 +30,13 @@ import { RunDuration } from "../../components/RunDuration";
 import { RunCauseChain, RunStartedByLine } from "../../components/RunStartedBy";
 import { RunStatusBadge } from "../../components/StatusBadge";
 import { TruncatedText } from "../../components/TruncatedText";
-import { pollingInterval } from "../../hooks/usePolling";
 import { useTraceTray } from "../../layout/workbench/TraceTray";
 import { useTabTitle } from "../../layout/workbench/TabsContext";
 import { embeddedHealthCheckName } from "../../lib/definition";
 import { formatBytes, parseUtc } from "../../lib/time";
 import { kindContribution } from "../../modules/registry";
-import { RunTracePanel } from "./RunTracePanel";
+import { runTraceId, runTraceSpec } from "./runTrace";
+import { RunTypeChangesCard } from "./TypeChanges";
 import { TriggerRunDialog } from "./TriggerRunDialog";
 import { hasCensus } from "../../lib/lsp/sqlflowLsp";
 
@@ -174,7 +174,7 @@ function RunDetailContent({ runId }: { runId: string }) {
         return false;
       }
 
-      return pollingInterval(3000)();
+      return 3000;
     },
   });
   useTabTitle(query.data?.flowName);
@@ -213,13 +213,11 @@ function RunDetailContent({ runId }: { runId: string }) {
   // The trace lives in the workbench's trace tray, not an embedded tab, and opens in the bottom panel when asked: the
   // header's Trace button, or the title bar's trace indicator. A run still queued or running when its page opens is
   // followed there, so it streams live, exactly like the repository sync trace, and its end is signalled however far
-  // the reader has moved on. Once per run, when the flow name is known so the trace is titled.
+  // the reader has moved on. Once per run, when the flow name is known so the trace is titled. A page that started the
+  // run may hold its trace already (runTraceSpec), and then the page reaches that one.
   const flowName = query.data?.flowName;
-  const traceId = `run:${runId}`;
-  const traceSpec = useCallback(
-    () => ({ id: traceId, title: `Trace · ${flowName ?? runId}`, node: <RunTracePanel runId={runId} /> }),
-    [traceId, runId, flowName],
-  );
+  const traceId = runTraceId(runId);
+  const traceSpec = useCallback(() => runTraceSpec(runId, `Trace · ${flowName ?? runId}`), [runId, flowName]);
   const openTrace = useCallback(() => open(traceSpec()), [open, traceSpec]);
   const held = traces.some((trace) => trace.id === traceId);
   const followedFor = useRef<string | null>(null);
@@ -338,7 +336,7 @@ function RunDetailContent({ runId }: { runId: string }) {
           : undefined}
         badges={(
           <>
-            <RunStatusBadge status={run.status} />
+            <RunStatusBadge status={run.status} warningCount={run.warningCount} />
             {cancelling && (
               <Badge variant="secondary" className="bg-warning/15 text-warning" data-testid="run-cancelling">
                 cancelling
@@ -451,6 +449,9 @@ function RunDetailContent({ runId }: { runId: string }) {
           <CodeView value={run.failedStatementSql} language="sql" data-testid="run-error-sql" />
         </Card>
       )}
+
+      {/* What the run did about each change to an existing column's type: nothing shows for a run that considered none. */}
+      <RunTypeChangesCard runId={run.runId} />
 
       {run.assertionsOnly && (
         <Alert data-testid="run-assertions-only-banner">

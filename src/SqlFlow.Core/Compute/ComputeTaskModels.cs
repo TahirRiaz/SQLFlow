@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using SqlFlow.Core.Comparison;
 using SqlFlow.Core.Connections;
+using SqlFlow.Core.Model;
 using SqlFlow.Core.Quality;
 using SqlFlow.Core.Query;
 using SqlFlow.Core.Secrets;
@@ -37,6 +38,11 @@ public static class ComputeOperations
     /// <summary>Profile one table/view for its minimal unique key(s) (SQL Server / Azure SQL sources only).</summary>
     public const string DetectUniqueKey = "detectUniqueKey";
 
+    /// <summary>Profile the columns of one table/view for the SQL type each one's values convert to, with the counts
+    /// behind the choice, through the engine's own type inference (SQL Server / Azure SQL sources only). It returns
+    /// counts, lengths and the chosen types, never a value.</summary>
+    public const string InferColumnTypes = "inferColumnTypes";
+
     /// <summary>Report the engine's missing-index advisories (<c>sys.dm_db_missing_index_*</c>) for the scoped
     /// database, ranked by estimated improvement, with a ready-to-review CREATE INDEX suggestion per advisory
     /// (SQL Server / Azure SQL sources only).</summary>
@@ -67,16 +73,33 @@ public static class ComputeOperations
     /// <c>ControlPlane:AiContext:Enabled</c>, and never queued through the compute task endpoint.</summary>
     public const string RunQuery = "runQuery";
 
+    /// <summary>Run one query a report declares (<c>flowType: rpt</c>). The statement is the one the repository's
+    /// document holds, placed on the queue row by the control plane and never by a client: a request that runs a
+    /// report's query names the report and the query, and gives only values for the parameters the report declares,
+    /// each bound as a typed parameter. It runs as <see cref="RunQuery"/> runs, read-only and rolled back.</summary>
+    public const string ReportQuery = "reportQuery";
+
     /// <summary>Compare the current estate against the OLD production baseline over a configured linked
     /// server: object inventory, one object's shape, or one object's rows. Read-only on both estates and
     /// gated by <c>ControlPlane:DataOps:Enabled</c>.</summary>
     public const string CompareBaseline = "compareBaseline";
 
+    /// <summary>Read the header of each of the newest files a file flow's source matches, as a run of that flow reads
+    /// them, and set their columns against the table it loads into. The flow's document is the one the catalog stores for
+    /// it, placed on the queue row by the control plane and never by a client: a request names the pipeline, never a
+    /// location, and the task resolves the document's references with the values the flow's runs are supplied with.</summary>
+    public const string ScanSourceColumns = "scanSourceColumns";
+
     /// <summary>Every operation this build understands, for validation messages.</summary>
     public static readonly string[] All =
         [TestConnection, ListDatabases, ListSchemas, ListObjects, SearchObjects, IntrospectObject, DetectUniqueKey,
-         MissingIndexes, StatisticsHealth, IndexUsage, TopQueries, DuplicateKeys, CompareBaseline,
-         RunQuery];
+         InferColumnTypes, MissingIndexes, StatisticsHealth, IndexUsage, TopQueries, DuplicateKeys, CompareBaseline,
+         RunQuery, ReportQuery, ScanSourceColumns];
+
+    /// <summary>The operations that run a statement the control plane placed on the queue row: an approved query, or a
+    /// query a report declares. Neither is ever queued through the compute task endpoint.</summary>
+    public static bool IsQuery(string? operation)
+        => operation is RunQuery or ReportQuery;
 
     /// <summary>The operations the DataOps feature switch gates. Off, the control plane refuses them with a
     /// clear "not enabled" problem instead of queueing a task no policy permits.</summary>
@@ -90,7 +113,8 @@ public static class ComputeOperations
 
     public static bool IsKnown(string? operation)
         => operation is TestConnection or ListDatabases or ListSchemas or ListObjects or SearchObjects
-            or IntrospectObject or DetectUniqueKey or RunQuery || IsWarehouseHealth(operation) || IsDataOps(operation);
+            or IntrospectObject or DetectUniqueKey or InferColumnTypes or ScanSourceColumns
+            || IsQuery(operation) || IsWarehouseHealth(operation) || IsDataOps(operation);
 
     /// <summary>The longest name an operation a host module registers may have.</summary>
     public const int MaxRegisteredNameLength = 32;
@@ -189,10 +213,58 @@ public sealed record ComputeTaskPayload
     /// <summary>runQuery: the command timeout.</summary>
     public int? TimeoutSeconds { get; init; }
 
+    /// <summary>reportQuery: the values the statement's <c>@name</c> parameters take, each with its declared type. Null
+    /// when the statement binds none, so a queue row reads back equal to the payload that wrote it.</summary>
+    public IReadOnlyList<QueryParameter>? Parameters { get; init; }
+
+    /// <summary>reportQuery: the name of the report the statement is from, so the task history says which report was
+    /// read, by whom and when.</summary>
+    public string? Report { get; init; }
+
+    /// <summary>reportQuery: the name of the report's query the statement is.</summary>
+    public string? ReportQuery { get; init; }
+
+    /// <summary>The longest report name and query name a task carries.</summary>
+    public const int MaxReportNameLength = 400;
+
     /// <summary>duplicateKeys: the columns that identify one real row. Left empty the check reads the key
     /// the TABLE declares; this is where the answer to a report's <c>question</c> comes back when the table
-    /// declares no usable key.</summary>
+    /// declares no usable key. inferColumnTypes: the columns to profile; left empty, every column.
+    /// scanSourceColumns: the columns the caller asks about, each answered with the files that carry it.</summary>
     public IReadOnlyList<string>? Columns { get; init; }
+
+    /// <summary>scanSourceColumns: the flow's document as the catalog stores it for the pipeline, the text a run of the
+    /// pipeline executes. Placed here by the control plane, never by a client.</summary>
+    public string? Flow { get; init; }
+
+    /// <summary>scanSourceColumns: the path of the flow's file in its repository's checkout, which a location relative to
+    /// the flow's own folder resolves against, as a run of the flow from that checkout resolves it.</summary>
+    public string? FlowFile { get; init; }
+
+    /// <summary>scanSourceColumns: how many of the newest files the scan reads.</summary>
+    public int? Files { get; init; }
+
+    /// <summary>scanSourceColumns: the table the flow loads into as the catalog holds it, which the files' columns are set
+    /// against; null when the catalog holds no columns of it.</summary>
+    public SourceScanTarget? ScanTarget { get; init; }
+
+    /// <summary>scanSourceColumns: how many of the newest files a scan reads when the request does not say.</summary>
+    public const int DefaultScanFiles = 20;
+
+    /// <summary>scanSourceColumns: the most files one scan reads.</summary>
+    public const int MaxScanFiles = 200;
+
+    /// <summary>scanSourceColumns: the most columns one scan is asked about.</summary>
+    public const int MaxScanExpected = 200;
+
+    /// <summary>scanSourceColumns: the longest flow document a task carries.</summary>
+    public const int MaxFlowLength = 1_000_000;
+
+    /// <summary>scanSourceColumns: the most columns of the target table a task carries.</summary>
+    public const int MaxScanTargetColumns = 4096;
+
+    /// <summary>scanSourceColumns: the longest flow file path and the longest column name a task carries.</summary>
+    public const int MaxScanNameLength = 1024;
 
     /// <summary>compareBaseline: what to compare (inventory, schema, or data).</summary>
     public BaselineCompareMode? CompareMode { get; init; }
@@ -357,7 +429,15 @@ public sealed record ComputeTaskPayload
             throw new SqlFlowException($"The source reference is longer than {MaxSourceRefLength} characters.");
         }
 
-        if (!IsWholeReference(SourceRef))
+        if (Operation == ComputeOperations.ScanSourceColumns)
+        {
+            // A scan names the flow whose source it reads; what it reads is the location the flow's own document declares.
+            if (HasControlCharacters(SourceRef))
+            {
+                throw new SqlFlowException("scanSourceColumns names its flow with no control characters.");
+            }
+        }
+        else if (!IsWholeReference(SourceRef))
         {
             throw new SqlFlowException(
                 "The source must be a whole ${env:...} / ${keyvault:...} reference or an @alias. Inline " +
@@ -404,7 +484,7 @@ public sealed record ComputeTaskPayload
 
                 break;
 
-            case ComputeOperations.IntrospectObject or ComputeOperations.DetectUniqueKey:
+            case ComputeOperations.IntrospectObject or ComputeOperations.DetectUniqueKey or ComputeOperations.InferColumnTypes:
                 if (string.IsNullOrWhiteSpace(Schema) || string.IsNullOrWhiteSpace(ObjectName))
                 {
                     throw new SqlFlowException($"{Operation} requires both schema and objectName.");
@@ -421,9 +501,40 @@ public sealed record ComputeTaskPayload
                 ToComparisonRequest(LinkedServer is null ? [] : [LinkedServer]);
                 break;
 
-            case ComputeOperations.RunQuery:
+            case ComputeOperations.RunQuery or ComputeOperations.ReportQuery:
                 ToQueryRunRequest();
                 break;
+        }
+
+        if (Parameters is not null && Operation != ComputeOperations.ReportQuery)
+        {
+            throw new SqlFlowException(
+                $"Only the {ComputeOperations.ReportQuery} operation binds parameters; '{Operation}' takes none.");
+        }
+
+        if ((Report is not null || ReportQuery is not null) && Operation != ComputeOperations.ReportQuery)
+        {
+            throw new SqlFlowException(
+                $"Only the {ComputeOperations.ReportQuery} operation names a report and a query; '{Operation}' names none.");
+        }
+
+        if (Operation == ComputeOperations.ScanSourceColumns)
+        {
+            ValidateScan();
+        }
+        else if (Flow is not null || FlowFile is not null || Files is not null || ScanTarget is not null)
+        {
+            throw new SqlFlowException(
+                $"Only the {ComputeOperations.ScanSourceColumns} operation carries a flow document; '{Operation}' carries none.");
+        }
+
+        foreach (var (name, value) in new[] { ("report", Report), ("reportQuery", ReportQuery) })
+        {
+            if (value is not null && (value.Length is 0 or > MaxReportNameLength || HasControlCharacters(value)))
+            {
+                throw new SqlFlowException(
+                    $"{name} must be a name of 1 to {MaxReportNameLength} characters with no control characters.");
+            }
         }
 
         if (ComputeOperations.IsWarehouseHealth(Operation))
@@ -464,7 +575,111 @@ public sealed record ComputeTaskPayload
                 throw new SqlFlowException("maxCandidates must be between 1 and 20.");
             }
         }
+
+        if (Operation == ComputeOperations.InferColumnTypes)
+        {
+            // The profile is SQL Server's own TRY_CONVERT, as a load's inference is. An @alias resolves its kind on the
+            // node, where the executor checks the RESOLVED kind again.
+            if (ProviderKind is DataSourceKind.MySQL or DataSourceKind.PostgreSQL or DataSourceKind.Oracle)
+            {
+                throw new SqlFlowException(
+                    "inferColumnTypes profiles with T-SQL; the source must be SQL Server or Azure SQL (kind mssql or azdb).");
+            }
+
+            if (SampleSize is < 0 or (> 0 and < 1000) or > MaxSampleSize)
+            {
+                throw new SqlFlowException(
+                    $"sampleSize must be 0 (every row), omitted ({DefaultInferenceSample} rows), or between 1000 and {MaxSampleSize}.");
+            }
+
+            if (Columns is { Count: > MaxInferredColumns })
+            {
+                throw new SqlFlowException($"inferColumnTypes profiles at most {MaxInferredColumns} named columns at once.");
+            }
+
+            foreach (var column in Columns ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(column))
+                {
+                    throw new SqlFlowException("A column inferColumnTypes is asked to profile has no name.");
+                }
+
+                ValidateIdentifier(column, "columns");
+            }
+        }
     }
+
+    /// <summary>
+    /// scanSourceColumns: the flow's document is present and bounded (the control plane placed it; the node parses it as
+    /// a run would), the file path and the count are in range, and the columns asked about and the target's columns are
+    /// bounded names.
+    /// </summary>
+    private void ValidateScan()
+    {
+        if (string.IsNullOrWhiteSpace(Flow))
+        {
+            throw new SqlFlowException(
+                "scanSourceColumns carries the flow's document as the catalog stores it. A client does not send a document " +
+                "or a location here: it names the pipeline (POST /pipelines/{id}/source-columns), and the control plane " +
+                "places the pipeline's document in this payload.");
+        }
+
+        if (Flow.Length > MaxFlowLength)
+        {
+            throw new SqlFlowException($"The flow document of a scanSourceColumns task is longer than {MaxFlowLength} characters.");
+        }
+
+        if (FlowFile is not null && (FlowFile.Length is 0 or > MaxScanNameLength || HasControlCharacters(FlowFile)))
+        {
+            throw new SqlFlowException($"flowFile must be a path of 1 to {MaxScanNameLength} characters with no control characters.");
+        }
+
+        if (Files is < 1 or > MaxScanFiles)
+        {
+            throw new SqlFlowException($"files must be between 1 and {MaxScanFiles}.");
+        }
+
+        if (Columns is { Count: > MaxScanExpected })
+        {
+            throw new SqlFlowException($"A scan is asked about at most {MaxScanExpected} columns at once.");
+        }
+
+        foreach (var column in Columns ?? [])
+        {
+            ValidateScanName(column, "A column a scan is asked about");
+        }
+
+        if (ScanTarget is { } target)
+        {
+            ValidateScanName(target.ObjectKey, "The target's object key");
+            ValidateScanName(target.Schema, "The target's schema");
+            ValidateScanName(target.Table, "The target's table");
+            if (target.Columns is null || target.Columns.Count > MaxScanTargetColumns)
+            {
+                throw new SqlFlowException($"The target of a scan carries its columns, at most {MaxScanTargetColumns} of them.");
+            }
+
+            foreach (var column in target.Columns)
+            {
+                ValidateScanName(column, "A column of the target");
+            }
+        }
+    }
+
+    private static void ValidateScanName(string? value, string what)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxScanNameLength || HasControlCharacters(value))
+        {
+            throw new SqlFlowException($"{what} must be a name of 1 to {MaxScanNameLength} characters with no control characters.");
+        }
+    }
+
+    /// <summary>inferColumnTypes: how many rows a profile reads when the task does not say: enough for the counts to stand
+    /// for a landing table's values, few enough that one ask stays an interactive read.</summary>
+    public const int DefaultInferenceSample = 100_000;
+
+    /// <summary>inferColumnTypes: the most columns one task names.</summary>
+    public const int MaxInferredColumns = 500;
 
     /// <summary>The transport contract of an operation a host module registered: a non-blank, bounded target reference
     /// free of control characters (what it names is the operation's business: a flow, an object, a reference), and at
@@ -538,16 +753,20 @@ public sealed record ComputeTaskPayload
     /// </summary>
     public QueryRunRequest ToQueryRunRequest()
     {
-        if (Operation != ComputeOperations.RunQuery)
-        {
-            throw new SqlFlowException($"Only the {ComputeOperations.RunQuery} operation carries a query.");
-        }
-
-        if (string.IsNullOrWhiteSpace(Sql))
+        if (!ComputeOperations.IsQuery(Operation))
         {
             throw new SqlFlowException(
-                "runQuery carries the approved statement. A client does not send SQL here: it prepares a query, " +
-                "a person approves it, and the control plane redeems the token into this payload.");
+                $"Only the {ComputeOperations.RunQuery} and {ComputeOperations.ReportQuery} operations carry a query.");
+        }
+
+        var report = Operation == ComputeOperations.ReportQuery;
+        if (string.IsNullOrWhiteSpace(Sql))
+        {
+            throw new SqlFlowException(report
+                ? "reportQuery carries the statement a report declares. A client does not send SQL here: it names " +
+                  "the report and the query, and the control plane places the document's statement in this payload."
+                : "runQuery carries the approved statement. A client does not send SQL here: it prepares a query, " +
+                  "a person approves it, and the control plane redeems the token into this payload.");
         }
 
         return new QueryRunRequest
@@ -556,6 +775,11 @@ public sealed record ComputeTaskPayload
             Database = NullIfBlank(Database),
             MaxRows = MaxRows ?? QueryRunRequest.DefaultMaxRows,
             TimeoutSeconds = TimeoutSeconds ?? QueryRunRequest.DefaultTimeoutSeconds,
+            Parameters = Parameters ?? [],
+
+            // What a report's document declares may read the server's own catalog; an approved query may not. The
+            // operation decides, never a field a payload could set for itself.
+            Declared = report,
         }.Validate();
     }
 

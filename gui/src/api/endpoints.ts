@@ -7,7 +7,7 @@ import type {
   AccessToken, AllSearchResult, Attention, AuthProviders,
   ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatMessage, ChatTranscription,
   ColumnHit, ComputeTask, ComputeTaskAccepted, ComputeTaskRequest,
-  DataStream, DataStreams, DispatchSnapshot,
+  DataStream, DataStreams, DispatchSnapshot, EstateEnvironments, FlowActivity, FlowFires,
   ComputeTaskSummary, CreateAccessTokenRequest, CreateNotificationSubscriptionRequest, CreateScheduleRequest, CreatedAccessToken,
   CheckRepoAccessRequest, CreateUserRequest, Dashboard, Datasource, DefinitionHit, DiscoveredFlow,
   GitCredentialsStatus, GitHubAppCheck,
@@ -25,10 +25,11 @@ import type {
   ConfirmQuestionRequest, ConfirmedQuestion, SemanticExampleAdmin,
   SemanticReportCapabilities, SemanticReportSpec, SemanticReportSpecDetail, SemanticReportSubscriber,
   PrepareQueryRequest, PreparedQuery,
+  Report, ReportRunAccepted, ReportSummary,
   FlowParameters,
   PipelineColumn, PipelineDetail, PipelineFile, PipelineFileStats, PipelineRunDurations, PipelineSummary, RegisterRepoSourceRequest, Repo, RepoAccess, RepoDeletionResult, RepoSource, RepoSourceRegistered, RepoFile, RepoSyncResult, RepoTree, Role,
   RunAssertion, RunDetail, RunFile, RunGroup, RunHealthCheckMetric, RunScope, RunScopePreview, RunStartedByKind, RunStatement,
-  RunTraceEntry, RunSummary, RunSurrogateKey, SchemaChange, SchemaChangeDatabase, SchemaObjectCompare,
+  RunTraceEntry, RunSummary, RunSurrogateKey, SchemaChange, SchemaChangeDatabase, SchemaObjectCompare, ColumnTypeChange,
   RunTriggerAccepted, RunTriggerRequest, Schedule, ScheduleCreated, ScheduleDefinition, SchedulePlan, ScheduleRunAccepted, SessionResponse, TokenResponse,
   SearchHit, SourceDiscoverRequest, SourceDiscoverResult, StorageCleanup, StorageCleanupPreview, StorageDays, StorageReport,
   StorageRetention, Subscriber, SubscriberDossier, SubscriberHit,
@@ -57,6 +58,12 @@ export const authApi = {
   /** Bind a pending device sign-in to this session: the client that shows the code signs in as this person. */
   approveDevice: (userCode: string) => post<void>("/api/v1/auth/device/approve", { userCode }),
   denyDevice: (userCode: string) => post<void>("/api/v1/auth/device/deny", { userCode }),
+};
+
+// ---- Environments (the estate's separate deployments, which the title bar names and opens) -------------------------
+
+export const environmentApi = {
+  get: () => get<EstateEnvironments>("/api/v1/environments"),
 };
 
 // ---- Dashboard ------------------------------------------------------------------------------------------------------
@@ -115,17 +122,28 @@ export interface DataStreamQuery {
   pipelineIds?: string[];
 }
 
+/** Flows named in a query string: repeated params, which the single-value query builder cannot express. */
+function namedFlows(pipelineIds: readonly string[]): string {
+  return pipelineIds.map((id) => `pipelineId=${encodeURIComponent(id)}`).join("&");
+}
+
 export const dataStreamApi = {
   /** The board: every stream's verdict, ranked most urgent first. No per-stream series (too large). */
   list: ({ pipelineIds, ...query }: DataStreamQuery = {}) => {
     // Repeated query params, which the single-value query builder cannot express, so they are folded into the
     // path the way the lineage graph's `expand` is.
-    const named = (pipelineIds ?? []).map((id) => `pipelineId=${encodeURIComponent(id)}`).join("&");
+    const named = namedFlows(pipelineIds ?? []);
     return get<DataStreams>(`/api/v1/datastreams${named === "" ? "" : `?${named}`}`, query as QueryParams);
   },
   /** One stream in full: the day-by-day series the chart draws, and every detector's reasoning. */
   get: (pipelineId: string, days?: number, includeBackfills?: boolean) =>
     get<DataStream>(`/api/v1/datastreams/${pipelineId}`, { days, includeBackfills }),
+  /** What the named flows moved, day by day over the window: the totals the lineage graph's data view draws. */
+  activity: (pipelineIds: readonly string[], days?: number) =>
+    get<FlowActivity>(`/api/v1/datastreams/activity?${namedFlows(pipelineIds)}`, { days }),
+  /** The fires of one UTC day (`2026-01-31`) through the named flows, each with its runs. */
+  fires: (pipelineIds: readonly string[], day: string) =>
+    get<FlowFires>(`/api/v1/datastreams/activity/fires?${namedFlows(pipelineIds)}`, { day }),
 };
 
 // ---- Repos and pipelines ----------------------------------------------------------------------------------------------
@@ -198,13 +216,15 @@ export interface PipelineFilesQuery extends PageQuery {
 export interface SchemaChangeQuery extends PageQuery {
   repoId?: string;
   database?: string;
+  /** One catalog object's changes, by its key. */
+  objectKey?: string;
   changeType?: string;
   /** ISO instant; only changes observed at or after it are returned. */
   since?: string;
   search?: string;
 }
 
-/** What the source-control snapshots found changing in the managed databases. */
+/** What the source-control snapshots and the catalog's own reads found changing in the managed databases. */
 export const schemaChangeApi = {
   list: (query: SchemaChangeQuery = {}) =>
     get<PagedResult<SchemaChange>>("/api/v1/schema-changes", query as QueryParams),
@@ -217,7 +237,17 @@ export const schemaChangeApi = {
    */
   compare: (id: number, query: { since?: string } = {}) =>
     get<SchemaObjectCompare>(`/api/v1/schema-changes/${id}/compare`, query as QueryParams),
+  /** A column's type history, newest first: every change to its type a run reported, by the object's catalog key and
+   * the column's name (every column of the object without one). */
+  columns: (query: ColumnTypeHistoryQuery) =>
+    get<PagedResult<ColumnTypeChange>>("/api/v1/schema-changes/columns", query as unknown as QueryParams),
 };
+
+export interface ColumnTypeHistoryQuery extends PageQuery {
+  /** The object's catalog key, as its columns and lineage are keyed. */
+  objectKey: string;
+  column?: string;
+}
 
 // ---- Runs ----------------------------------------------------------------------------------------------------------------
 
@@ -244,6 +274,8 @@ export interface RunListQuery extends PageQuery {
   from?: string;
   /** Inclusive upper bound on WrittenUtc (ISO 8601, UTC): the schedules timeline reads runs by day. */
   to?: string;
+  /** Carry the counts each run's result reports (`RunSummary.resultCounts`), for a kind that shows its own counts. */
+  resultCounts?: boolean;
 }
 
 export interface RunScopePreviewQuery {
@@ -281,6 +313,9 @@ export const runApi = {
     get<PagedResult<RunSurrogateKey>>(`/api/v1/runs/${runId}/surrogate-keys`, query as QueryParams),
   healthMetrics: (runId: string, query: PageQuery = {}) =>
     get<PagedResult<RunHealthCheckMetric>>(`/api/v1/runs/${runId}/health-metrics`, query as QueryParams),
+  /** What the run did about each change to an existing column's type it considered, in the order it reported them. */
+  typeChanges: (runId: string, query: PageQuery = {}) =>
+    get<PagedResult<ColumnTypeChange>>(`/api/v1/runs/${runId}/type-changes`, query as QueryParams),
   trigger: (request: RunTriggerRequest) => post<RunTriggerAccepted>("/api/v1/runs", request),
   cancel: (runId: string) => post<RunTriggerAccepted>(`/api/v1/runs/${runId}/cancel`),
   previewScope: (query: RunScopePreviewQuery) =>
@@ -422,9 +457,18 @@ export const datasourceApi = {
  */
 export async function executeComputeTask(request: ComputeTaskRequest, signal?: AbortSignal): Promise<ComputeTask> {
   const accepted = await datasourceApi.createTask(request);
+  return awaitComputeTask(accepted.taskId, signal);
+}
+
+/**
+ * Long-polls a queued compute task until it reaches a terminal state, and resolves with it. Rejects only on a
+ * transport or auth error, or when the signal aborts; an abort also best-effort cancels the server-side task, so
+ * work nobody is waiting for never keeps a worker busy. Every way the GUI waits on a compute task waits here.
+ */
+export async function awaitComputeTask(taskId: string, signal?: AbortSignal): Promise<ComputeTask> {
   try {
     for (;;) {
-      const task = await datasourceApi.task(accepted.taskId, 10_000, signal);
+      const task = await datasourceApi.task(taskId, 10_000, signal);
       if (task.status === "succeeded" || task.status === "failed" || task.status === "cancelled" || task.status === "skipped") {
         return task;
       }
@@ -432,7 +476,7 @@ export async function executeComputeTask(request: ComputeTaskRequest, signal?: A
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       // The caller walked away (unmounted, changed scope): stop the server-side work too, best-effort.
-      datasourceApi.cancelTask(accepted.taskId).catch(() => undefined);
+      datasourceApi.cancelTask(taskId).catch(() => undefined);
     }
 
     throw error;
@@ -461,20 +505,39 @@ export const dataOpsApi = {
 export async function executeQueryRun(request: PrepareQueryRequest, signal?: AbortSignal): Promise<ComputeTask> {
   const prepared = await dataOpsApi.prepare(request);
   const accepted = await dataOpsApi.run(prepared.planId);
-  try {
-    for (;;) {
-      const task = await datasourceApi.task(accepted.taskId, 10_000, signal);
-      if (task.status === "succeeded" || task.status === "failed" || task.status === "cancelled" || task.status === "skipped") {
-        return task;
-      }
-    }
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      datasourceApi.cancelTask(accepted.taskId).catch(() => undefined);
-    }
+  return awaitComputeTask(accepted.taskId, signal);
+}
 
-    throw error;
-  }
+// ---- Reports (flowType: rpt) --------------------------------------------------------------------------------------
+
+/** The values a person set for one run of a report's query, by parameter name; null or "" is a cleared parameter. */
+export type ReportValues = Record<string, string | null>;
+
+export const reportsApi = {
+  /** The estate's reports, by batch and title. */
+  list: (repoId?: string) => get<ReportSummary[]>("/api/v1/reports", { repoId }),
+  /** One report as its page reads it: its parameters and its queries, with how each answer is shown. */
+  get: (reportId: string) => get<Report>(`/api/v1/reports/${reportId}`),
+  /** Queues one query of the report. The statement is the report's own; the request gives only values. */
+  run: (reportId: string, query: string, values: ReportValues) =>
+    post<ReportRunAccepted>(`/api/v1/reports/${reportId}/queries/${encodeURIComponent(query)}/run`, { values }),
+};
+
+/** One query of a report, run: what it was bound with and the terminal compute task that holds its answer. */
+export interface ReportQueryRun {
+  accepted: ReportRunAccepted;
+  task: ComputeTask;
+}
+
+/**
+ * Runs one query of a report end to end: queue it, then wait for the worker to answer (awaitComputeTask, so the
+ * signal cancels the server-side query too). The answer is the task's result, a RunQueryResult, when it succeeded.
+ */
+export async function executeReportQuery(
+  reportId: string, query: string, values: ReportValues, signal?: AbortSignal,
+): Promise<ReportQueryRun> {
+  const accepted = await reportsApi.run(reportId, query, values);
+  return { accepted, task: await awaitComputeTask(accepted.taskId, signal) };
 }
 
 // ---- Repo sources -------------------------------------------------------------------------------------------------------------
@@ -590,14 +653,19 @@ export const lineageApi = {
   // A project's cross-repo downstream lineage closure. `expand` re-seeds the walk from frontier nodes (an object
   // key or a pipeline id) and is sent as repeated query params, which the single-value query builder cannot do, so
   // it is folded into the path here; the rest ride the normal query object.
-  projectGraph: (params: { repoId?: string; project?: string; depth?: number; expand?: string[] }) => {
+  // `described` asks for the described lineage as well (what lineage descriptions say of steps other systems run);
+  // it is left out of the request when off, so the graph asked for is the one the estate computed.
+  projectGraph: (params: { repoId?: string; project?: string; depth?: number; expand?: string[]; described?: boolean }) => {
     const expand = params.expand ?? [];
     const suffix = expand.length > 0
       ? `?${expand.map((token) => `expand=${encodeURIComponent(token)}`).join("&")}`
       : "";
     return get<ProjectGraph>(
       `/api/v1/lineage/project-graph${suffix}`,
-      { repoId: params.repoId, project: params.project, depth: params.depth } as QueryParams,
+      {
+        repoId: params.repoId, project: params.project, depth: params.depth,
+        described: params.described === true ? "true" : undefined,
+      } as QueryParams,
     );
   },
 };

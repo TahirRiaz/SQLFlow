@@ -39,6 +39,7 @@ public static class CatalogEndpoints
         var schema = group.MapGroup("/schema-changes").WithTags("SchemaChanges");
         schema.MapGet("/", ListSchemaChangesAsync).WithName("ListSchemaChanges");
         schema.MapGet("/databases", ListSchemaChangeDatabasesAsync).WithName("ListSchemaChangeDatabases");
+        schema.MapGet("/columns", ListColumnTypeChangesAsync).WithName("ListColumnTypeChanges");
 
         return group;
     }
@@ -201,10 +202,11 @@ public static class CatalogEndpoints
             query = query.Where(x => db.ScheduleMembers.Any(m => m.ScheduleId == sid && m.PipelineId == x.Id));
         }
 
-        if (!string.IsNullOrWhiteSpace(kind))
-        {
-            query = query.Where(x => x.Kind == kind);
-        }
+        // A lineage description is listed when it is asked for by its kind. Otherwise the list is the flows that run,
+        // as it was before descriptions existed, for every reader of it: a page, a member picker, a count.
+        query = string.IsNullOrWhiteSpace(kind)
+            ? query.ThatAreFlows()
+            : query.Where(x => x.Kind == kind);
 
         if (active is { } a)
         {
@@ -259,7 +261,7 @@ public static class CatalogEndpoints
     private static async Task<Ok<IReadOnlyList<PipelineBatchDto>>> ListPipelineBatchesAsync(
         CatalogDbContext db, Guid? repoId, bool? active, CancellationToken ct)
     {
-        var query = db.Pipelines.AsNoTracking().AsQueryable();
+        var query = db.Pipelines.AsNoTracking().ThatAreFlows();
         if (repoId is { } r)
         {
             query = query.Where(x => x.RepoId == r);
@@ -292,7 +294,7 @@ public static class CatalogEndpoints
     private static async Task<Ok<IReadOnlyList<string>>> ListPipelineProjectsAsync(
         CatalogDbContext db, Guid? repoId, CancellationToken ct)
     {
-        var query = db.Pipelines.AsNoTracking().AsQueryable();
+        var query = db.Pipelines.AsNoTracking().ThatAreFlows();
         if (repoId is { } r)
         {
             query = query.Where(x => x.RepoId == r);
@@ -531,12 +533,14 @@ public static class CatalogEndpoints
 
     /// <summary>
     /// The estate's schema history, newest first: every object a source-control snapshot found added, changed, or
-    /// dropped. Filters narrow it to one database, one kind of change, or a time window, and a free-text term
-    /// matches the object's schema, name, or category so "where did Citybikes_Trips change" is one query. This is
-    /// a read of what the snapshots already recorded; it touches no database being tracked.
+    /// dropped, and every object whose columns the catalog read differently from the time before, with the columns that
+    /// moved. Filters narrow it to one database, one object (its catalog key), one kind of change, or a time window, and
+    /// a free-text term matches the object's schema, name, or category, or a column a change moved, so "where did
+    /// Citybikes_Trips change" and "when did TripDuration appear" are one query each. This is a read of what the history
+    /// already recorded; it touches no database being tracked.
     /// </summary>
     private static async Task<Ok<PagedResult<SchemaChangeDto>>> ListSchemaChangesAsync(
-        CatalogDbContext db, Guid? repoId, string? database, string? changeType, DateTime? since, string? search,
+        CatalogDbContext db, Guid? repoId, string? database, string? objectKey, string? changeType, DateTime? since, string? search,
         int? page, int? pageSize, CancellationToken ct)
     {
         var (p, size) = PageRequest.Normalize(page, pageSize);
@@ -545,6 +549,12 @@ public static class CatalogEndpoints
         if (repoId is { } repo)
         {
             query = query.Where(c => c.RepoId == repo);
+        }
+
+        if (!string.IsNullOrWhiteSpace(objectKey))
+        {
+            var key = objectKey.Trim();
+            query = query.Where(c => c.ObjectKey == key);
         }
 
         if (!string.IsNullOrWhiteSpace(database))
@@ -565,19 +575,44 @@ public static class CatalogEndpoints
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
-            query = query.Where(c => c.Name.Contains(term) || c.Schema!.Contains(term) || c.Category.Contains(term));
+            query = query.Where(c => c.Name.Contains(term) || c.Schema!.Contains(term) || c.Category.Contains(term)
+                || c.Columns.Any(column => column.Name.Contains(term)));
         }
 
         var total = await query.LongCountAsync(ct).ConfigureAwait(false);
-        var items = await query
+        var rows = await query
             .OrderByDescending(c => c.OccurredUtc).ThenBy(c => c.Database).ThenBy(c => c.Id)
             .Skip((p - 1) * size).Take(size)
+            .Select(c => new
+            {
+                c.Id, c.RepoId, c.RunId, c.PipelineId, c.Database, c.Category, c.Schema, c.Name,
+                c.ChangeType, c.CommitSha, c.OccurredUtc, c.Origin, c.ObjectKey,
+            })
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        // The page's columns in one read, in the order the change recorded them.
+        var ids = rows.Select(c => c.Id).ToList();
+        var columns = ids.Count == 0
+            ? []
+            : await db.SchemaChangeColumns.AsNoTracking()
+                .Where(c => ids.Contains(c.SchemaChangeId))
+                .OrderBy(c => c.Id)
+                .ToListAsync(ct).ConfigureAwait(false);
+        var columnsByChange = columns.ToLookup(c => c.SchemaChangeId);
+
+        var items = rows
             .Select(c => new SchemaChangeDto(
                 c.Id, c.RepoId, c.RunId, c.PipelineId, c.Database, c.Category, c.Schema, c.Name,
-                c.ChangeType, c.CommitSha, c.OccurredUtc))
-            .ToListAsync(ct).ConfigureAwait(false);
+                c.ChangeType, c.CommitSha, c.OccurredUtc, c.Origin, c.ObjectKey,
+                columnsByChange[c.Id].Select(ToDto).ToList()))
+            .ToList();
         return TypedResults.Ok(new PagedResult<SchemaChangeDto>(items, p, size, total));
     }
+
+    /// <summary>One moved column as the feed returns it.</summary>
+    internal static SchemaChangeColumnDto ToDto(CatalogSchemaChangeColumn column)
+        => new(column.Name, column.ChangeType, column.FromType, column.ToType,
+            column.FromNullable, column.ToNullable, column.FromOrdinal, column.ToOrdinal);
 
     /// <summary>
     /// One row per tracked database: how many changes it has recorded, split by kind, and when it was last seen to
@@ -611,6 +646,36 @@ public static class CatalogEndpoints
                 g.Max(c => c.OccurredUtc)))
             .ToListAsync(ct).ConfigureAwait(false);
         return TypedResults.Ok((IReadOnlyList<SchemaChangeDatabaseDto>)rows);
+    }
+
+    /// <summary>
+    /// A column's type history, newest first: every change to its type a run reported, with what became of it, read by
+    /// the object's catalog key (the key its columns and lineage carry) and the column's name. Without a column it is the
+    /// history of every column of the object. Answers 400 when no object key is given.
+    /// </summary>
+    private static async Task<Results<Ok<PagedResult<ColumnTypeChangeDto>>, ProblemHttpResult>> ListColumnTypeChangesAsync(
+        CatalogDbContext db, string? objectKey, string? column, int? page, int? pageSize, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(objectKey))
+        {
+            return BadRequest("Invalid request", "objectKey is required: the catalog key of the object whose column type history is read.");
+        }
+
+        var (p, size) = PageRequest.Normalize(page, pageSize);
+        var key = objectKey.Trim();
+        var query = db.ColumnTypeChanges.AsNoTracking().Where(c => c.ObjectKey == key);
+        if (!string.IsNullOrWhiteSpace(column))
+        {
+            var name = column.Trim();
+            query = query.Where(c => c.ColumnName == name);
+        }
+
+        var total = await query.LongCountAsync(ct).ConfigureAwait(false);
+        var rows = await query
+            .OrderByDescending(c => c.OccurredUtc).ThenByDescending(c => c.Id)
+            .Skip((p - 1) * size).Take(size)
+            .ToListAsync(ct).ConfigureAwait(false);
+        return TypedResults.Ok(new PagedResult<ColumnTypeChangeDto>(rows.Select(ColumnTypeChangeDto.From).ToList(), p, size, total));
     }
 
     private static ProblemHttpResult NotFound(string resource, Guid id)

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { searchApi } from "../../api/endpoints";
+import { isLineageDescription } from "../../modules/lineageDescriptionKind";
 
 /** Local debounce so the catalog search fires after typing pauses, not per keystroke. */
 function useDebounced(value: string, delayMs: number): string {
@@ -25,7 +26,8 @@ function useDebounced(value: string, delayMs: number): string {
 export function GraphSearch({ options, onPickNode, onPickCatalog }: {
   options: { id: string; name: string }[];
   onPickNode: (id: string) => void;
-  onPickCatalog: (id: string, repoId?: string) => void;
+  /** `described` is true for a lineage description, which the graph draws only when asked to. */
+  onPickCatalog: (id: string, repoId?: string, described?: boolean) => void;
 }) {
   const [query, setQuery] = useState("");
   const trimmed = query.trim();
@@ -65,15 +67,17 @@ export function GraphSearch({ options, onPickNode, onPickCatalog }: {
     setQuery("");
     onPickNode(id);
   };
-  const pickCatalog = (id: string, repoId?: string) => {
+  const pickCatalog = (id: string, repoId?: string, described = false) => {
     setQuery("");
-    onPickCatalog(id, repoId);
+    onPickCatalog(id, repoId, described);
   };
 
   return (
     <Command
       shouldFilter={false}
-      className="relative w-60 overflow-visible rounded-md border border-input bg-transparent **:data-[slot=command-input-wrapper]:h-8 **:data-[slot=command-input-wrapper]:border-b-0"
+      // A well set into the bar, as tall as the bar's other controls with its edge: the search is found at a glance
+      // without a second box beside the scope's. It gives up width where the bar is narrow, so the bar stays one line.
+      className="relative h-8 w-64 @max-[1000px]/graph-bar:w-44 overflow-visible rounded-md border border-border bg-background focus-within:border-ring **:data-[slot=command-input-wrapper]:h-[30px] **:data-[slot=command-input-wrapper]:border-b-0"
     >
       <CommandInput
         value={query}
@@ -81,7 +85,7 @@ export function GraphSearch({ options, onPickNode, onPickCatalog }: {
         placeholder="Search objects and flows"
         aria-label="Search objects and flows"
         data-testid="graph-node-search"
-        className="h-8 py-0 text-[13px]"
+        className="h-[30px] py-0 text-[13px]"
       />
       {open && (
         <CommandList
@@ -129,7 +133,7 @@ export function GraphSearch({ options, onPickNode, onPickCatalog }: {
                 <CommandItem
                   key={hit.id}
                   value={hit.id}
-                  onSelect={() => pickCatalog(hit.id, hit.repoId)}
+                  onSelect={() => pickCatalog(hit.id, hit.repoId, isLineageDescription(hit.kind))}
                   data-testid="graph-search-flow"
                 >
                   <div className="min-w-0 flex-1 overflow-hidden">

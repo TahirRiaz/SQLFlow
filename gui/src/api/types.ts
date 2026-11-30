@@ -40,6 +40,26 @@ export interface AuthProviders {
   entra: EntraProviderInfo;
 }
 
+// ---- Environments -------------------------------------------------------------------------------------------------
+
+/** One environment of the estate: its name, what it is for, the address of its GUI, and whether this control plane is it. */
+export interface EstateEnvironment {
+  name: string;
+  description: string | null;
+  url: string;
+  current: boolean;
+}
+
+/**
+ * GET /api/v1/environments: the environments the estate runs as separate deployments (ControlPlane:Environments), which
+ * the title bar names and opens. `current` is null when none is configured; `environments` lists every one in the
+ * configured order, and is empty when only the current one is named.
+ */
+export interface EstateEnvironments {
+  current: string | null;
+  environments: EstateEnvironment[];
+}
+
 // ---- Dashboard ----------------------------------------------------------------------------------------------------
 
 export interface RunCounts {
@@ -212,6 +232,8 @@ export interface PipelineRunTiming {
   endUtc: string | null;
   /** Null for the run still executing: its elapsed time is the time since startUtc. */
   durationSeconds: number | null;
+  /** How many warnings it raised; zero for the run still executing. */
+  warningCount: number;
 }
 
 /** How long a pipeline's runs take. The typical figures read the newest succeeded runs only (a failed run's duration
@@ -336,6 +358,13 @@ export interface RunSummary {
   /** What started the run. The runs list and a run's read carry it; a group's live member stream leaves it null, since
    * the group's own read carries the one every member shares. */
   startedBy: RunStartedBy | null;
+  /** The whole numbers at the top of the run's result, by the names the result gives them, when the list was asked for
+   * them (`resultCounts: true`): what a flow kind that counts something other than rows shows on a list of its runs.
+   * Null for a run that recorded no result; absent when the list was not asked. */
+  resultCounts?: Record<string, number> | null;
+  /** How many warnings the run raised (its events at level warning). A run that succeeded with warnings keeps the status
+   * "succeeded"; this count is what shows it apart. Zero for a run without warnings, or one still executing. */
+  warningCount: number;
 }
 
 export interface RunDetail extends RunSummary {
@@ -421,11 +450,27 @@ export interface PipelineFileStats {
   recent: PipelineRecentFiles | null;
 }
 
-/** One object a source-control snapshot found added, changed, or dropped in a managed database. */
+/** One column a sync change found added, dropped, or changed: its type, nullability and place before and now. */
+export interface SchemaChangeColumn {
+  name: string;
+  changeType: "Added" | "Changed" | "Deleted";
+  fromType: string | null;
+  toType: string | null;
+  fromNullable: boolean | null;
+  toNullable: boolean | null;
+  fromOrdinal: number | null;
+  toOrdinal: number | null;
+}
+
+/**
+ * One object found added, changed, or dropped in a managed database. `origin` says what found it: a source-control
+ * snapshot (`Snapshot`, whose `commitSha` holds the diff) or the catalog's own read of its columns (`Sync`, whose
+ * `columns` are the ones that moved). `runId` is null for a change a repository sync found, which is no run.
+ */
 export interface SchemaChange {
   id: number;
   repoId: string;
-  runId: string;
+  runId: string | null;
   pipelineId: string | null;
   database: string;
   category: string;
@@ -434,6 +479,61 @@ export interface SchemaChange {
   changeType: "Added" | "Changed" | "Deleted";
   commitSha: string | null;
   occurredUtc: string;
+  origin: "Snapshot" | "Sync";
+  objectKey: string | null;
+  columns: SchemaChangeColumn[];
+}
+
+/** The tier a change to an existing column's type falls into: a widening applied by itself, a conversion checked against
+ * every stored value (applied with `schema.convertTypes`), or one the engine refuses and leaves to be made by hand. */
+export type TypeChangeTier = "Widening" | "CheckedConversion" | "Manual";
+
+/** What became of a change to an existing column's type in one run. Pending, Refused, Manual and RolledBack need an
+ * operator (`needsAttention`), and end the run with a warning. */
+export type TypeChangeStatus =
+  | "Applied" | "Pending" | "Refused" | "Manual" | "KeptWider" | "Planned" | "Resumed" | "RolledBack";
+
+/** A stored value a refused change found that does not convert, with how many rows hold it. */
+export interface TypeChangeSample {
+  value: string;
+  rows: number;
+}
+
+/** One change to the type of an existing column, as a run reported it: the run's type changes, and a column's type
+ * history (newest first). */
+export interface ColumnTypeChange {
+  id: number;
+  runId: string;
+  pipelineId: string;
+  /** The catalog key of the object, as its columns and lineage are keyed. */
+  objectKey: string;
+  /** The table or view as the run named it. */
+  table: string;
+  /** "target" (an ingestion flow's target) or "view" (a file flow's typed view). */
+  layer: string;
+  column: string;
+  fromType: string;
+  toType: string;
+  tier: TypeChangeTier;
+  status: TypeChangeStatus;
+  /** True for an outcome an operator has to act on: pending an opt-in, refused, manual, rolled back. */
+  needsAttention: boolean;
+  /** True when the change rewrites every row rather than being recorded in metadata only. */
+  rewritesTable: boolean;
+  isKey: boolean;
+  /** The flow setting the change needs (schema.convertTypes, say); null when it needs none. */
+  requiresOptIn: string | null;
+  /** The rows the table held when the change was considered; null when not counted. */
+  rows: number | null;
+  /** For a refusal, how many stored values do not convert without loss. */
+  failingValues: number | null;
+  sample: TypeChangeSample[];
+  /** The full explanation: why, what the engine did, and what to do next. */
+  message: string;
+  manualSteps: string[];
+  /** When the run reported it (its end). */
+  occurredUtc: string;
+  requestedBy: string | null;
 }
 
 /** One commit in the snapshot repository, as an endpoint of a comparison. */
@@ -446,21 +546,24 @@ export interface GitRevision {
 }
 
 /**
- * One database object's DDL at the two ends of a window: what the snapshot repository held before the window
- * opened, and what it holds now. `before` is null when the history itself begins inside the window; a null
- * text on either side means the object's file was absent at that revision, so no `beforeText` is an object
- * added during the window and no `afterText` one dropped in it.
+ * One database object at the two ends of a window. For a `Snapshot` change: its DDL as the snapshot repository held
+ * it before the window opened and holds it now (`before` is null when the history itself begins inside the window).
+ * For a `Sync` change: its columns, one line each, before the first change the catalog recorded in the window and as
+ * the catalog last read them; both revisions are null and `path` is the object's qualified name. A null text on
+ * either side means the object was absent there, so no `beforeText` is an object added during the window and no
+ * `afterText` one dropped in it.
  */
 export interface SchemaObjectCompare {
   path: string;
   before: GitRevision | null;
-  after: GitRevision;
+  after: GitRevision | null;
   beforeText: string | null;
   afterText: string | null;
   linesAdded: number;
   linesDeleted: number;
   /** At least one side was cut at the server's inline limit, so it is not the whole script. */
   truncated: boolean;
+  origin: "Snapshot" | "Sync";
 }
 
 /** One tracked database's change tally over the requested window. */
@@ -1030,8 +1133,8 @@ export interface NodePurgeResult {
 /** One worker pool's desired compute state and its live resolution. `pool` is the empty string for the default
  *  (untargeted) pool. `replicaTarget` is the count the autoscaler holds, exactly what the control plane answers the
  *  scaler with: the greatest of the demand (one worker for each of the `eligibleWholeNodeRuns`, the rest of
- *  `eligibleQueuedRuns` over `runSlotsPerNode`, rounded up, plus `busyNodes`), the always-on floor, and the manual
- *  override while active. */
+ *  `eligibleQueuedRuns` over `runSlotsPerNode`, rounded up, plus `busyNodes`), the workers held while one of them runs
+ *  work (`heldNodes`), the always-on floor, and the manual override while active. */
 export interface WorkerPool {
   pool: string;
   minReplicas: number;
@@ -1052,6 +1155,9 @@ export interface WorkerPool {
   eligibleWholeNodeRuns: number;
   /** Online workers of the pool that hold at least one run. */
   busyNodes: number;
+  /** While a worker of the pool runs work, every worker it has (the control plane's own node apart); zero while none
+   *  does. The autoscaler picks which worker a lower target stops, so the target keeps them all until the runs end. */
+  heldNodes: number;
   /** What one worker of the pool executes at once, as the workers report it. */
   runSlotsPerNode: number;
   /** With managed workers on, the launcher that starts this pool's workers; null for a pool that is not managed. */
@@ -1801,6 +1907,11 @@ export interface ProjectGraphObject {
   kind: string;
   location: string | null;
   frontier: boolean;
+  /** True for an object only lineage descriptions name: no registry row is behind it, and `kind` is its system. */
+  described?: boolean;
+  /** True for a derived dataset whose sources the graph holds (a document a flow renders through, a model, a rule
+   * set): no flow writes it, and it is an input of the flows reading it, drawn with them rather than under its sources. */
+  derived?: boolean;
 }
 
 /** One resolved, drawable edge of the project graph. `source`/`target` are node ids (a pipeline id or an object
@@ -1811,6 +1922,8 @@ export interface ProjectGraphDrawEdge {
   target: string;
   label: string;
   pipelineId: string | null;
+  /** True for a connection a lineage description states: a step another system runs, never run here. */
+  described?: boolean;
 }
 
 /** A project's lineage as one cross-repo subgraph. `pipelines`/`edges` are the underlying facts; `objects`,
@@ -1825,6 +1938,12 @@ export interface ProjectGraph {
   objects: ProjectGraphObject[];
   flowGraph: ProjectGraphDrawEdge[];
   objectGraph: ProjectGraphDrawEdge[];
+  /** Whether the described lineage is in this graph: lineage descriptions, the objects only they name, and their
+   * connections. It is there when asked for, and when the graph was seeded on a node of it. */
+  describedIncluded?: boolean;
+  /** Whether asking for the described lineage would add to this graph: a description touches an object drawn here.
+   * Only ever true when it was left out. */
+  describedAvailable?: boolean;
 }
 
 /** One repo whose lineage references an object: how many of its edges touch the object and whether a flow there
@@ -3306,6 +3425,9 @@ export interface StreamSparkline {
  * on the single-stream endpoint; sparkline is always present and is what a board row draws. */
 export interface DataStream {
   pipelineId: string;
+  /** The repository the flow belongs to, for opening its trace in the lineage graph; null for a flow the catalog no
+   * longer holds. */
+  repoId: string | null;
   flowName: string;
   flowKind: string;
   batch: string | null;
@@ -3362,6 +3484,77 @@ export interface DataStreams {
   healthyCount: number;
   insufficientHistoryCount: number;
   streams: DataStream[];
+}
+
+/** One day of one flow's runs, totalled (GET /api/v1/datastreams/activity). day counts days from the answer's fromUtc,
+ * the day a run's result was written. runs are the runs that finished and failed the failed among them; a run still
+ * queued or running is in neither, and is found among the day's fires. rowsRead is what the runs took in; the three
+ * counts after it are what they did to their target, and breakdown says whether any run reported those at all (a run
+ * that reports only a row count wrote what it read). counts sums the counts the runs' own results report, for a kind
+ * that counts something other than rows; null when no run reported any. */
+export interface FlowActivityDay {
+  day: number;
+  runs: number;
+  failed: number;
+  rowsRead: number;
+  breakdown: boolean;
+  rowsInserted: number;
+  rowsUpdated: number;
+  rowsDeleted: number;
+  files: number;
+  fileRows: number;
+  fileBytes: number;
+  seconds: number;
+  counts: Record<string, number> | null;
+}
+
+/** One flow's days with at least one run in the window, oldest first. */
+export interface FlowActivityFlow {
+  pipelineId: string;
+  days: FlowActivityDay[];
+}
+
+/** What the named flows did, day by day, over windowDays days from fromUtc (a UTC midnight). A flow with no run in the
+ * window is left out. */
+export interface FlowActivity {
+  windowDays: number;
+  fromUtc: string;
+  asOfUtc: string;
+  flows: FlowActivityFlow[];
+}
+
+/** The files one run took in, totalled; newestModified is when the source last changed what the run read. */
+export interface RunFilesTotal {
+  files: number;
+  rows: number;
+  bytes: number;
+  newestModified: string | null;
+}
+
+/** One flow's run in a fire: the run as the runs list shows it (resultCounts included), how many parts it split its
+ * work into over the fleet (0 when none), and the files it took in (null when none). */
+export interface FlowFireRun {
+  run: RunSummary;
+  parts: number;
+  files: RunFilesTotal | null;
+}
+
+/** One fire: the runs of the named flows one start set going, in execution order. A run group (a schedule's fire, a
+ * flow run with its descendants) is keyed by its group id; a run started on its own is a fire of one, keyed by its run
+ * id. startedUtc is when its first run started or was queued. */
+export interface FlowFire {
+  key: string;
+  groupId: string | null;
+  startedUtc: string;
+  runs: FlowFireRun[];
+}
+
+/** The fires of one UTC day through the named flows (GET /api/v1/datastreams/activity/fires), newest first and capped;
+ * totalFires counts every fire of the day. */
+export interface FlowFires {
+  dayUtc: string;
+  fires: FlowFire[];
+  totalFires: number;
 }
 
 // ---- Warehouse health probe results (compute-task result shapes) ---------------------------------------------------------------
@@ -3499,6 +3692,134 @@ export interface RunQueryResult {
   truncated: boolean;
   database: string | null;
   sql: string;
+}
+
+// ---- Reports (/api/v1/reports; flowType: rpt) ----------------------------------------------------------------------
+
+/** The type of a report parameter's value; each names the one way the value is written as text. */
+export type ReportParameterType = "text" | "integer" | "number" | "date" | "datetime" | "flag";
+
+/** How a query's answer is shown. A query hidden with `none` carries no view at all. */
+export type ReportViewType = "auto" | "figure" | "bar" | "column" | "line" | "share" | "table" | "matrix";
+
+/** How wide a view is on the page. */
+export type ReportWidth = "quarter" | "third" | "half" | "two-thirds" | "full";
+
+/** How a column's values are written. */
+export type ReportFormat =
+  | "text" | "integer" | "number" | "percent" | "bytes" | "duration" | "date" | "datetime" | "flag" | "code";
+
+/** A report as the list shows it. `problem` is set when the synced document no longer reads as a report. */
+export interface ReportSummary {
+  id: string;
+  repoId: string;
+  repoName: string;
+  name: string;
+  title: string;
+  description: string | null;
+  batch: string | null;
+  relativePath: string;
+  connection: string | null;
+  database: string | null;
+  queries: number;
+  views: number;
+  parameters: number;
+  lastSeenUtc: string;
+  problem: string | null;
+}
+
+/** One value a parameter may take, with the words shown for it (the value itself when null). */
+export interface ReportChoice {
+  value: string;
+  label: string | null;
+}
+
+/** One value a person may set on a report; `usedBy` names the queries whose statements bind it. */
+export interface ReportParameter {
+  name: string;
+  label: string;
+  description: string | null;
+  type: ReportParameterType;
+  default: string | null;
+  required: boolean;
+  choices: ReportChoice[];
+  /** The query of the report whose rows are the choices: first column the value, second the label. */
+  choicesFrom: string | null;
+  usedBy: string[];
+}
+
+/** One way a query's answer is shown, as the document wrote it; what it leaves out is decided from the answer. */
+export interface ReportView {
+  type: ReportViewType;
+  title: string | null;
+  description: string | null;
+  width: ReportWidth | null;
+  by: string | null;
+  values: string[];
+  series: string | null;
+  across: string | null;
+  stacked: boolean | null;
+  top: number | null;
+  /** The parameter a click on a mark sets to the mark's `by` value. */
+  selects: string | null;
+}
+
+/** How one column of a query's answer is labelled and written. */
+export interface ReportColumn {
+  name: string;
+  label: string | null;
+  format: ReportFormat | null;
+  decimals: number | null;
+  unit: string | null;
+}
+
+/** One query of a report. `problem` is why its statement cannot run (it is not one read-only SELECT), or null. */
+export interface ReportQuery {
+  name: string;
+  title: string;
+  description: string | null;
+  section: string | null;
+  connection: string;
+  database: string | null;
+  timeoutSeconds: number;
+  maxRows: number;
+  sql: string;
+  parameters: string[];
+  views: ReportView[];
+  columns: ReportColumn[];
+  problem: string | null;
+}
+
+/** A report as its page reads it. */
+export interface Report {
+  id: string;
+  repoId: string;
+  repoName: string;
+  name: string;
+  title: string;
+  description: string | null;
+  batch: string | null;
+  relativePath: string;
+  connection: string;
+  database: string | null;
+  lastSeenUtc: string;
+  parameters: ReportParameter[];
+  queries: ReportQuery[];
+}
+
+/** A value a query was bound with: the parameter, its type, and the value as text (null is SQL NULL). */
+export interface ReportBoundValue {
+  name: string;
+  type: ReportParameterType;
+  value: string | null;
+}
+
+/** The acknowledgement of a queued report query: the task to read the answer from and what it was bound with. */
+export interface ReportRunAccepted {
+  taskId: string;
+  status: string;
+  query: string;
+  parameters: ReportBoundValue[];
 }
 
 // ---- Chat assistant (/api/v1/chat) ---------------------------------------------------------------------------------

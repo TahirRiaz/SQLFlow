@@ -22,14 +22,23 @@ related:
   - concept-maintenance
   - concept-external-triggers
   - concept-repository-auto-sync
+  - concept-reports
+  - concept-environments
 sourceRefs:
   - src/SqlFlow.ControlPlane/Background/RunReferences.cs
   - src/SqlFlow.ControlPlane/Background/BootstrapSteps.cs
   - src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs
   - src/SqlFlow.ControlPlane/Api/BootstrapEndpoints.cs
+  - src/SqlFlow.ControlPlane/Api/EnvironmentEndpoints.cs
+  - src/SqlFlow.ControlPlane/Configuration/EnvironmentsOptions.cs
   - src/SqlFlow.ControlPlane/Program.cs
   - src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs
   - src/SqlFlow.ControlPlane/Infrastructure/CatalogConnectionProvider.cs
+  - src/SqlFlow.ControlPlane/Infrastructure/FixedWindowLimiter.cs
+  - src/SqlFlow.ControlPlane/Infrastructure/RateLimitRejection.cs
+  - gui/src/api/rateLimit.ts
+  - gui/src/api/pollingGate.ts
+  - gui/src/api/followStream.ts
   - src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs
   - src/SqlFlow.ControlPlane/Background/RepoSyncService.cs
   - src/SqlFlow.ControlPlane/Background/RepoSyncWaiter.cs
@@ -39,10 +48,12 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs
   - src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs
   - src/SqlFlow.ControlPlane/Api/RunEndpoints.cs
+  - src/SqlFlow.ControlPlane/Api/RunResultCounts.cs
   - src/SqlFlow.ControlPlane/Api/RunSetTiming.cs
   - src/SqlFlow.ControlPlane/Api/PipelineRunDurations.cs
   - src/SqlFlow.ControlPlane/Api/SearchEndpoints.cs
   - src/SqlFlow.ControlPlane/Api/NodeEndpoints.cs
+  - src/SqlFlow.ControlPlane/Api/ReportEndpoints.cs
   - src/SqlFlow.Catalog/RepoSourceStore.cs
   - src/SqlFlow.Catalog/RunQueueStore.cs
   - src/SqlFlow.Catalog/DispatchLeaseStore.cs
@@ -108,22 +119,26 @@ Read surface (policy `read`):
 | `GET /pipelines/{id}/parameters` | The run controls that apply to the flow and, for a registered kind's flow, what its document declares a run may be given: its parameters, their defaults, choices and lookups, and its run settings ([Run inputs](run-inputs.md)) |
 | `GET /pipelines/{id}/columns` | Declared and detected pre-ingestion transform columns |
 | `GET /pipelines/{id}/files`, `GET /pipelines/{id}/files/stats` | Every distinct file the pipeline has processed (deduplicated by name and path), and the size profile over them: average, median, standard deviation, extremes, totals, and a window over the newest files, so a caller can tell a normal delivery from an anomalous one |
-| `GET /runs`, `GET /runs/{runId}` | Run history and detail (filters include `repoId`, `pipelineId`, `flowKind`, `status`, `success`, `flowName`, `batch`, `latest`, `runId`, `startedBy`). A summary carries `startUtc` and `endUtc` beside `durationSeconds`, so how long a running run has been executing is known before it has a duration, and `startedBy`, what started the run; the detail adds `causes`, the chain of fires behind a chained run ([what started a run](what-started-a-run.md)) |
+| `GET /runs`, `GET /runs/{runId}` | Run history and detail (filters include `repoId`, `pipelineId`, `flowKind`, `status`, `success`, `flowName`, `batch`, `latest`, `runId`, `startedBy`). A summary carries `startUtc` and `endUtc` beside `durationSeconds`, so how long a running run has been executing is known before it has a duration, and `startedBy`, what started the run, and `warningCount`, how many warnings it raised (a run that succeeded with warnings keeps the status `succeeded`, [column type history](column-type-history.md#a-runs-warnings)); the detail adds `causes`, the chain of fires behind a chained run ([what started a run](what-started-a-run.md)). With `resultCounts=true` each summary also carries `resultCounts`, the whole numbers at the top of the run's result under the names the result gives them (null for a run that recorded no result), read for the whole page in one query: a module kind whose runs count something other than rows shows them on a list of its runs in place of the row and file counts (`FlowKindContribution.runCountColumns`) |
 | `GET /runs/groups/{groupId}` | One run group: its mode, anchor and member counts by state, what started it (`startedBy`), and when it ran and how long it took: `startedUtc` (its first member's start), `endedUtc` (its last member's end, null while a member is queued or running) and `durationSeconds` between them, the wall-clock time of the set rather than its members' durations added up. Time spent waiting before the first member started is `startedUtc - enqueuedUtc` |
 | `GET /runs/{runId}/files` `/assertions` `/statements` `/surrogate-keys` `/health-metrics` | Per-run drill-down |
+| `GET /runs/{runId}/type-changes` | What the run did about each change to an existing column's type: the column, the types, the tier and the outcome, with `needsAttention`, the refused values and the manual steps ([Column type history](column-type-history.md#the-api)) |
+| `GET /schema-changes/columns` | A column's type history, newest first, by `objectKey` and `column` (every column of the object without one) ([Column type history](column-type-history.md#the-api)) |
 | `GET /runs/{runId}/trace` | The run's consolidated trace: canonical engine events (file progress, resolved watermarks, decisions, stage summaries, warnings) interleaved with the generated SQL statements by timestamp |
 | `GET /runs/{runId}/trace/text` | The whole trace rendered as one plain-text document (run header, then every entry with SQL inline): the Copy-trace surface, and the form to hand an LLM when debugging a run |
 | `GET /runs/{runId}/trace/stream` | The trace as Server-Sent Events while the run executes: one `entry` frame per new trace entry, a final `end` frame at the terminal status (the client then refetches the paged endpoint, which holds the authoritative re-projection); `afterEventId`/`afterStatementId` cursors resume a dropped connection |
-| `GET /pipelines/{pipelineId}/runs/durations` | How long the pipeline's runs take: `runs`, `medianSeconds`, `averageSeconds`, `fastestSeconds` and `slowestSeconds` over its newest 50 succeeded runs (a failed run's duration says when it failed, not how long the work takes), `last` (the newest run that started and ended, whatever its outcome) and `running` (the run executing now), each `{runId, status, startUtc, endUtc, durationSeconds}`. A run whose work was spread over members of its own pipeline is read through its root. 404 for an unknown pipeline |
+| `GET /pipelines/{pipelineId}/runs/durations` | How long the pipeline's runs take: `runs`, `medianSeconds`, `averageSeconds`, `fastestSeconds` and `slowestSeconds` over its newest 50 succeeded runs (a failed run's duration says when it failed, not how long the work takes), `last` (the newest run that started and ended, whatever its outcome) and `running` (the run executing now), each `{runId, status, startUtc, endUtc, durationSeconds, warningCount}`. A run whose work was spread over members of its own pipeline is read through its root. 404 for an unknown pipeline |
 | `GET /pipelines/{pipelineId}/trace`, `/trace/text` | The pipeline's LATEST run's trace (paged JSON or plain text) without resolving a run id first: the entry point for "show me what its last run did" when debugging a pipeline, by hand or from an LLM tool |
 | `GET /runs/groups/{groupId}/stream` | The run group as Server-Sent Events while it executes: a `member` frame (a run summary with its newest trace event as the "last action") whenever a member changes, a full snapshot on connect, one `end` frame with the final rollup once every member is terminal |
 | `GET /lineage/objects`, `/lineage/objects/detail`, `/lineage/objects/columns` | Lineage objects |
 | `GET /lineage/objects/refresh` | How an object is populated and how often it updates: the flows that write it, each with its latest run and the schedules that fire it (cadence, next fire); a view with no writing flow reports the modules its content derives from |
 | `GET /lineage/objects/join-paths` | ALL the ways to join one object to others: a breadth-first walk of the interpreted relationship graph returning each route as an ordered chain of hops with a ready-to-paste ON clause. `target` narrows to routes reaching one named table (through a bridge when they are not related directly), `maxHops` 1-4 (default 2). Rival routes between the same pair are kept, not deduplicated, and each is ranked by its weakest link |
-| `GET /lineage/objects/graph` | The transitive lineage of one object: BFS upstream (where the data comes from) and downstream (what depends on it), each step depth-annotated and naming the flow or module carrying the hop; `direction=upstream\|downstream\|both`, `depth` 1-8 (default 3), capped with a `truncated` flag |
+| `GET /lineage/objects/graph` | The transitive lineage of one object: BFS upstream (where the data comes from) and downstream (what depends on it), each step depth-annotated and naming the flow or module carrying the hop; `direction=upstream\|downstream\|both`, `depth` 1-8 (default 3), capped with a `truncated` flag. `described=true` also follows what lineage descriptions say of steps other systems run; without it `describedAvailable` says whether they go further ([described lineage](described-lineage.md)) |
+| `GET /lineage/objects/column-trace` | One column of an object followed back toward its source (`key`, `column`, `depth` 1-24, default 12): each step with what it rests on (a lineage description's mapping, a flow's declaration, or only the column's name), each path's end, and `missing`, the sentences saying what the lineage does not record ([column trace](column-trace.md)) |
+| `GET /lineage/described/steps`, `/lineage/described/columns` | The described lineage on its own: the steps other systems run as lineage descriptions (`flowType: lin`) state them, each with what it is connected to, and the optional source-to-target column mappings (`to`, `from`, `column`, `pipelineId`) |
 | `GET /repos/{repoId}/lineage/edges`, `/repos/{repoId}/waves`, `/repos/{repoId}/dependencies` | Repo-scoped lineage |
 | `GET /lineage/projects` | Every (repository, project) pair with its active-flow count, a project being a root folder of the repository: the scopes the lineage graph offers. |
-| `GET /lineage/project-graph` | One scope's lineage as a single cross-repository graph, the answer the GUI's graph draws from ([reading the lineage graph](../guides/lineage-graph.md)). `repoId` alone seeds every active flow of the repository, `repoId` with `project` the flows of that root folder, and `expand` (repeated) a node with its producers and consumers: an object key, or a pipeline id. The walk follows data downstream across repositories for `depth` hops (default 3, at most 12) and stops at 500 flows (`truncated`); an object it stopped at with consumers left out is listed in `frontier`, and naming it in `expand` continues past it. The answer holds the flows (`pipelines`, each with its kind, wave, repository and path), the fact rows (`edges`), and the drawable graph derived from them: `objects`, `flowGraph` (flows and objects) and `objectGraph` (objects joined by the flows between them). With nothing to seed from it answers `400`. |
+| `GET /lineage/project-graph` | One scope's lineage as a single cross-repository graph, the answer the GUI's graph draws from ([reading the lineage graph](../guides/lineage-graph.md)). `repoId` alone seeds every active flow of the repository, `repoId` with `project` the flows of that root folder, and `expand` (repeated) a node with its producers and consumers: an object key, or a pipeline id. The walk follows data downstream across repositories for `depth` hops (default 3, at most 12) and stops at 500 flows (`truncated`); an object it stopped at with consumers left out is listed in `frontier`, and naming it in `expand` continues past it. The answer holds the flows (`pipelines`, each with its kind, wave, repository and path), the fact rows (`edges`), and the drawable graph derived from them: `objects`, `flowGraph` (flows and objects) and `objectGraph` (objects joined by the flows between them). An object marked `derived` is a derived dataset, an input of the flows reading it: one whose sources are drawn into it, or one no flow writes of a system whose datasets in the graph are derived. With nothing to seed from it answers `400`. Lineage descriptions and what they say are left out unless `described=true` (`describedAvailable` says when there is any). |
 | `GET /search/all` | One global search fanned across every surface below, each category counted in full with a preview of top hits; the reply echoes the parsed `tokens` (a multi-word term matches word by word, every word required, so "ferry passengers" finds `FerryPassengers_PerDeparture`) |
 | `GET /search/objects`, `/search/columns`, `/search/definitions` | Cross-repo data dictionary and code search (objects by name, synced columns by name, module bodies and emitted DDL) |
 | `GET /search/files`, `/search/flows` | Processed files by name/path; flow YAML by name, path, or body text |
@@ -134,9 +149,11 @@ Read surface (policy `read`):
 | `GET /schedules/{id}/parameters` | What each flow the schedule runs is given when it fires: the value of each parameter and where it comes from, and what would refuse its run ([Run inputs](run-inputs.md#what-a-schedule-gives-each-flow)) |
 | `GET /nodes` | Worker fleet with a derived online flag |
 | `GET /repos/sources` | Managed repo sources |
+| `GET /reports`, `GET /reports/{reportId}` | The reports the repositories declare (`flowType: rpt`): the list, by batch and title, and one report as its page reads it, with its parameters, its queries and their statements ([reports](reports.md#api)) |
 | `GET /summary` | Estate summary |
 | `GET /dataops/capabilities` | Whether the data-operations surface is enabled here, the operations available, and the linked servers a baseline comparison may name (concept-data-operations) |
 | `GET /maintenance/storage`, `GET /maintenance/areas/{areaId}/cleanups` | What the catalog's database holds, area by area, with each area's verdict, size, limit and cleanups, and one area's cleanup log ([Maintenance](maintenance.md)); closed to an assistant run's delegated token |
+| `GET /environments` | The estate's environments, which the title bar names and opens: the one this control plane is, and every one in the configured order with the address of its GUI ([Environments](environments.md#the-api)); closed to an assistant run's delegated token |
 | `GET /trigger-requests`, `GET /trigger-requests/{id}`, `/events`, `/summary`, `/runs/{runId}/trace` | Trigger requests: the list, one request with its runs read live, its trace after a cursor, its Markdown summary, and a run's trace as text; an external trigger's credential reaches only its own ([External triggers](external-triggers.md#following-a-request)) |
 
 Operate surface (policy `operate`):
@@ -152,8 +169,10 @@ Operate surface (policy `operate`):
 | `POST /repos/sources/{id}/sync` | Force a sync now |
 | `POST /repos/discover` | Preview a repo's flows without importing (the selective-scan wizard) |
 | `POST /repos/sources/{id}/proposals` | Propose pipelines to a source as a pull request (`author` scope) |
-| `POST /datasources/tasks` | Enqueue an ad-hoc compute task against a datasource: browse/introspect, detect a unique key, the warehouse-health DMV probes, and (behind `DataOps:Enabled`) `duplicateKeys` and `compareBaseline`. `runQuery` is refused here: a query runs only through a prepared plan. References only; the executing node resolves the credential |
+| `POST /datasources/tasks` | Enqueue an ad-hoc compute task against a datasource: browse/introspect, detect a unique key, the warehouse-health DMV probes, and (behind `DataOps:Enabled`) `duplicateKeys` and `compareBaseline`. `runQuery` is refused here: a query runs only through a prepared plan. `reportQuery` is refused too: a report's query is queued by the report route below. So is `scanSourceColumns`: a file flow's source scan is queued by the pipeline route below. References only; the executing node resolves the credential |
 | `POST /datasources/tasks/{taskId}/cancel` | Cancel a queued or running compute task |
+| `POST /pipelines/{id}/source-columns` | Queue a scan of a file flow's source (202 with the task to read the answer from): the newest files' headers set against the table the flow loads into. The body names how many files, the columns to answer and the pool, never a location: the task carries the flow's stored document and the values its repository's runs are supplied with, and a node reads the files as a run of the flow does ([scanning a flow's source](file-discovery-and-lifecycle.md#scanning-a-flows-source)) |
+| `POST /reports/{reportId}/queries/{query}/run` | Queue one query of a report (202 with the task to read the answer from). The body gives values for the report's parameters and never a statement: the statement is the synced document's, parsed as one read-only SELECT and run on a worker with the values bound as typed parameters. Closed to an assistant run ([reports](reports.md)) |
 | `POST /dataops/queries/prepare` | Validate an ad-hoc SELECT and mint a one-time plan token; nothing runs. Behind `AiContext:Enabled` |
 | `POST /dataops/queries/{planId}/run` | Redeem an approved plan token and queue the query. Takes a token, never a statement, so the confirmation cannot be skipped |
 | `POST /maintenance/areas/{areaId}/preview` | What a cleanup of a storage area at the days named would remove; changes nothing ([Maintenance](maintenance.md)) |
@@ -166,11 +185,13 @@ Anonymous: an external trigger exchanges its proof for its credential at `POST /
 ### Health probes and rate limiting
 
 - `GET /health/live` has no dependencies (its predicate excludes every check); `GET /health/ready` runs the catalog database check, the module database verification and any check a module adds; `GET /health/startup` runs the start-up pass's check (see [the start-up pass](#the-start-up-pass)). All three are mapped with `DisableRateLimiting()`, so probe traffic behind a shared egress IP can never be throttled into a false negative.
-- A global fixed-window rate limiter partitions per authenticated subject (the `sub` claim) or, when anonymous, per client IP: default 120 permits per 60 second window, `QueueLimit = 0`, and HTTP 429 on rejection. The limiter runs after authentication so the partition can key on the subject.
+- A global fixed-window rate limiter partitions per authenticated subject (the `sub` claim) or, when anonymous, per client IP: default 120 permits per 60 second window, and no queue. The node protocol gets a window per node (`NodePermitPerWindow`), and an external trigger's credential one per issued credential. The limiter runs after authentication so the partition can key on the subject.
+- Each partition's window is a `FixedWindowLimiter` (src/SqlFlow.ControlPlane/Infrastructure/FixedWindowLimiter.cs): it opens with the first call after the previous window ended and knows when it ends. A call past its permits is answered HTTP 429 with `Retry-After` set to the seconds the window has left (rounded up, at least 1), and a problem body titled `Too many requests` whose detail says the same, with the request's `correlationId` (src/SqlFlow.ControlPlane/Infrastructure/RateLimitRejection.cs). A client that waits that long finds the window open; the framework's own fixed window would state a whole window whatever was left of it.
+- The GUI answers a 429 by pausing for as long as its `Retry-After` says (30 seconds when it says nothing, at most 300) and showing **Rate limited** in the status bar (gui/src/api/rateLimit.ts). While the pause holds, its polling gate (gui/src/api/pollingGate.ts) tells TanStack Query the page is not focused, so no page's poll asks anything, whatever its interval; when it ends, every query gone stale is read again and so is every query a 429 refused, so the refusal does not stay on screen. The same gate holds the polls of a surface its host says is hidden (an editor's tab behind another). A live stream (a run's trace, a run group, an activity's trace) waits out the pause after a 429, connects again after 2 seconds doubling to 30 while it keeps failing, and stops, saying "not live" with why, on any other 4xx but 408 (gui/src/api/followStream.ts).
 
 ### CORS and reverse-proxy awareness
 
-- CORS is an explicit allowlist (`ControlPlane:Cors:AllowedOrigins`). An empty list means no CORS policy is registered at all: same-origin only.
+- CORS is an explicit allowlist (`ControlPlane:Cors:AllowedOrigins`). An empty list means no CORS policy is registered at all: same-origin only. The policy exposes `Retry-After` and `X-Correlation-ID` to the allowed origins, so a GUI served from another origin reads how long a 429 says to wait and the id a refusal is quoted by.
 - Forwarded headers (`X-Forwarded-For`, `X-Forwarded-Proto`) are honored only when `ControlPlane:Proxy:Enabled` is true, and only from the proxies listed in `KnownNetworks` (CIDRs) or `KnownProxies` (IPs), with `ForwardLimit` hops (default 1). The forwarded-headers middleware runs first in the pipeline so the rate limiter and login throttle see the real client address. Enabling the proxy section while trusting no proxies is a startup error ("ControlPlane:Proxy is enabled but trusts no proxies; ...").
 
 ### Fleet visibility
@@ -220,7 +241,7 @@ All settings bind from the `ControlPlane` configuration section (environment var
 | `Bootstrap:DemoRepo` | unset | One repo source written the same way under its own key: `Name` and `RemoteUrl` required when configured; `Branch` default `main`; `SyncIntervalSeconds` default `300` |
 | `Bootstrap:NodeTokenReference` | unset | A `${...}` reference to the node credential the deployment's workers present (`SQLFLOW_TOKEN`): `sqlf_` and at least 32 random characters, kept in the deployment's vault. Needs `AdminUsername`, the token's owner |
 | `Cors:AllowedOrigins` | `[]` | Empty means same-origin only |
-| `RateLimit:PermitPerWindow` / `RateLimit:WindowSeconds` | `120` / `60` | Both must be positive |
+| `RateLimit:PermitPerWindow` / `RateLimit:WindowSeconds` | `120` / `60` | Both must be positive; a call past the window's permits is answered 429 with `Retry-After` |
 | `RateLimit:NodePermitPerWindow` | `6000` | The per-node window for the node protocol, keyed by the token subject plus the node name each call carries; must be positive |
 | `Scheduler:PollSeconds` | `15` | Schedule scan cadence; must be positive |
 | `ManagedSync:PollSeconds` | `30` | Repo-source scan cadence for the periodic syncs; a sync-now or a newly registered source wakes the scan at once instead of waiting for it |
@@ -239,6 +260,7 @@ All settings bind from the `ControlPlane` configuration section (environment var
 | `Dispatch:MaxExecutionAttempts` | `3` | Hand-outs a run may consume before an interrupted attempt is failed |
 | `Dispatch:OwnershipTtlSeconds` / `Dispatch:OwnershipRenewSeconds` | `30` / `10` | The dispatch ownership lease; the TTL is at least twice the renew interval |
 | `Proxy:Enabled` | `false` | See proxy section above; `ForwardLimit` default `1` |
+| `Environments:Current`, `Environments:Links:<n>:Name` / `Url` / `Description` | unset | The environment this control plane is, and every environment of the estate with the address of its GUI, which the title bar names and opens; `Current` is one of the list's names when it lists any. Not checked with the rest: a mistake in it is left out of the title bar and logged, never a reason not to start ([Environments](environments.md#a-mistake-in-the-setting)) |
 | `AiContext:Enabled` | `false` | AI context: a question's query (prepare/run), saved answers, and running a trusted saved answer straight away, all behind this one switch; refused with a 403 or 501 naming it while it is off. Its tuning (`ExpandSynonyms`, `SavedAnswers:*`, `AutoRun:*`, `ReportExtraction:*`) is in concept-semantic-layer |
 | `DataOps:Enabled` | `false` | The engineer's data checks: the duplicate-key check and the old-versus-new baseline comparison. Both are read-only, and refused with a 403 naming this setting while it is off. Queries are AI context's, and the four warehouse-health DMV probes are a separate, older feature; neither is gated by it (concept-data-operations) |
 | `DataOps:Comparison:LinkedServers` | `[]` | The linked servers a baseline comparison may name. A linked-server name becomes an identifier in generated SQL and a route into another estate, so it is configuration, never something a request chooses; an unlisted name is refused |
@@ -371,7 +393,7 @@ src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs serves the catalog's lineage gr
 - `GET /lineage/objects`: paged object list with `name` (contains), `kind`, and the same `serverRef`, `database`, `schema`, `databaseUnknown` and `schemaUnknown` filters as the groupings, so a grouping's objects are exactly the ones it counted; ordered by `level` (the object's depth in the estate-wide data-movement graph, sources first; null level last), then database/schema/name. `ObjectDto` deliberately omits the heavy `Definition` field.
 - `GET /lineage/objects/detail?key=...`: one object with its full module body; `definition` is null for plain tables, an unconnected sync, or an encrypted module.
 - `GET /lineage/objects/columns?key=...`: paged columns of one object, ordered by ordinal.
-- `GET /repos/{repoId}/lineage/edges`: paged attributed edges with `pipelineId`, `objectKey`, `relation`, and `tier` filters.
+- `GET /repos/{repoId}/lineage/edges`: paged attributed edges with `pipelineId`, `objectKey`, `relation`, and `tier` filters. The edges a lineage description states (`DescribedReads`, `DescribedWrites`) are left out unless `described=true` or one of those relations is named.
 - `GET /repos/{repoId}/waves`: the execution plan grouped by wave, whole (not paged); wave `-1` means lineage has not been computed for those pipelines yet.
 - `GET /repos/{repoId}/dependencies`: paged flow-to-flow dependencies.
 - `GET /pipelines/{id}/columns` (src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs): the declared and detected pre-ingestion transform columns, declared-first.

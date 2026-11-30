@@ -30,6 +30,8 @@ public sealed class CatalogDbContext : DbContext
 
     public DbSet<CatalogLineageEdge> LineageEdges => Set<CatalogLineageEdge>();
 
+    public DbSet<CatalogLineageColumnMapping> LineageColumnMappings => Set<CatalogLineageColumnMapping>();
+
     public DbSet<CatalogObjectRelationship> ObjectRelationships => Set<CatalogObjectRelationship>();
 
     public DbSet<CatalogSubscriber> Subscribers => Set<CatalogSubscriber>();
@@ -77,6 +79,10 @@ public sealed class CatalogDbContext : DbContext
     public DbSet<CatalogRunHealthCheckMetric> RunHealthCheckMetrics => Set<CatalogRunHealthCheckMetric>();
 
     public DbSet<CatalogSchemaChange> SchemaChanges => Set<CatalogSchemaChange>();
+
+    /// <summary>Every change to an existing column's type a run reported: each column's type history.</summary>
+    public DbSet<CatalogColumnTypeChange> ColumnTypeChanges => Set<CatalogColumnTypeChange>();
+    public DbSet<CatalogSchemaChangeColumn> SchemaChangeColumns => Set<CatalogSchemaChangeColumn>();
 
     public DbSet<CatalogObjectColumn> ObjectColumns => Set<CatalogObjectColumn>();
 
@@ -309,6 +315,26 @@ public sealed class CatalogDbContext : DbContext
             entity.HasIndex(e => e.ObjectKey);
             entity.HasIndex(e => e.RepoId);
             entity.HasIndex(e => e.PipelineId);
+        });
+
+        modelBuilder.Entity<CatalogLineageColumnMapping>(entity =>
+        {
+            entity.ToTable("LineageColumnMapping");
+            entity.HasKey(m => m.Id);
+            entity.Property(m => m.Flow).HasMaxLength(400).IsRequired();
+            entity.Property(m => m.TargetObjectKey).HasMaxLength(900).IsRequired();
+            entity.Property(m => m.TargetObjectName).HasMaxLength(512).IsRequired();
+            entity.Property(m => m.TargetColumn).HasMaxLength(512).IsRequired();
+            entity.Property(m => m.SourceObjectKey).HasMaxLength(900);
+            entity.Property(m => m.SourceObjectName).HasMaxLength(512);
+            entity.Property(m => m.SourceColumn).HasMaxLength(512);
+            entity.Property(m => m.Note).HasMaxLength(2000);
+            // The three questions asked of it: what a written object's columns come from, where a read object's
+            // columns go, and one description's mappings. A repo's rows are replaced wholesale on each sync.
+            entity.HasIndex(m => m.TargetObjectKey);
+            entity.HasIndex(m => m.SourceObjectKey);
+            entity.HasIndex(m => m.PipelineId);
+            entity.HasIndex(m => m.RepoId);
         });
 
         modelBuilder.Entity<CatalogObjectRelationship>(entity =>
@@ -624,6 +650,9 @@ public sealed class CatalogDbContext : DbContext
             entity.Property(c => c.Name).HasMaxLength(512).IsRequired();
             entity.Property(c => c.ChangeType).HasMaxLength(16).IsRequired();
             entity.Property(c => c.CommitSha).HasMaxLength(64);
+            // Every row written before the catalog recorded its own reads came from a snapshot.
+            entity.Property(c => c.Origin).HasMaxLength(16).IsRequired().HasDefaultValue(SchemaChangeOrigins.Snapshot);
+            entity.Property(c => c.ObjectKey).HasMaxLength(900);
             // The feed query: the estate's changes newest first, optionally narrowed to one database. Descending
             // on the date so the index serves the ordering, not just the filter.
             entity.HasIndex(c => new { c.RepoId, c.OccurredUtc }).IsDescending(false, true);
@@ -632,6 +661,51 @@ public sealed class CatalogDbContext : DbContext
             entity.HasIndex(c => c.RunId);
             // "Everything that ever happened to this object", the history panel behind one table or view.
             entity.HasIndex(c => new { c.RepoId, c.Database, c.Schema, c.Name });
+            // The same for one catalog object, across every repository whose pass saw it change: its columns then are
+            // worked back from the ones it has now through these rows.
+            entity.HasIndex(c => new { c.ObjectKey, c.OccurredUtc });
+        });
+
+        modelBuilder.Entity<CatalogSchemaChangeColumn>(entity =>
+        {
+            entity.ToTable("SchemaChangeColumn");
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.Name).HasMaxLength(512).IsRequired();
+            entity.Property(c => c.ChangeType).HasMaxLength(16).IsRequired();
+            entity.Property(c => c.FromType).HasMaxLength(128);
+            entity.Property(c => c.ToType).HasMaxLength(128);
+            // A change's columns, read with the change; the cascade takes them with it when a repository's history goes.
+            entity.HasIndex(c => c.SchemaChangeId);
+            // "When did this column appear, or change type": a change is found by a column it moved.
+            entity.HasIndex(c => c.Name);
+            entity.HasOne(c => c.SchemaChange)
+                  .WithMany(s => s.Columns)
+                  .HasForeignKey(c => c.SchemaChangeId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CatalogColumnTypeChange>(entity =>
+        {
+            entity.ToTable("ColumnTypeChange");
+            // The identity is the clustered key, so rows land in insertion order at the end of the table.
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.ObjectKey).HasMaxLength(900).IsRequired();
+            entity.Property(c => c.TableName).HasMaxLength(CatalogProjection.TypeChangeTableLength).IsRequired();
+            entity.Property(c => c.Layer).HasMaxLength(16).IsRequired();
+            entity.Property(c => c.ColumnName).HasMaxLength(CatalogProjection.TypeChangeColumnLength).IsRequired();
+            entity.Property(c => c.FromType).HasMaxLength(CatalogProjection.TypeChangeTypeLength).IsRequired();
+            entity.Property(c => c.ToType).HasMaxLength(CatalogProjection.TypeChangeTypeLength).IsRequired();
+            entity.Property(c => c.Tier).HasMaxLength(32).IsRequired();
+            entity.Property(c => c.Status).HasMaxLength(16).IsRequired();
+            entity.Property(c => c.RequiresOptIn).HasMaxLength(128);
+            entity.Property(c => c.RequestedBy).HasMaxLength(256);
+            // Message, the sample and the manual steps are nvarchar(max): an explanation and the steps to follow have no
+            // useful length bound, and a cut JSON document is not JSON.
+            entity.Property(c => c.Message).IsRequired();
+            // A column's type history, newest first: the seek behind the column history read, in its order.
+            entity.HasIndex(c => new { c.ObjectKey, c.ColumnName, c.OccurredUtc }).IsDescending(false, false, true);
+            // A run's reports, and the delete-by-run that keeps a re-projected run's rows from doubling.
+            entity.HasIndex(c => c.RunId);
         });
 
         modelBuilder.Entity<CatalogObjectColumn>(entity =>

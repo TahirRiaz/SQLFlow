@@ -412,7 +412,7 @@ pub struct ValidateFlowInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FlowTypeInput {
-    /// The flow kind: omit for the file flow, or one of ing, exp, sp, inv, hc, scm, sch, batch, api, cpy, sftp, cal, trl.
+    /// The flow kind: omit for the file flow, or one of ing, exp, sp, inv, hc, scm, sch, batch, api, cpy, sftp, cal, trl, lin, rpt.
     #[serde(rename = "flowType")]
     pub flow_type: Option<String>,
     /// A document that is not a flow, instead of a flow kind: "schedules", "subscribers", "ai-context", or a
@@ -492,7 +492,9 @@ pub struct RunTraceInput {
 pub struct ListPipelinesInput {
     #[serde(rename = "repoId")]
     pub repo_id: Option<String>,
-    /// Flow kind filter (e.g. ing, exp, sp).
+    /// Flow kind filter (e.g. ing, exp, sp). Lineage descriptions (kind lin) and reports (kind rpt) are documents
+    /// that never run as a flow and are listed only when this names them; list_lineage_descriptions is the tool for
+    /// lineage descriptions.
     pub kind: Option<String>,
     /// Filter by active state.
     pub active: Option<bool>,
@@ -547,6 +549,31 @@ pub struct PipelineColumnsInput {
     pub id: String,
     /// Column set: "declared" or "detected".
     pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InferColumnTypesInput {
+    /// The table's or view's catalog key (from search_all, lineage_objects or describe_object).
+    pub key: String,
+    /// The columns to profile; omit for every column.
+    pub columns: Option<Vec<String>>,
+    /// Rows to profile: omit for 100,000, 0 for every row, or 1,000 to 10,000,000.
+    #[serde(rename = "sampleSize")]
+    pub sample_size: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SourceColumnsInput {
+    /// The file flow's pipeline id (from list_pipelines, search_all or get_pipeline).
+    #[serde(rename = "pipelineId")]
+    pub pipeline_id: String,
+    /// How many of the newest files to read, 1 to 200 (default 20).
+    pub files: Option<i64>,
+    /// Column names to check against each file, as the file writes them or as the load names them.
+    pub expect: Option<Vec<String>>,
+    /// The pool of nodes to read the files from, when the flow's runs run in a pool of their own (default: the
+    /// default pool).
+    pub pool: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -741,6 +768,53 @@ pub struct ObjectLineageInput {
     pub direction: Option<String>,
     /// How many hops to walk (default 3, max 8). One hop is one flow/module crossing: source table ->
     /// landing table is depth 1.
+    pub depth: Option<i64>,
+    /// true to also follow the DESCRIBED lineage: what lineage descriptions (flowType: lin) say of steps other
+    /// systems run, before a file the estate lands or after a table it writes. Off by default, so the walk is the
+    /// lineage SQLFlow computed from the flows it runs. Ask for it when the answer shows `describedAvailable: true`,
+    /// or when the question is about where data comes from before it reaches the estate.
+    pub described: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LineageDescriptionsInput {
+    /// Restrict to one repository (its id from list_repos). Omit for every repository.
+    #[serde(rename = "repoId")]
+    pub repo_id: Option<String>,
+    /// A word of the description's name or of its document: a system, an object, a job name.
+    pub search: Option<String>,
+    /// Page number, from 1.
+    pub page: Option<i64>,
+    /// Rows per page.
+    #[serde(rename = "pageSize")]
+    pub page_size: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ColumnMappingInput {
+    /// The key of the object whose columns are asked about (the target): from object_lineage with described: true,
+    /// or from list_lineage_descriptions. Needed unless `pipelineId` is given.
+    pub to: Option<String>,
+    /// The key of an object the columns come from (the source). With it, only what comes from that object is
+    /// returned, followed through as many described steps as lie between the two. Omit for the direct sources.
+    pub from: Option<String>,
+    /// One column of the target, to ask where that column alone comes from.
+    pub column: Option<String>,
+    /// The id of one lineage description, to list everything it maps. Used instead of `to`.
+    #[serde(rename = "pipelineId")]
+    pub pipeline_id: Option<String>,
+    /// How many described steps a column is followed through when `from` is given (default 8, max 12).
+    pub depth: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TraceColumnInput {
+    /// The key of the object the column belongs to: from search_all, describe_object, lineage_objects or a lineage
+    /// walk. An object only lineage descriptions name may be traced too.
+    pub key: String,
+    /// The column to trace, by its name in that object.
+    pub column: String,
+    /// How many steps the column is followed through (default 12, max 24).
     pub depth: Option<i64>,
 }
 
@@ -1574,11 +1648,30 @@ fn cli_beside_this_program() -> Option<String> {
 
 /// How an assistant scripts with the command line, carried on the answer rather than only in the instructions, since a
 /// client may cut those short.
-const CLI_CONVENTIONS: &str = "It signs in with this server's own sign-in, per control plane, so a script needs no token. \
-Add --json for an answer to read rather than a person's text; get_doc_by_cli_command gives a verb's page. Run a verb that \
-writes (run, trigger, cancel, or anything else that changes the estate) only when the person asked for that action. \
-`preview` and `values` print row values, which reach you and your model provider, so run those only when the person asks \
-for them too.";
+const CLI_CONVENTIONS: &str = "Run it in your shell, from the working copy's folder. Add --json for an answer to read rather than a person's text; get_doc_by_cli_command gives a verb's reference page. Run a verb that writes (trigger, sync, cancel, or anything else that changes the estate) only when the person asked for that action. A verb that prints row values (preview, values) puts them before you and your model provider, so run it only when the person asks for it too.";
+
+/// SQLFlow's own verbs, as `get_environment` shows them: a command as it is typed, and what it does. A module's follow.
+const CLI_USES: &[(&str, &str)] = &[
+    ("sqlflow --help", "every verb with its options, the module's among them"),
+    ("sqlflow validate .", "every document of the working copy against the language, offline"),
+    ("sqlflow whoami", "who the sign-in is, with the role and scopes the control plane gave it"),
+    ("sqlflow repos list", "the repositories the estate syncs, and where each stands"),
+    ("sqlflow repos sync <name>", "syncs a repository now (writes: only when asked)"),
+    ("sqlflow pipelines list --repo <name>", "the flows a repository holds"),
+    ("sqlflow trigger --repo <name> --flow <flow> --follow", "runs a flow and follows it to its end (writes: only when asked)"),
+    ("sqlflow runs list --flow <flow> --latest", "a flow's latest runs"),
+    ("sqlflow runs show <runId> --files --statements", "one run: its files, its statements and how each went"),
+    ("sqlflow runs trace <runId>", "a run's trace, as it was written"),
+    ("sqlflow search <term> --flows", "finds flows, objects and columns by name"),
+];
+
+/// Whether two paths name one program: the same file once each is resolved, or the same text when one cannot be.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
 
 /// Runs the `sqlflow` CLI with the given arguments and returns its stdout on success.
 /// The child is spawned on a blocking thread (the workspace tokio build omits the
@@ -2017,6 +2110,7 @@ not a flow (a mapping, a schedule library): {path, type, required}. list_flow_ki
             (false, None) => "Access token stored.".to_string(),
         };
         self.cp.set_token(cache);
+        self.cp.name_current();
         reply
     }
 
@@ -2099,7 +2193,25 @@ not a flow (a mapping, a schedule library): {path, type, required}. list_flow_ki
         ).await
     }
 
-    #[tool(description = "Get a pipeline's pre-ingestion transform columns (kind: declared|detected).")]
+    #[tool(
+        description = "WHAT TYPE A COLUMN'S VALUES ARE: profiles a table's or view's columns on a node with SQL Server's own \
+            conversions, as a flow's inferTypes does, and returns per column the type the engine would choose (inferredType, \
+            with the expression that casts it) and the counts behind it: of the non-null values profiled, how many convert to \
+            a boolean, an integer, a decimal (with the widest scale and integer digits) or float, a datetime or date, a guid, \
+            and the longest length. Counts, lengths and types only, never a value. Use it for 'what datatype should elevation \
+            be', before declaring transform.columns: a column of 0 and 1 fits bit, int and decimal alike, and the counts show \
+            it. Takes the object key; profiles 100,000 rows unless sampleSize says otherwise."
+    )]
+    async fn infer_column_types(&self, Parameters(i): Parameters<InferColumnTypesInput>) -> String {
+        done(self.run_infer_column_types(i).await)
+    }
+
+    #[tool(
+        description = "A pre-ingestion flow's transform columns: kind declared (the types its YAML gives in transform.columns) or \
+            detected (the typed view its last run generated: each column's SQL type and the expression that casts it, which \
+            inferTypes chose from the loaded data where the YAML gave none). Use it for 'what type does this flow give \
+            elevation'; for what the values themselves convert to, infer_column_types."
+    )]
     async fn pipeline_columns(&self, Parameters(input): Parameters<PipelineColumnsInput>) -> String {
         let q = vec![("kind", input.kind.unwrap_or_default())];
         let links = json!({ "page": self.links.pipeline(&input.id) });
@@ -2107,6 +2219,21 @@ not a flow (a mapping, a schedule library): {path, type, required}. list_flow_ki
             &format!("/api/v1/pipelines/{}/columns", input.id), &q,
             ("pipelineId", &input.id), links,
         ).await
+    }
+
+    #[tool(
+        description = "WHAT A FILE FLOW'S FILES CARRY NOW, file by file: the columns of each of the newest files its \
+            selection matches (read from each file's header as a run reads it; no row is read), every column with how many \
+            of those files carry it and the oldest and newest that do, and the table the flow loads into: newColumns (in some \
+            file, not yet in the table) and notInFiles (in the table, in no file read; the columns a load adds itself are left \
+            out). Name columns in `expect` to learn, for each, whether every file carries it and which files do not. Use it \
+            for 'did new columns arrive in the drop zone', 'do the latest files still carry spud_date', and before changing a \
+            flow's transform. Runs on a node from the flow's own YAML, as its runs read the source: the same configured \
+            values and the same identity. Reads only the location the flow declares; filesMatched 0 comes with the \
+            engine's reason."
+    )]
+    async fn source_columns(&self, Parameters(i): Parameters<SourceColumnsInput>) -> String {
+        done(self.run_source_columns(i).await)
     }
 
     // ---- Runs (read) -----------------------------------------------------
@@ -2367,15 +2494,102 @@ there are, so read the last page for how a long run ended. The SQL it executed i
             \"where does <table> get its data\", \"what feeds this\", \"what depends on this\", and impact analysis beyond \
             one hop; describe_object's edges stop at the object itself, this crosses the flows. `truncated: true` means a \
             cap cut the walk, so absence of a node is then not proof of absence; re-ask with a smaller depth or one \
-            direction. Takes the object `key` from search_all / describe_object / lineage_objects."
+            direction. Takes the object `key` from search_all / describe_object / lineage_objects. \
+            The walk is the lineage SQLFlow computed from the flows it runs, and it ends where the estate ends: at the file \
+            a flow lands, or at the last table it writes. `describedAvailable: true` says lineage descriptions continue \
+            from there: ask again with `described: true` to follow them, back to the source a file was made from or on to \
+            what consumes a table. A step with `described: true` is a hop a description STATES (a step another system \
+            runs, written down and never observed), so say so when you report it; `describedSteps` names each description \
+            crossed (its system, where the step lives there, what it does), and get_pipeline(pipelineId) returns its \
+            document, whose `context` says what happens to the data in that step. An object with `kind: Described` is one \
+            only descriptions name; its `boundary` is `origin` when a description marks it as where the data starts, and \
+            `open` when what produces it is simply not described, which is the end of what is known, not a fault."
     )]
     async fn object_lineage(&self, Parameters(i): Parameters<ObjectLineageInput>) -> String {
         let q = vec![
             ("key", i.key),
             ("direction", i.direction.unwrap_or_default()),
             ("depth", i.depth.map(|n| n.to_string()).unwrap_or_default()),
+            ("described", i.described.map(|b| b.to_string()).unwrap_or_default()),
         ];
         self.get("/api/v1/lineage/objects/graph", &q).await
+    }
+
+    #[tool(
+        description = "List the lineage descriptions (flowType: lin) the catalog holds: documents that say what a step ANOTHER system \
+            runs reads and writes (a job on a data platform, a pipeline, a notebook, a manual export), so lineage can be \
+            followed past the flows SQLFlow runs. Each row is one step: its system, where it lives there, what it does, \
+            the objects it is connected to (`describedObject: true` for one only descriptions name, false for an object \
+            of the estate it reached by naming a flow), and how many columns it maps. A description is metadata only and \
+            is never executed: it has no runs, no schedule and no wave. Use this to find what is described for a system or \
+            an object (`search`), then object_lineage(key, described: true) to walk it and get_pipeline(pipelineId) to \
+            read a step's document and its `context`. An empty list means the estate describes nothing outside itself, \
+            which is the normal state: descriptions are optional."
+    )]
+    async fn list_lineage_descriptions(&self, Parameters(i): Parameters<LineageDescriptionsInput>) -> String {
+        let q = vec![
+            ("repoId", i.repo_id.unwrap_or_default()),
+            ("search", i.search.unwrap_or_default()),
+            ("page", i.page.map(|n| n.to_string()).unwrap_or_default()),
+            ("pageSize", i.page_size.map(|n| n.to_string()).unwrap_or_default()),
+        ];
+        self.get("/api/v1/lineage/described/steps", &q).await
+    }
+
+    #[tool(
+        description = "The column mapping of the described lineage: for the columns of an object a lineage description writes, the \
+            columns they come from and how each value is made. THE tool for \"what is the mapping from <source> to \
+            <target>\" and \"where does column X come from\" when the step in between is one another system runs. With \
+            `to` alone it returns the direct sources of each mapped column; with `from` as well, only what comes from that \
+            object, followed through every described step between the two (each source then lists the columns in between \
+            under `via`); with `column`, one column. A `*` in a column name stands for every column not listed by name. A \
+            column with no `sources` is one the step makes itself; its `note` says how. Column mappings are an OPTIONAL \
+            level of detail that most descriptions do not declare: an empty answer comes with a `notes` line saying why, and \
+            means the mapping was not written down, never that the columns do not exist. `truncated: true` means a limit \
+            cut the answer. Object keys come from object_lineage(described: true) or list_lineage_descriptions."
+    )]
+    async fn column_mapping(&self, Parameters(i): Parameters<ColumnMappingInput>) -> String {
+        let q = vec![
+            ("to", i.to.unwrap_or_default()),
+            ("from", i.from.unwrap_or_default()),
+            ("column", i.column.unwrap_or_default()),
+            ("pipelineId", i.pipeline_id.unwrap_or_default()),
+            ("depth", i.depth.map(|n| n.to_string()).unwrap_or_default()),
+        ];
+        self.get("/api/v1/lineage/described/columns", &q).await
+    }
+
+    #[tool(
+        description = "Trace one column back toward its source: through the flows SQLFlow runs and through the steps lineage \
+            descriptions (flowType: lin) state for other systems. THE tool for \"where does this column's value come \
+            from\", \"trace this column to the source\" and \"what happens to it on the way\". `hops` are the steps, \
+            nearest the asked column first (order by `depth`), each from an object and column to the object and column \
+            its value comes from, with the flow or described step in between and a `basis` saying how the step is \
+            known: `described` (a lineage description's column mapping states it; `note` says how the value is made, \
+            `system` and `unit` where the step runs), `declared` (the flow's own document declares the column; \
+            `expression` and `dataType` say what it does to the value), or `name` (SQLFlow records which objects a flow \
+            reads and writes, not which columns, so the column is assumed to keep its name: say that it is assumed, and \
+            `sourceColumnKnown: true` means the source object is known to hold that column). `ends` are where each path \
+            stops: `origin` (a description marks it as where the data starts), `made` (a step makes the value itself), \
+            `flow` (a flow writes it and reads nothing the lineage records), or one of the four where information is \
+            missing: `notDescribed` (nothing writes the object: no flow and no lineage description), `notMapped` (a \
+            description writes the object but maps no such column), `derived` (the flow derives or renames it; its \
+            document says how), `limit` (the trace was cut). `outcome` is complete, partial or missing, and `missing` \
+            lists in sentences what the lineage does not say. Report those as missing, in those words, and say what \
+            would supply them (a lineage description of the step that writes the object, or a `columns` mapping in the \
+            description named). NEVER fill a gap from the column's name, from the object names or from general \
+            knowledge, and never present an assumed step as a stated one. With `describedLineageUsed: false` and a \
+            `notDescribed` end, no lineage description covers what happens before the estate reads the data: say \
+            that this information is missing. To tell what a described step does to the rows, read its document with \
+            get_pipeline(pipelineId): its `context` says. Takes the object `key` and the `column` name."
+    )]
+    async fn trace_column(&self, Parameters(i): Parameters<TraceColumnInput>) -> String {
+        let q = vec![
+            ("key", i.key),
+            ("column", i.column),
+            ("depth", i.depth.map(|n| n.to_string()).unwrap_or_default()),
+        ];
+        self.get("/api/v1/lineage/objects/column-trace", &q).await
     }
 
     #[tool(
@@ -2518,20 +2732,22 @@ there are, so read the last page for how a long run ended. The SQL it executed i
 
     #[tool(
         description = "WHAT CHANGED IN A DATABASE: its tables, views, procedures, and functions. Use this for questions about database \
-            objects: 'what changed in the warehouse last week', 'when did this column appear', 'was anything dropped from \
-            arc', 'has pre.v_Citybikes_Trips been edited'. Returns one row per object per change: database, category \
-            (Table/View/StoredProcedure/...), schema, name, changeType (Added|Changed|Deleted), the commit that holds the \
-            DDL diff, and occurredUtc. Filter with database, changeType, since (ISO instant), and search (matches the object \
-            name, its schema, or its category). The history is recorded by source-control (scm) flows that snapshot each \
-            managed database on a schedule, so a change is dated to the snapshot that first saw it: on a daily cadence that \
-            is the day, not the minute, the DDL ran, and a database with no scm flow has no history at all. For the actual \
-            DDL text, follow up with database_object_compare (the net change over a window) or database_object_ddl (what one \
-            single snapshot did). Not for pipeline or YAML edits: that is flow_definition_history."
+            objects: 'what changed in the warehouse last week', 'when did this column appear', 'which tables gained a column', \
+            'was anything dropped from arc', 'did pre.Well change type'. Returns one row per object per change: database, \
+            category, schema, name, objectKey, changeType (Added|Changed|Deleted), occurredUtc and origin. origin Sync is the \
+            catalog's own record: a sync (or a schema registration run) read the object's columns differently from the time \
+            before, and `columns` lists each column added, dropped, or changed in type, nullability or place, with both sides; \
+            this covers every database a flow reaches, from its second sync on. origin Snapshot comes from a source-control \
+            (scm) flow and carries the commit that holds the DDL diff. Filter with database, objectKey, changeType, since \
+            (ISO instant), and search (the object's name, schema or category, or a column a change moved). A change is dated \
+            to the pass that first saw it. For the object before and now, follow up with database_object_compare; \
+            database_object_ddl reads one snapshot commit. Not for pipeline or YAML edits: that is flow_definition_history."
     )]
     async fn database_schema_changes(&self, Parameters(i): Parameters<SchemaChangesInput>) -> String {
         let q = vec![
             ("repoId", i.repo_id.unwrap_or_default()),
             ("database", i.database.unwrap_or_default()),
+            ("objectKey", i.object_key.unwrap_or_default()),
             ("changeType", i.change_type.unwrap_or_default()),
             ("since", i.since.unwrap_or_default()),
             ("search", i.search.unwrap_or_default()),
@@ -2544,9 +2760,10 @@ there are, so read the last page for how a long run ended. The SQL it executed i
     #[tool(
         description = "List which MANAGED DATABASES have a schema history and how much they have changed: per \
             database, the total plus added/changed/deleted counts and when it last changed. Start here to \
-            learn which databases are tracked at all, then narrow with database_schema_changes(database). A \
-            database missing from this list has no source-control (scm) flow snapshotting it, which is a \
-            configuration answer, not an empty result. Optional since (ISO instant) scopes the tally."
+            learn which databases have changed at all, then narrow with database_schema_changes(database). A \
+            database missing from this list has had no change recorded: no sync has read its objects' columns \
+            differently since its first, and no source-control (scm) flow snapshots it. Optional since (ISO \
+            instant) scopes the tally."
     )]
     async fn database_schema_history_databases(
         &self,
@@ -2561,11 +2778,12 @@ there are, so read the last page for how a long run ended. The SQL it executed i
 
     #[tool(
         description = "Show the actual DDL that changed for ONE database object at one snapshot, as a unified diff (the CREATE TABLE / \
-            CREATE VIEW text before and after). Arguments come straight from a database_schema_changes row: pipelineId (its \
-            scm flow), sha (its commitSha), and path (the object's file, '<database>/<category>/<schema>.<name>.sql'). Use \
-            it to answer 'what exactly changed about this table', after database_schema_changes has told you THAT it \
-            changed. Reports truncated=true when the patch was clipped, so a large generated snapshot is never mistaken for \
-            a complete one."
+            CREATE VIEW text before and after). Only for a database_schema_changes row with origin Snapshot; its arguments come \
+            straight from that row: pipelineId (its scm flow), sha (its commitSha), and path (the object's file, \
+            '<database>/<category>/<schema>.<name>.sql'). Use it to answer 'what exactly did this snapshot change about this \
+            table'. A row with origin Sync carries its moved columns itself, and database_object_compare sets its columns \
+            before against now. Reports truncated=true when the patch was clipped, so a large generated snapshot is never \
+            mistaken for a complete one."
     )]
     async fn database_object_ddl(&self, Parameters(i): Parameters<ObjectDdlInput>) -> String {
         let pipeline_id = i.pipeline_id.clone();
@@ -2578,16 +2796,15 @@ there are, so read the last page for how a long run ended. The SQL it executed i
     }
 
     #[tool(
-        description = "Show one database object's whole DDL as it stood BEFORE a window against how it stands NOW: both scripts in \
-            full, the snapshot commits each side came from, and the line tally between them. Takes changeId (the id on a \
-            database_schema_changes row) and optional since (an ISO instant, the window start); omit since to compare \
-            against the start of the recorded history, which reads the whole script as added. Prefer this over \
-            database_object_ddl whenever the question is the net change ('what is different about this table since last \
-            week'): several snapshots may have touched the object, and this stays one before and one after, where \
-            database_object_ddl answers only what one snapshot did. beforeText is null when the object did not exist at the \
-            window start (it was added inside the window) and afterText is null when it has since been dropped, in which \
-            case beforeText still carries its last known script so the drop stays reviewable. Reports truncated=true when a \
-            side was clipped, so a large generated script is never mistaken for a complete one."
+        description = "Show one database object as it stood BEFORE a window against how it stands NOW, with the line tally between \
+            them. For a change with origin Snapshot both sides are its whole DDL, with the snapshot commits each came from; \
+            for origin Sync both sides are its columns, one line each ('[name] type NULL'), worked back from the columns the \
+            catalog holds now through every change it recorded. Takes changeId (the id on a database_schema_changes row) and \
+            optional since (an ISO instant, the window start); omit since to compare against the start of the recorded \
+            history. Prefer this whenever the question is the net change ('what is different about this table since last \
+            week'): several changes may have touched the object, and this stays one before and one after. beforeText is null \
+            when the object did not exist at the window start (it was added inside the window) and afterText is null when it \
+            has since been dropped. Reports truncated=true when a side was clipped."
     )]
     async fn database_object_compare(&self, Parameters(i): Parameters<ObjectCompareInput>) -> String {
         let q = vec![("since", i.since.unwrap_or_default())];
@@ -2969,23 +3186,75 @@ governance decision, so this needs the 'admin' scope, and it decides nothing."
     }
 
     #[tool(
-        description = "The `sqlflow` command line on this machine: where it is, and how to script with it. Use it when a \
-script does the job better than a tool: checking every file of a working copy (`validate .`), a flow's preflight \
-(`check`), or steps run in a row. Returns its path, or how to get it."
+        description = "Where this assistant works, and the `sqlflow` command line it can script with: the control plane this server reaches and whether a sign-in is held, the command line's path and the exact way to call it here, which control plane it reaches, and its verbs with what each does. Call it before doing by script what tools would do call by call: checking a working copy, a flow's preflight, triggering and following a run, reading a record's history."
     )]
-    async fn get_cli(&self, Parameters(_): Parameters<EmptyInput>) -> String {
+    async fn get_environment(&self, Parameters(_): Parameters<EmptyInput>) -> String {
+        let control_plane = self.cp.base_url();
+        let mode = match (self.registered, self.has_data_mode) {
+            (Some(mode), _) => format!("registered in {} mode", mode.name()),
+            (None, true) => format!("in {} mode, moved by the person's !data and !exit", self.current_mode(None).name()),
+            (None, false) => "answering about the estate".to_string(),
+        };
         if self.http_mode {
-            return "This server runs as a service, so a command line beside it is not on the person's machine.".to_string();
+            return json_str(&json!({
+                "server": { "runs": "as a service, each call as its caller", "mode": mode, "controlPlane": control_plane },
+                "commandLine": "This server runs as a service, so a command line beside it is not on the person's machine: work through this server's tools.",
+            }));
         }
+        let server = json!({
+            "runs": "on this machine, started by the assistant",
+            "mode": mode,
+            "controlPlane": control_plane,
+            "signedIn": self.cp.has_token(),
+        });
+        let paths = || std::env::var_os("PATH").map(|value| std::env::split_paths(&value).collect::<Vec<_>>()).unwrap_or_default();
         let command = sqlflow_cli_command();
-        let on_path = std::env::var_os("PATH").map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()).unwrap_or_default();
-        match resolve_command(&command, on_path.into_iter()) {
-            Some(path) => json_str(&json!({ "path": path, "conventions": CLI_CONVENTIONS })),
-            None => format!(
-                "Error: the `sqlflow` command line was not found (looked for '{command}'). Install the editor's extension, \
-                 which carries it, or set SQLFLOW_CLI to the full path of the executable."
+        let Some(path) = resolve_command(&command, paths().into_iter()) else {
+            return json_str(&json!({
+                "server": server,
+                "commandLine": format!(
+                    "Not found (looked for '{command}'). The editor's extension carries it and, once the person signs in, \
+                     puts it on their PATH; else set SQLFLOW_CLI to the full path of the executable."
+                ),
+            }));
+        };
+        // Called by its name where that name finds this very program; else by its path, which a shell takes quoted.
+        let by_name = resolve_command("sqlflow", paths().into_iter())
+            .is_some_and(|named| same_file(std::path::Path::new(&named), std::path::Path::new(&path)));
+        let call = if by_name { "sqlflow".to_string() } else { format!("\"{path}\"") };
+        // What a sandboxed shell has to be allowed, by path: the command line's folder, and the sign-in it reads and renews.
+        let folder = std::path::Path::new(&path).parent().map(|folder| folder.display().to_string()).unwrap_or_default();
+        let sandbox = match crate::config::SharedCredentials::located() {
+            Some(file) => format!(
+                "A sandboxed shell needs read and execute on {folder} and read and write on {}, the sign-in the command \
+                 line shares; without the second it runs signed out.",
+                file.path().display()
             ),
-        }
+            None => format!("A sandboxed shell needs read and execute on {folder}."),
+        };
+        let uses: Vec<Value> = CLI_USES
+            .iter()
+            .map(|(command, does)| (command.to_string(), does.to_string()))
+            .chain(self.modules.cli_uses().iter().map(|cli_use| (cli_use.command.clone(), cli_use.does.clone())))
+            .map(|(command, does)| json!({ "command": command.replacen("sqlflow", &call, 1), "does": does }))
+            .collect();
+        json_str(&json!({
+            "server": server,
+            "commandLine": {
+                "path": path,
+                "call": call,
+                "controlPlane": format!(
+                    "A verb that reaches a control plane goes to --url, else SQLFLOW_URL (the shell's, or a repository's \
+                     .sqlflow/env), else the person's current control plane (`sqlflow use` names it; signing in names it \
+                     too), else the only one signed in to. Add --url {control_plane} to reach this server's control plane \
+                     whatever the shell holds."
+                ),
+                "signIn": "This server's own, per control plane: no login and no token in a command.",
+                "sandbox": sandbox,
+                "uses": uses,
+                "conventions": CLI_CONVENTIONS,
+            },
+        }))
     }
 
     #[tool(description = "Get the dashboard summary rollup (repos, pipelines, runs, health).")]
@@ -3707,6 +3976,79 @@ impl SqlFlowMcp {
         Ok(json_str(&result))
     }
 
+    /// A file flow's source scan: the control plane queues it from the flow's stored document under its repository, so
+    /// the node that reads the files resolves the flow's references with the values its runs carry. The caller names the
+    /// pipeline, never a location.
+    async fn run_source_columns(&self, input: SourceColumnsInput) -> anyhow::Result<String> {
+        let mut body = json!({});
+        if let Some(files) = input.files {
+            body["files"] = json!(files);
+        }
+        let expect: Vec<String> = input
+            .expect
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !expect.is_empty() {
+            body["expect"] = json!(expect);
+        }
+        if let Some(pool) = input.pool.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            body["pool"] = json!(pool);
+        }
+
+        let accepted = self
+            .cp
+            .post(&format!("/api/v1/pipelines/{}/source-columns", input.pipeline_id), body)
+            .await?;
+        let mut task = self.ctx.follow_task("source scan", &accepted, Some(TASK_TEXT_LIMIT)).await?;
+        if let Value::Object(map) = &mut task {
+            map.insert("pipelineId".to_string(), json!(input.pipeline_id));
+            map.insert("links".to_string(), json!({ "page": self.links.pipeline(&input.pipeline_id) }));
+        }
+        Ok(json_str(&task))
+    }
+
+    /// The profile of one catalog object's columns: the object's reference, database, schema and name are the catalog's
+    /// own, so the caller names the object by its key and never a connection.
+    async fn run_infer_column_types(&self, input: InferColumnTypesInput) -> anyhow::Result<String> {
+        let dossier = self.cp.get("/api/v1/lineage/objects/dossier", &[("key", input.key.clone())]).await?;
+        let object = &dossier["object"];
+        let text = |field: &str| object[field].as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+        let (Some(reference), Some(schema), Some(name)) = (text("serverRef"), text("schema"), text("name")) else {
+            anyhow::bail!(
+                "No table or view with a schema matches the key '{}'. Find it with search_all, lineage_objects or describe_object.",
+                input.key
+            );
+        };
+
+        let mut body = json!({
+            "reference": reference,
+            "operation": "inferColumnTypes",
+            "schema": schema,
+            "objectName": name,
+        });
+        if let Some(database) = text("database") {
+            body["database"] = json!(database);
+        }
+        let columns: Vec<String> = input
+            .columns
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if !columns.is_empty() {
+            body["columns"] = json!(columns);
+        }
+        if let Some(sample) = input.sample_size {
+            body["sampleSize"] = json!(sample);
+        }
+
+        self.run_compute_task("inferColumnTypes", body).await
+    }
+
     async fn run_detect_unique_key(&self, input: DetectUniqueKeyInput) -> anyhow::Result<String> {
         let reference = self.resolve_reference(input.reference).await?;
         let mut body = json!({
@@ -3894,12 +4236,15 @@ pub struct SchemaChangesInput {
     pub repo_id: Option<String>,
     /// One managed database, exactly as database_schema_history_databases reports it (e.g. "dw-dwh-prod").
     pub database: Option<String>,
+    /// One catalog object's changes, by its key (from search_all, lineage_objects or a row's objectKey).
+    #[serde(rename = "objectKey")]
+    pub object_key: Option<String>,
     /// Added | Changed | Deleted.
     #[serde(rename = "changeType")]
     pub change_type: Option<String>,
     /// ISO instant; only changes observed at or after it are returned.
     pub since: Option<String>,
-    /// Substring match on the object name, its schema, or its category.
+    /// Substring match on the object name, its schema, its category, or a column a change moved.
     pub search: Option<String>,
     pub page: Option<i64>,
     #[serde(rename = "pageSize")]
@@ -4595,8 +4940,9 @@ OFFLINE (always available):
   For ANY question about a SQLFlow CLI command, a `.flow.yaml` key, a source type, or a concept,
   search the docs FIRST and cite the page id; do not answer from memory.
 - Flow language: validate_flow (parse + census diagnostics), list_flow_kinds, list_flow_keys, describe_flow_key.
-- Scripting: get_cli says where the `sqlflow` command line is on this machine and how to use it, for what a script does
-  better than a tool. It shares this server's sign-in.
+- Scripting: the `sqlflow` command line is usually on this machine, signed in as this server is. Call get_environment
+  before work a script does better than tools call by call (a working copy checked, a flow's preflight, a run triggered
+  and followed, a record's history): it says how to call it here, which control plane it reaches, and its verbs.
   Before returning any `.flow.yaml` you authored or edited, run validate_flow and fix what it reports.
 ";
 
@@ -4625,7 +4971,7 @@ ONLINE (needs the control plane):
 /// The estate's readers and the links every online result carries.
 const ESTATE_READ: &str = "\
 - Read: list_repos, list_pipelines, get_pipeline, pipeline_definition, pipeline_columns,
-  pipeline_file_stats, list_runs,
+  pipeline_file_stats, source_columns (what a file flow's newest files carry, header by header), list_runs,
   get_run, run_statements/assertions/files/health_metrics, lineage_objects/_detail/_columns/_edges/
   _waves/_dependencies, search_all and search_objects/_columns/_definitions/_flows/_flow_columns/_files/
   _statements, list_schedules, get_schedule, get_schedule_plan, list_nodes, list_repo_sources, summary.
@@ -4753,6 +5099,20 @@ const ESTATE_GUIDE: &str = "\
   the graph transitively, upstream to the true origin (the source system's table, file, or API endpoint) and
   downstream to every dependent, each step naming the flow that carries the hop. Use it whenever the answer
   is more than one hop away; describe_object's edge list stops at the object itself.
+- \"Where does this data come from BEFORE it reaches us / what happened to it on the way / what is the mapping
+  from <source> to <target>?\": the estate's own lineage ends at the file a flow lands. When object_lineage
+  answers `describedAvailable: true`, lineage descriptions (flowType: lin) continue from there: walk again with
+  `described: true`, read each crossed step's document with get_pipeline (its `context` says which rows are
+  left out or added, how keys are formed, when it runs), and ask column_mapping(to, from) for the columns.
+  Report such a hop as described, not as run: it is what a document states about another system. A `boundary`
+  of `open` means the description stops there, so say that what lies beyond is not described.
+- \"Where does this COLUMN come from / trace this column back to its source / explain the lineage of this
+  column?\": trace_column(key, column) follows the one column through the flows and the described steps, and
+  says for every step whether it is stated by a lineage description, declared by a flow, or only assumed
+  because the column keeps its name. Tell the path from the source to the column, say which steps are assumed,
+  and report every entry of `missing` as missing information, with what would supply it. Never invent the
+  part the trace does not hold: when no lineage description covers what happens before the estate reads the
+  data, the answer is that this information is missing.
 - \"Which tables does this dashboard/report use?\": subscribers are the consumption side. list_subscribers
   (filter by type or search by name/owner) finds the report; describe_subscriber(key) lists every object its
   queries read and the SQL itself. The reverse (\"who consumes this table\") is in describe_semantic_table's

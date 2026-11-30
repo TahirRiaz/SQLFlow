@@ -52,8 +52,6 @@ namespace SqlFlow.Cli;
 
 internal static class Program
 {
-    private static Task<int> Main(string[] args) => CliHost.RunAsync(args);
-
     /// <summary>
     /// The CLI with a host's modules: SQLFlow's verbs and the modules' verbs, with every command's service provider (and a
     /// worker node's) carrying the modules' registrations. <see cref="CliHost"/> is the public entry point.
@@ -71,13 +69,16 @@ internal static class Program
         // A module verb reads its own positionals and reports its own usage.
         var moduleVerb = modules.Find(command);
         var needsFile = moduleVerb is null && command is not ("healthcheck" or "auth" or "db" or "worker" or "runs" or "user" or "detect-unique-key"
-            or "health" or "login" or "logout" or "trigger" or "groups"
+            or "health" or "login" or "logout" or "use" or "trigger" or "groups"
             or "whoami" or "doctor" or "summary" or "nodes" or "schedules" or "repos" or "pipelines"
             or "datasources" or "search" or "completions" or "powerbi" or "ai-context");
-        if (positional.Length < (needsFile ? 2 : 1) || args.Any(a => a is "-h" or "--help"))
+        // The usage asked for (--help, -h, help) is an answer and exits 0; shown because a command is missing what it needs,
+        // it is a refusal and exits 1. A script, and an assistant, read the exit code before the text.
+        var asksForHelp = command == "help" || args.Any(a => a is "-h" or "--help");
+        if (asksForHelp || positional.Length < (needsFile ? 2 : 1))
         {
             PrintUsage(modules);
-            return positional.Length < (needsFile ? 2 : 1) ? 1 : 0;
+            return asksForHelp ? 0 : 1;
         }
 
         // An option nobody reads is a mistake rather than a flag: taken for one, its value becomes a positional
@@ -276,6 +277,33 @@ internal static class Program
                             return 0;
                         }
 
+                        case LineageDescriptionFlowDocument doc:
+                        {
+                            var flow = doc.Flow;
+                            var mapped = flow.Writes.Sum(w => w.Columns.Count);
+                            Console.WriteLine(
+                                $"OK  '{flow.Name}' is valid (lineage description of a {flow.System} step: " +
+                                $"{flow.Reads.Count} read(s), {flow.Writes.Count} write(s)" +
+                                (mapped == 0 ? string.Empty : $", {mapped} mapped column(s)") +
+                                "; metadata only, never run).");
+                            return 0;
+                        }
+
+                        case ReportFlowDocument doc:
+                        {
+                            // The reader cannot tell whether a statement is one read-only SELECT; the T-SQL parser can,
+                            // so a report with a statement it refuses is not valid, here as in the estate form.
+                            DocumentLoader.CheckOffline(doc, file);
+                            var flow = doc.Flow;
+                            var shown = flow.Queries.Sum(q => q.Views.Count);
+                            Console.WriteLine(
+                                $"OK  '{flow.Name}' is valid (report: {flow.Queries.Count} quer{(flow.Queries.Count == 1 ? "y" : "ies")} " +
+                                $"shown as {shown} view(s)" +
+                                (flow.Parameters.Count == 0 ? string.Empty : $", {flow.Parameters.Count} parameter(s)") +
+                                $", on {flow.Connection}; read-only, run on demand from its page).");
+                            return 0;
+                        }
+
                         case RegisteredFlowDocument doc:
                         {
                             // What the document names beside it is checked on disk too, as the estate form checks it.
@@ -292,15 +320,26 @@ internal static class Program
 
                 case "plan":
                 {
-                    if (DocumentLoader.Load(documents, file, Console.Error.WriteLine) is not FileFlowDocument doc)
+                    switch (DocumentLoader.Load(documents, file, Console.Error.WriteLine))
                     {
-                        Console.Error.WriteLine("ERROR  'plan' supports file flows; ingestion, export, and stored-procedure work is determined at run time against the live source.");
-                        return 1;
-                    }
+                        case FileFlowDocument doc:
+                            PrintPlan(await runner.PlanAsync(doc.Flow).ConfigureAwait(false));
+                            return 0;
 
-                    var plan = await runner.PlanAsync(doc.Flow).ConfigureAwait(false);
-                    PrintPlan(plan);
-                    return 0;
+                        // An ingestion flow is planned against its live source and target, through the runner its run builds.
+                        case IngestionFlowDocument doc:
+                        {
+                            var plan = await provider.GetRequiredService<DocumentExecutor>().PlanIngestionAsync(doc).ConfigureAwait(false);
+                            PrintIngestionPlan(doc.Document.Flow, plan);
+                            return IngestionPlanExitCode(plan);
+                        }
+
+                        default:
+                            Console.Error.WriteLine(
+                                "ERROR  'plan' supports file flows and ingestion flows (flowType: ing); export and stored-procedure " +
+                                "work is determined at run time against the live source.");
+                            return 1;
+                    }
                 }
 
                 case "run":
@@ -549,6 +588,9 @@ internal static class Program
 
                 case "logout":
                     return await RemoteVerbs.LogoutAsync(args).ConfigureAwait(false);
+
+                case "use":
+                    return RemoteVerbs.Use(positional, args);
 
                 case "trigger":
                     return await RemoteVerbs.TriggerAsync(args).ConfigureAwait(false);
@@ -1728,11 +1770,43 @@ internal static class Program
             {
                 Console.WriteLine($"  CYCLE  {string.Join(" -> ", cycle.Flows)} via {string.Join(", ", cycle.ViaObjects)}");
             }
+
+            // The described lineage is listed apart from the plan, which it takes no part in: each step another system
+            // runs with what it reads and writes, and where a described chain ends.
+            var described = report.Described;
+            if (described.Steps.Count > 0)
+            {
+                var boundaries = described.Objects.ToDictionary(o => o.Key, o => o.Boundary, StringComparer.Ordinal);
+                string Shown(LineageDescribedEndpoint endpoint)
+                    => endpoint.ObjectName
+                       + (endpoint.ViaFlow is { } via ? $" (of flow {via})" : string.Empty)
+                       + (boundaries.GetValueOrDefault(endpoint.ObjectKey) switch
+                       {
+                           LineageDescribedBoundary.Origin => " [origin]",
+                           LineageDescribedBoundary.Open => " [not described further]",
+                           _ => string.Empty,
+                       });
+
+                Console.WriteLine(
+                    $"  described lineage: {described.Steps.Count} step(s) other systems run, {described.Objects.Count} object(s) only they name, "
+                    + $"{described.Columns.Count} mapped column(s); no part of the plan above");
+                foreach (var step in described.Steps)
+                {
+                    var reads = step.Reads.Count == 0 ? "(nothing)" : string.Join(", ", step.Reads.Select(Shown));
+                    var writes = step.Writes.Count == 0 ? "(nothing)" : string.Join(", ", step.Writes.Select(Shown));
+                    Console.WriteLine($"    {step.Name} ({step.System}): {reads} -> {writes}");
+                }
+            }
         }
 
         foreach (var warning in report.Warnings)
         {
             Console.WriteLine($"  WARN  {warning}");
+        }
+
+        foreach (var finding in report.Described.Warnings)
+        {
+            Console.WriteLine($"  WARN  described lineage: {finding}");
         }
 
         if (artifactPath is not null)
@@ -2346,6 +2420,135 @@ internal static class Program
         PrintTrace(plan.Trace, totalMs: null);
     }
 
+    /// <summary>Prints an ingestion flow's plan: the target, what schema sync adds and alters in place, the columns it
+    /// keeps, every type change with its facts and what a run would do about it, what blocks the load, and a verdict.</summary>
+    private static void PrintIngestionPlan(IngestionFlow flow, IngestionPlan plan)
+    {
+        static string OnOff(bool on) => on ? "on" : "off";
+
+        Console.WriteLine($"Plan for '{flow.SysAlias ?? flow.Target.Table.Name}' -> {plan.Target}");
+        Console.WriteLine($"  source : {plan.Source}");
+        Console.WriteLine(plan.TargetExists ? "  target : exists" : "  target : does not exist (will create)");
+        if (!plan.SchemaSync)
+        {
+            Console.WriteLine("  schema sync : off (a run changes no column of the target)");
+        }
+        else
+        {
+            Console.WriteLine(
+                $"  schema sync : on (schema.convertTypes {OnOff(plan.Policy.ConvertTypes)}, " +
+                $"schema.allowTableRewrite {OnOff(plan.Policy.AllowTableRewrite)})");
+            Console.WriteLine($"  columns to add : {plan.ColumnsToAdd.Count}");
+            foreach (var column in plan.ColumnsToAdd)
+            {
+                Console.WriteLine($"    [{column.Name}] {column.Type}");
+            }
+
+            Console.WriteLine($"  columns to alter in place : {plan.ColumnsToAlter.Count}");
+            foreach (var alter in plan.ColumnsToAlter)
+            {
+                Console.WriteLine($"    [{alter.Name}] {alter.FromType} -> {alter.ToType} ({(alter.RewritesTable ? "rewrites the table" : "metadata only")})");
+            }
+
+            if (plan.ExtraColumns.Count > 0)
+            {
+                Console.WriteLine(
+                    $"  columns kept : {plan.ExtraColumns.Count} in the target and not in the source, never dropped: " +
+                    string.Join(", ", plan.ExtraColumns.Select(c => $"[{c}]")));
+            }
+
+            Console.WriteLine($"  type changes : {plan.TypeChanges.Count}");
+            foreach (var change in plan.TypeChanges)
+            {
+                PrintPlannedTypeChange(change);
+            }
+
+            // Each critical mismatch is a key column's tier 3 change, explained with its manual steps in the list above.
+            if (plan.CriticalMismatches.Count > 0)
+            {
+                Console.WriteLine(
+                    $"  critical mismatches : {plan.CriticalMismatches.Count} (" +
+                    string.Join(", ", plan.CriticalMismatches.Select(m => $"[{m.Column}]")) + "), each a type change above");
+            }
+        }
+
+        Console.WriteLine(plan.IsBlocked
+            ? "  verdict : BLOCKED, a run stops at schema sync, before it loads the target"
+            : plan.NeedsAttention
+                ? $"  verdict : {plan.TypeChanges.Count(c => c.NeedsAttention)} type change(s) need attention; a run loads and ends with a warning"
+                : "  verdict : nothing needs attention");
+    }
+
+    // One type change of a plan: what a run does about it and the column, then its facts, then the explanation (and a tier 3
+    // change's manual steps, one per line).
+    private static void PrintPlannedTypeChange(TypeChangeReport change)
+    {
+        const string Indent = "             ";
+        var label = change.Status switch
+        {
+            TypeChangeStatus.Planned => "PLANNED",
+            TypeChangeStatus.Pending => "PENDING",
+            TypeChangeStatus.Refused => "REFUSED",
+            TypeChangeStatus.Manual => "MANUAL",
+            TypeChangeStatus.KeptWider => "KEPT",
+            TypeChangeStatus.RolledBack => "ROLLBACK",
+            _ => change.Status.ToString().ToUpperInvariant(),
+        };
+        Console.WriteLine($"    {label,-9}[{change.Column}] {(change.FromType.Length == 0 ? "?" : change.FromType)} -> {change.ToType}");
+
+        var facts = new List<string>
+        {
+            $"tier {(int)change.Tier} {SqlFlow.SqlServer.Schema.ColumnTypeChange.TierName(change.Tier)}",
+            change.RewritesTable ? "rewrites the table" : "metadata only",
+        };
+        if (change.IsKey)
+        {
+            facts.Add("key column");
+        }
+
+        if (change.Indexes.Count > 0)
+        {
+            facts.Add("indexed by " + string.Join(", ", change.Indexes.Select(i => $"[{i}]")));
+        }
+
+        if (change.References.Count > 0)
+        {
+            facts.Add("referenced by " + string.Join(", ", change.References));
+        }
+
+        if (change.Rows is { } rows)
+        {
+            facts.Add($"{rows} row(s)");
+        }
+
+        if (change.FailingValues is { } failing)
+        {
+            facts.Add($"{failing} value(s) do not convert");
+        }
+
+        if (change.Status == TypeChangeStatus.Pending && change.RequiresOptIn is { } optIn)
+        {
+            facts.Add($"needs {optIn}: true");
+        }
+
+        Console.WriteLine(Indent + string.Join("; ", facts));
+        Console.WriteLine(Indent + SqlFlow.SqlServer.Schema.TypeChangeApplier.WithoutManualSteps(change));
+        if (change.Status == TypeChangeStatus.Manual && change.ManualSteps.Count > 0)
+        {
+            Console.WriteLine(Indent + "manual steps:");
+            foreach (var step in change.ManualSteps)
+            {
+                Console.WriteLine($"{Indent}  - {step}");
+            }
+        }
+    }
+
+    /// <summary>0 when nothing in an ingestion plan needs attention; 1 when a critical mismatch blocks the load (a run would
+    /// fail, as a file flow's plan fails on drift its policy refuses); 2 when the run would load but a type change needs an
+    /// operator (the CLI's "worked, and found what you asked to be told about").</summary>
+    private static int IngestionPlanExitCode(IngestionPlan plan)
+        => plan.IsBlocked ? 1 : plan.NeedsAttention ? 2 : 0;
+
     private static void PrintResult(FlowResult result)
     {
         var status = result.Status == FlowStatus.Success ? "OK" : "FAILED";
@@ -2391,7 +2594,7 @@ internal static class Program
 
             Usage:
               sqlflow validate <pipeline.yaml>   Validate a pipeline definition
-              sqlflow plan     <pipeline.yaml>   Show the SQL that would run (changes nothing; file flows)
+              sqlflow plan     <pipeline.yaml>   Show what a run would do (changes nothing; file and ingestion flows)
               sqlflow run      <pipeline.yaml>   Execute the pipeline (Ctrl+C aborts the in-flight statement and rolls back)
                                [--full]          Backfill: ignore the watermark, read everything the flow selects
                                [--from <date>]   Backfill: externally-bounded window low bound (file date /
@@ -2513,7 +2716,8 @@ internal static class Program
             """
 
             Control plane (remote): the same API the GUI uses, so anything verified in the browser can be
-            verified from a terminal or a test script. The target resolves from --url or SQLFLOW_URL; the
+            verified from a terminal or a test script. The target resolves from --url, SQLFLOW_URL, the current
+            control plane ('use', which 'login' sets), then the only control plane signed in to; the
             credential from --token, then SQLFLOW_TOKEN (both suppliable via the git-ignored .sqlflow/env),
             then the per-URL store 'login' writes (~/.sqlflow/credentials.json, relocatable with
             SQLFLOW_CREDENTIALS_FILE). Human output on stdout, notes on stderr; --json switches
@@ -2529,6 +2733,9 @@ internal static class Program
                                                  the browser device grant (for SSO/Entra accounts); --with-token stores
                                                  a pasted PAT. --no-store prints the minted secret once instead (CI).
               sqlflow logout                     Revoke the stored token server-side and remove it locally.
+              sqlflow use      [<url>]           Name the control plane a command reaches when --url and SQLFLOW_URL name
+                                                 none, for every shell and script ('login' names the one it signs in to);
+                                                 with no URL, say which one a command reaches now and why.
               sqlflow trigger  --repo <name|id> --flow <f> [--scope flow|node]
                                [--pool <p>] [--commit <sha>] [--full] [--from <date>] [--to <date>]
                                [--file-pattern <glob>] [--source-filter <predicate>] [--assertions-only]

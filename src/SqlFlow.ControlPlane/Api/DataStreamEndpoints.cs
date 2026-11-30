@@ -89,7 +89,11 @@ public sealed record StreamPointDto(
 /// board carries the two-week <see cref="Sparkline"/> instead, which is what a row draws.
 /// </summary>
 public sealed record DataStreamDto(
-    Guid PipelineId, string FlowName, string FlowKind, string? Batch, bool Active, string? TargetObject,
+    Guid PipelineId,
+    // The repository the flow belongs to, so a stream can be opened where its flow is drawn: the lineage graph
+    // traces a flow within its repository. Null for a flow the catalog no longer holds.
+    Guid? RepoId,
+    string FlowName, string FlowKind, string? Batch, bool Active, string? TargetObject,
     // The lineage key of that same target, so a verdict can open the object's graph. The qualified name above
     // is for reading; the key is the identity the lineage endpoints index on, and deriving one from the other
     // in the client would be a second spelling of the estate's naming rules.
@@ -161,7 +165,7 @@ public sealed record DataStreamsDto(
 /// The analysis itself is <see cref="StreamAnomalyDetector"/>, which shares its estimators with the
 /// health-check engine so the two surfaces cannot disagree about what abnormal means.
 /// </summary>
-public static class DataStreamEndpoints
+public static partial class DataStreamEndpoints
 {
     /// <summary>The widest window the board accepts. Past this the per-stream change-point search stops being
     /// an interactive read, and the older history is a different regime anyway.</summary>
@@ -230,6 +234,8 @@ public static class DataStreamEndpoints
         var streams = group.MapGroup("/datastreams").WithTags("DataStreams");
         streams.MapGet(string.Empty, GetDataStreamsAsync).WithName("GetDataStreams");
         streams.MapGet("/{pipelineId:guid}", GetDataStreamAsync).WithName("GetDataStream");
+        streams.MapGet("/activity", GetFlowActivityAsync).WithName("GetFlowActivity");
+        streams.MapGet("/activity/fires", GetFlowFiresAsync).WithName("GetFlowFires");
 
         return group;
     }
@@ -382,7 +388,7 @@ public static class DataStreamEndpoints
             .ToList();
         var meta = await db.Pipelines.AsNoTracking()
             .Where(p => candidateIds.Contains(p.Id))
-            .Select(p => new { p.Id, p.Name, p.Kind, p.Batch, p.Active, p.RelativePath })
+            .Select(p => new { p.Id, p.RepoId, p.Name, p.Kind, p.Batch, p.Active, p.RelativePath })
             .ToDictionaryAsync(p => p.Id, ct).ConfigureAwait(false);
 
         // The written object and its SCHEMA, for every candidate. Resolved before the analysis rather than
@@ -505,7 +511,7 @@ public static class DataStreamEndpoints
 
             var pipeline = meta.GetValueOrDefault(id);
             results.Add(new DataStreamDto(
-                id, pipeline?.Name ?? id.ToString(), pipeline?.Kind ?? "?", pipeline?.Batch,
+                id, pipeline?.RepoId, pipeline?.Name ?? id.ToString(), pipeline?.Kind ?? "?", pipeline?.Batch,
                 pipeline?.Active ?? false, graph.Targets.GetValueOrDefault(id).Name,
                 graph.Targets.GetValueOrDefault(id).Key, graph.Targets.GetValueOrDefault(id).Kind,
                 SourceOf(pipeline?.RelativePath, schedule?.Name, pipeline?.Name ?? string.Empty),
@@ -675,16 +681,22 @@ public static class DataStreamEndpoints
             .Select(e => new { PipelineId = e.PipelineId!.Value, e.ObjectKey })
             .ToListAsync(ct).ConfigureAwait(false);
 
-        // A flow can write several objects (a staging table and its target). The DECLARED edge is the flow's
-        // own target; anything else is derived from a module body, so it is used only when nothing declared
-        // exists.
+        // A flow can write several objects (a staging table and its target, a table and a view over it). The
+        // DECLARED edge is the flow's own target; anything else is derived from a module body, so it is used only
+        // when nothing declared exists. Among several declared, a table outranks a view over it, and the key
+        // decides the rest, so the same flow names the same target on every read rather than whichever edge the
+        // query happened to return first.
         var targets = writes
             .GroupBy(w => w.PipelineId)
             .ToDictionary(
                 g => g.Key,
                 g =>
                 {
-                    var best = g.FirstOrDefault(w => w.Tier == "Declared") ?? g.First();
+                    var best = g
+                        .OrderBy(w => w.Tier == "Declared" ? 0 : 1)
+                        .ThenBy(w => string.Equals(w.Kind, "table", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                        .ThenBy(w => w.ObjectKey, StringComparer.Ordinal)
+                        .First();
                     return ((string?)Qualify(best.Database, best.Schema, best.ObjectRealName ?? best.ObjectName),
                         best.Schema, (string?)best.ObjectKey, (string?)best.Kind);
                 });

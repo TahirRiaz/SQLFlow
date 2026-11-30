@@ -416,14 +416,17 @@
       "path": "cli/plan.md",
       "title": "sqlflow plan",
       "type": "cli-command",
-      "summary": "Preview the exact DDL a file flow would run. Reads the source schema, introspects the live target, diffs, and prints the plan without executing anything.",
+      "summary": "Preview what a run would do, changing nothing: the exact DDL of a file flow, or an ingestion flow's schema and type changes against its live source and target.",
       "keywords": [
         "plan",
         "dry run",
         "ddl preview",
         "schema diff",
         "schema delta",
-        "file flows"
+        "file flows",
+        "ingestion flows",
+        "type changes",
+        "convertTypes"
       ],
       "cliCommand": "plan",
       "related": [
@@ -431,6 +434,8 @@
         "cli-validate",
         "concept-schema-evolution",
         "flow-schema",
+        "flow-ing",
+        "flow-ing-schema-incremental",
         "concept-cli-conventions"
       ],
       "sourceRefs": [
@@ -441,6 +446,13 @@
         "src/SqlFlow.SqlServer/SqlServerDdlGenerator.cs",
         "src/SqlFlow.SqlServer/SqlServerTypeMapper.cs",
         "src/SqlFlow.Execution/DocumentLoader.cs",
+        "src/SqlFlow.Execution/DocumentExecutor.cs",
+        "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
+        "src/SqlFlow.SqlServer/Ingestion/IngestionPlan.cs",
+        "src/SqlFlow.SqlServer/Schema/SchemaSyncService.cs",
+        "src/SqlFlow.SqlServer/Schema/TypeChangeApplier.cs",
+        "src/SqlFlow.SqlServer/Schema/ColumnRetyper.cs",
+        "src/SqlFlow.Core/Model/TypeChangeReport.cs",
         "src/SqlFlow.Core/SqlFlowException.cs",
         "samples/quickstart/orders.flow.yaml"
       ]
@@ -499,10 +511,12 @@
         "cli-run",
         "cli-plan",
         "flow-overview",
+        "flow-rpt",
         "concept-cli-conventions"
       ],
       "sourceRefs": [
         "src/SqlFlow.Cli/Program.cs",
+        "src/SqlFlow.SqlServer/Query/ReportStatements.cs",
         "src/SqlFlow.Execution/DocumentLoader.cs",
         "src/SqlFlow.Core/Secrets/SecretHygiene.cs",
         "src/SqlFlow.Yaml/YamlDocumentLoader.cs"
@@ -725,6 +739,134 @@
       ]
     },
     {
+      "id": "concept-column-trace",
+      "corpus": "reference",
+      "path": "concepts/column-trace.md",
+      "title": "Column trace: one column followed back to its source",
+      "type": "concept",
+      "summary": "How one column is followed back through the flows SQLFlow runs and the steps lineage descriptions state, what each step rests on, and how the answer says wha...",
+      "keywords": [
+        "column trace",
+        "trace a column",
+        "column lineage",
+        "where does this column come from",
+        "explain the lineage of a column",
+        "trace_column",
+        "information missing",
+        "assumed by name",
+        "declared transform",
+        "described lineage",
+        "origin",
+        "assistant"
+      ],
+      "related": [
+        "concept-described-lineage",
+        "flow-lin-columns",
+        "flow-lin",
+        "concept-lineage-graph-and-plan",
+        "guide-describe-an-upstream-step"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Api/ColumnTrace.cs",
+        "src/SqlFlow.ControlPlane/Api/DescribedLineage.cs",
+        "src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs",
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "tests/SqlFlow.ControlPlane.Tests/ColumnTraceApiTests.cs",
+        "tools/sqlflow-mcp/src/server.rs",
+        "gui/src/features/chat/columnLineage.ts"
+      ]
+    },
+    {
+      "id": "concept-column-type-changes",
+      "corpus": "reference",
+      "path": "concepts/column-type-changes.md",
+      "title": "Changing the type of a column that already exists",
+      "type": "concept",
+      "summary": "How a declared type change reaches a view and an ingestion target, in three tiers, with a data check, a safe rewrite keeping every row, and a report per run.",
+      "keywords": [
+        "type change",
+        "retype",
+        "convertTypes",
+        "allowTableRewrite",
+        "checked conversion",
+        "safe rewrite",
+        "shadow column",
+        "widening",
+        "narrowing",
+        "key column",
+        "typechange"
+      ],
+      "related": [
+        "concept-schema-evolution",
+        "flow-ing-schema-incremental",
+        "flow-transform",
+        "concept-type-inference",
+        "cli-plan"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.SqlServer/Schema/TypeChangeClassifier.cs",
+        "src/SqlFlow.SqlServer/Schema/TypeChanges.cs",
+        "src/SqlFlow.SqlServer/Schema/LosslessConversion.cs",
+        "src/SqlFlow.SqlServer/Schema/ColumnRetyper.cs",
+        "src/SqlFlow.SqlServer/Schema/TypeChangeApplier.cs",
+        "src/SqlFlow.SqlServer/Schema/StagingWriteGuard.cs",
+        "src/SqlFlow.SqlServer/Schema/TableDependencies.cs",
+        "src/SqlFlow.SqlServer/Schema/ChangeFootprintClassifier.cs",
+        "src/SqlFlow.Core/Model/TypeChangeReport.cs",
+        "src/SqlFlow.Core/Engine/FlowRunner.cs",
+        "src/SqlFlow.Core/Engine/TypeInferencer.cs",
+        "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs"
+      ]
+    },
+    {
+      "id": "concept-column-type-history",
+      "corpus": "reference",
+      "path": "concepts/column-type-history.md",
+      "title": "Column type history: what each run did about a column's type, and runs that succeed with warnings",
+      "type": "concept",
+      "summary": "Each change to an existing column's type a run reports, kept per column with its outcome, and the warnings a run raised, so one that succeeded with them shows.",
+      "keywords": [
+        "column type history",
+        "type change",
+        "type changes",
+        "ColumnTypeChange",
+        "CatalogColumnTypeChange",
+        "TypeChangeReport",
+        "warning count",
+        "WarningCount",
+        "succeeded with warnings",
+        "needs attention",
+        "schema.convertTypes",
+        "checked conversion",
+        "widening"
+      ],
+      "related": [
+        "concept-shadow-catalog",
+        "concept-schema-evolution",
+        "concept-control-plane",
+        "concept-maintenance"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Core/Model/TypeChangeReport.cs",
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.Catalog/CatalogDbContext.cs",
+        "src/SqlFlow.Catalog/CatalogProjection.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Catalog/RunQueueStore.cs",
+        "src/SqlFlow.Catalog/RepoStore.cs",
+        "src/SqlFlow.Catalog/Migrations/20261127122828_RunWarningCountAndColumnTypeHistory.cs",
+        "src/SqlFlow.ControlPlane/Api/Contracts.cs",
+        "src/SqlFlow.ControlPlane/Api/RunEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/PipelineRunDurations.cs",
+        "src/SqlFlow.Cli/Remote/RemoteVerbs.cs",
+        "gui/src/components/StatusBadge.tsx",
+        "gui/src/features/runs/TypeChanges.tsx",
+        "gui/src/features/runs/typeChangeOutcome.ts",
+        "gui/src/features/pipelines/PipelineDetailPage.tsx"
+      ]
+    },
+    {
       "id": "concept-connections-and-secrets",
       "corpus": "reference",
       "path": "concepts/connections-and-secrets.md",
@@ -814,16 +956,25 @@
         "guide-github-app",
         "concept-maintenance",
         "concept-external-triggers",
-        "concept-repository-auto-sync"
+        "concept-repository-auto-sync",
+        "concept-reports",
+        "concept-environments"
       ],
       "sourceRefs": [
         "src/SqlFlow.ControlPlane/Background/RunReferences.cs",
         "src/SqlFlow.ControlPlane/Background/BootstrapSteps.cs",
         "src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs",
         "src/SqlFlow.ControlPlane/Api/BootstrapEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/EnvironmentEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Configuration/EnvironmentsOptions.cs",
         "src/SqlFlow.ControlPlane/Program.cs",
         "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
         "src/SqlFlow.ControlPlane/Infrastructure/CatalogConnectionProvider.cs",
+        "src/SqlFlow.ControlPlane/Infrastructure/FixedWindowLimiter.cs",
+        "src/SqlFlow.ControlPlane/Infrastructure/RateLimitRejection.cs",
+        "gui/src/api/rateLimit.ts",
+        "gui/src/api/pollingGate.ts",
+        "gui/src/api/followStream.ts",
         "src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs",
         "src/SqlFlow.ControlPlane/Background/RepoSyncService.cs",
         "src/SqlFlow.ControlPlane/Background/RepoSyncWaiter.cs",
@@ -833,10 +984,12 @@
         "src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs",
         "src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs",
         "src/SqlFlow.ControlPlane/Api/RunEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/RunResultCounts.cs",
         "src/SqlFlow.ControlPlane/Api/RunSetTiming.cs",
         "src/SqlFlow.ControlPlane/Api/PipelineRunDurations.cs",
         "src/SqlFlow.ControlPlane/Api/SearchEndpoints.cs",
         "src/SqlFlow.ControlPlane/Api/NodeEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ReportEndpoints.cs",
         "src/SqlFlow.Catalog/RepoSourceStore.cs",
         "src/SqlFlow.Catalog/RunQueueStore.cs",
         "src/SqlFlow.Catalog/DispatchLeaseStore.cs",
@@ -945,6 +1098,59 @@
       ]
     },
     {
+      "id": "concept-described-lineage",
+      "corpus": "reference",
+      "path": "concepts/described-lineage.md",
+      "title": "Described lineage: what other systems do, kept beside the lineage SQLFlow computes",
+      "type": "concept",
+      "summary": "How lineage descriptions (flowType lin) extend lineage past the estate's own flows without touching waves or default views, and how to ask for them.",
+      "keywords": [
+        "described lineage",
+        "lineage description",
+        "flowtype lin",
+        "DescribedReads",
+        "DescribedWrites",
+        "upstream lineage",
+        "source system",
+        "waves unchanged",
+        "opt in",
+        "described objects",
+        "origin",
+        "open end",
+        "column mapping",
+        "assistant"
+      ],
+      "related": [
+        "flow-lin",
+        "flow-lin-columns",
+        "guide-describe-an-upstream-step",
+        "concept-lineage-graph-and-plan",
+        "concept-lineage-tiers",
+        "guide-lineage-graph",
+        "cli-lineage"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Core/Lineage/LineageReport.cs",
+        "src/SqlFlow.Core/Lineage/LineageDescriptionFlow.cs",
+        "src/SqlFlow.Lineage/Graph/LineageDescriber.cs",
+        "src/SqlFlow.Lineage/LineageService.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs",
+        "src/SqlFlow.Yaml/YamlLineageDescriptionFlowLoader.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DescribedLineage.cs",
+        "src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs",
+        "tests/SqlFlow.ControlPlane.Tests/LineageDescribedApiTests.cs",
+        "tests/SqlFlow.Core.Tests/Integration/CatalogSyncDescribedLineageIntegrationTests.cs",
+        "gui/src/features/lineage/GraphControls.tsx",
+        "tools/sqlflow-mcp/src/server.rs"
+      ]
+    },
+    {
       "id": "concept-environment-variables",
       "corpus": "reference",
       "path": "concepts/environment-variables.md",
@@ -981,6 +1187,43 @@
         "deploy/docker/worker-entrypoint.sh",
         "deploy/compose/docker-compose.yml",
         "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs"
+      ]
+    },
+    {
+      "id": "concept-environments",
+      "corpus": "reference",
+      "path": "concepts/environments.md",
+      "title": "Environments: the estate's separate deployments, named and opened from the title bar",
+      "type": "concept",
+      "summary": "How a deployment names its environment and lists the estate's others (ControlPlane:Environments), and the title bar menu that opens them.",
+      "keywords": [
+        "environments",
+        "environment switcher",
+        "switch environment",
+        "dev test prod",
+        "several environments",
+        "separate deployments",
+        "instance",
+        "ControlPlane:Environments",
+        "ControlPlane:Environments:Current",
+        "ControlPlane:Environments:Links",
+        "ControlPlane__Environments__Links__0__Url",
+        "GET /environments",
+        "title bar"
+      ],
+      "related": [
+        "concept-control-plane",
+        "concept-repository-auto-sync",
+        "guide-deployment"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Configuration/EnvironmentsOptions.cs",
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "src/SqlFlow.ControlPlane/Api/EnvironmentEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs",
+        "gui/src/layout/workbench/EnvironmentSwitcher.tsx",
+        "gui/src/layout/workbench/environmentMenu.ts",
+        "gui/src/layout/workbench/TitleBar.tsx"
       ]
     },
     {
@@ -1075,7 +1318,11 @@
         "src/SqlFlow.Core/Model/FileDateSpec.cs",
         "src/SqlFlow.Core/Model/FileDiscovery.cs",
         "src/SqlFlow.Core/Model/FileRef.cs",
-        "src/SqlFlow.Core/Model/PreIngestionCsv.cs"
+        "src/SqlFlow.Core/Model/PreIngestionCsv.cs",
+        "src/SqlFlow.Core/Model/SourceFileScan.cs",
+        "src/SqlFlow.ControlPlane/Api/PipelineSourceColumns.cs",
+        "src/SqlFlow.Execution/SourceColumnScanner.cs",
+        "src/SqlFlow.Core/Model/SourceColumnsReport.cs"
       ]
     },
     {
@@ -1364,7 +1611,9 @@
         "cli-lineage",
         "concept-lineage-graph-and-plan",
         "guide-lineage-demo",
-        "concept-run-artifacts"
+        "concept-run-artifacts",
+        "concept-described-lineage",
+        "concept-reports"
       ],
       "sourceRefs": [
         "src/SqlFlow.Core/Lineage/LineageReport.cs",
@@ -1498,6 +1747,70 @@
         "src/SqlFlow.Core/Engine/FlowRunner.cs",
         "src/SqlFlow.Execution/DocumentLoader.cs",
         "src/SqlFlow.Cli/Program.cs"
+      ]
+    },
+    {
+      "id": "concept-reports",
+      "corpus": "reference",
+      "path": "concepts/reports.md",
+      "title": "Reports: read-only queries run on demand on a worker, never scheduled and never stored as results",
+      "type": "concept",
+      "summary": "How a report (flowType rpt) runs: a pipeline row that is not a flow, a statement only the synced document supplies, typed values, a worker, who may run one.",
+      "keywords": [
+        "report",
+        "reports page",
+        "flowtype rpt",
+        "report query",
+        "reportQuery",
+        "run on demand",
+        "why a report cannot be scheduled",
+        "not scheduled",
+        "read-only",
+        "compute task",
+        "worker",
+        "typed parameters",
+        "no sql from a client",
+        "assistant run",
+        "column allow-list",
+        "api reports"
+      ],
+      "related": [
+        "flow-rpt",
+        "flow-rpt-views",
+        "guide-write-a-report",
+        "concept-control-plane",
+        "concept-data-operations",
+        "concept-connections-and-secrets",
+        "concept-maintenance",
+        "concept-authentication-and-identity"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Api/ReportEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DatasourceEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DescribedLineage.cs",
+        "src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs",
+        "src/SqlFlow.ControlPlane/Security/AssistantDelegation.cs",
+        "src/SqlFlow.ControlPlane/Background/RunDispatcher.cs",
+        "src/SqlFlow.ControlPlane/Maintenance/CatalogStorageContributor.cs",
+        "src/SqlFlow.Catalog/ComputeTaskStore.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.Catalog/FlowLoadProfiles.cs",
+        "src/SqlFlow.Core/Compute/ComputeTaskModels.cs",
+        "src/SqlFlow.Core/Reports/ReportFlow.cs",
+        "src/SqlFlow.Core/Query/QueryModels.cs",
+        "src/SqlFlow.Core/Query/QueryParameter.cs",
+        "src/SqlFlow.Execution/ComputeTaskExecutor.cs",
+        "src/SqlFlow.SqlServer/Query/ReadOnlyQueryGuard.cs",
+        "src/SqlFlow.SqlServer/Query/ReportStatements.cs",
+        "src/SqlFlow.SqlServer/Query/SqlServerQueryRunner.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.Lineage/Collection/RunArtifactCollector.cs",
+        "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs"
       ]
     },
     {
@@ -1648,6 +1961,7 @@
         "ddl"
       ],
       "related": [
+        "concept-column-type-changes",
         "flow-schema",
         "flow-ing-schema-incremental",
         "cli-plan",
@@ -1676,6 +1990,46 @@
         "src/SqlFlow.SqlServer/Schema/HashKey.cs",
         "src/SqlFlow.Sources/FileSourceReaderBase.cs",
         "src/SqlFlow.Yaml/IngestionYaml.cs"
+      ]
+    },
+    {
+      "id": "concept-schema-history",
+      "corpus": "reference",
+      "path": "concepts/schema-history.md",
+      "title": "Schema history: what changed in a table or view, and when",
+      "type": "concept",
+      "summary": "The catalog's record of every table and view whose columns changed: written by each sync and schema registration that reads an object's columns differently, ...",
+      "keywords": [
+        "schema history",
+        "schema changes",
+        "column added",
+        "column dropped",
+        "type changed",
+        "what changed",
+        "SchemaChange",
+        "SchemaChangeColumn",
+        "database_schema_changes",
+        "database_object_compare",
+        "origin sync",
+        "origin snapshot"
+      ],
+      "related": [
+        "concept-shadow-catalog",
+        "concept-column-type-history",
+        "flow-scm",
+        "concept-schema-evolution",
+        "concept-lineage-tiers",
+        "concept-maintenance"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Catalog/SchemaColumnDiff.cs",
+        "src/SqlFlow.Catalog/Migrations/20261127123211_SchemaHistoryFromSync.cs",
+        "src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/GitHistoryEndpoints.cs",
+        "tools/sqlflow-mcp/src/server.rs",
+        "gui/src/features/catalog/SchemaChangesPage.tsx"
       ]
     },
     {
@@ -1845,7 +2199,11 @@
         "src/SqlFlow.SqlServer/SqlServerLocaleProvider.cs",
         "src/SqlFlow.Yaml/YamlFlowLoader.cs",
         "src/SqlFlow.Yaml/InferSpecLoader.cs",
-        "src/SqlFlow.Cli/Program.cs"
+        "src/SqlFlow.Cli/Program.cs",
+        "src/SqlFlow.Core/Model/InferenceReport.cs",
+        "src/SqlFlow.Core/Compute/ComputeTaskModels.cs",
+        "src/SqlFlow.Execution/ComputeTaskExecutor.cs",
+        "tools/sqlflow-mcp/src/server.rs"
       ]
     },
     {
@@ -2526,6 +2884,87 @@
       ]
     },
     {
+      "id": "flow-lin",
+      "corpus": "reference",
+      "path": "flow/lin.md",
+      "title": "Lineage description (flowType: lin)",
+      "type": "flow-reference",
+      "summary": "flowType: lin describes a step another system runs, so lineage continues before a landed file or after a written table. Metadata only, never executed.",
+      "keywords": [
+        "lineage description",
+        "flowtype lin",
+        "described lineage",
+        "upstream lineage",
+        "drop-off zone",
+        "landing zone",
+        "where does the data come from",
+        "step another system runs",
+        "feeds",
+        "fedBy",
+        "metadata only",
+        "never executed",
+        "databricks",
+        "fabric",
+        "origin"
+      ],
+      "yamlPath": "(root, flowType: lin)",
+      "related": [
+        "flow-lin-columns",
+        "concept-described-lineage",
+        "guide-describe-an-upstream-step",
+        "flow-overview",
+        "concept-lineage-graph-and-plan",
+        "cli-lineage",
+        "cli-validate"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlLineageDescriptionFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs",
+        "src/SqlFlow.Core/Lineage/LineageDescriptionFlow.cs",
+        "src/SqlFlow.Lineage/Graph/LineageDescriber.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.Catalog/FlowLoadProfiles.cs",
+        "docs/reference/flow/keys.lin.json",
+        "samples/lineage-described/lineage/orders-u2-publish.yaml"
+      ]
+    },
+    {
+      "id": "flow-lin-columns",
+      "corpus": "reference",
+      "path": "flow/lin-columns.md",
+      "title": "Column mappings in a lineage description (writes[].columns)",
+      "type": "flow-reference",
+      "summary": "The optional column level of a lineage description: for a written object's columns, the source columns they come from and how each value is made.",
+      "keywords": [
+        "column mapping",
+        "column lineage",
+        "source to target mapping",
+        "where does this column come from",
+        "writes columns",
+        "from",
+        "alias",
+        "star column",
+        "lineage description",
+        "flowtype lin"
+      ],
+      "yamlPath": "writes[].columns",
+      "related": [
+        "flow-lin",
+        "concept-described-lineage",
+        "guide-describe-an-upstream-step"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlLineageDescriptionFlowLoader.cs",
+        "src/SqlFlow.Core/Lineage/LineageDescriptionFlow.cs",
+        "src/SqlFlow.Lineage/Graph/LineageDescriber.cs",
+        "src/SqlFlow.Catalog/CatalogProjection.cs",
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.ControlPlane/Api/DescribedLineage.cs",
+        "docs/reference/flow/keys.lin.json",
+        "samples/lineage-described/lineage/orders-u1-curate.yaml"
+      ]
+    },
+    {
       "id": "flow-load",
       "corpus": "reference",
       "path": "flow/load.md",
@@ -2568,9 +3007,9 @@
       "id": "flow-overview",
       "corpus": "reference",
       "path": "flow/overview.md",
-      "title": "Anatomy of a flow file: the fourteen document kinds",
+      "title": "Anatomy of a flow file: the sixteen document kinds",
       "type": "flow-reference",
-      "summary": "How the top-level flowType key selects one of fourteen flow document kinds, what each kind contains, and how loading and validation behave.",
+      "summary": "How the top-level flowType key selects one of sixteen flow document kinds, what each kind contains, and how loading and validation behave.",
       "keywords": [
         "flowtype",
         "document kinds",
@@ -2582,6 +3021,8 @@
         "flow-source",
         "flow-ing",
         "flow-batch",
+        "flow-lin",
+        "flow-rpt",
         "concept-flow-identity",
         "cli-validate"
       ],
@@ -2591,6 +3032,8 @@
         "src/SqlFlow.Yaml/FlowYaml.cs",
         "src/SqlFlow.Yaml/YamlSourceControlFlowLoader.cs",
         "src/SqlFlow.Yaml/YamlBatchFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlLineageDescriptionFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
         "src/SqlFlow.Core/SqlFlowException.cs",
         "src/SqlFlow.Core/Model/FlowDefinition.cs",
         "src/SqlFlow.Core/Runs/RunHistoryWriter.cs",
@@ -2600,6 +3043,102 @@
         "src/SqlFlow.Orchestration/BatchOrchestrator.cs",
         "src/SqlFlow.DuckDb/DuckDbSourceReader.cs",
         "src/SqlFlow.Cli/Program.cs"
+      ]
+    },
+    {
+      "id": "flow-rpt",
+      "corpus": "reference",
+      "path": "flow/rpt.md",
+      "title": "Report (flowType: rpt): read-only queries, their parameters and the keys reference",
+      "type": "flow-reference",
+      "summary": "flowType: rpt declares read-only SQL queries a person runs on demand from the report's page, shown as figures, charts and tables. Never run, never scheduled.",
+      "keywords": [
+        "report",
+        "flowtype rpt",
+        "rpt keys",
+        "read-only query",
+        "select",
+        "parameters",
+        "filter a report by a parameter",
+        "@name",
+        "choices",
+        "choicesFrom",
+        "maxRows",
+        "timeoutSeconds",
+        "on demand",
+        "never scheduled",
+        "cannot be scheduled",
+        "how many rows",
+        "dashboard"
+      ],
+      "yamlPath": "(root, flowType: rpt)",
+      "related": [
+        "flow-rpt-views",
+        "concept-reports",
+        "guide-write-a-report",
+        "flow-overview",
+        "cli-validate",
+        "concept-connections-and-secrets",
+        "concept-data-operations"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs",
+        "src/SqlFlow.Core/Reports/ReportFlow.cs",
+        "src/SqlFlow.Core/Reports/ReportSql.cs",
+        "src/SqlFlow.Core/Query/QueryParameter.cs",
+        "src/SqlFlow.Core/Query/QueryModels.cs",
+        "src/SqlFlow.SqlServer/Query/ReadOnlyQueryGuard.cs",
+        "src/SqlFlow.SqlServer/Query/ReportStatements.cs",
+        "src/SqlFlow.SqlServer/Query/SqlServerQueryRunner.cs",
+        "src/SqlFlow.Execution/ComputeTaskExecutor.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs",
+        "src/SqlFlow.Cli/Program.cs",
+        "docs/reference/flow/keys.rpt.json",
+        "samples/reports/staging-overview.yaml"
+      ]
+    },
+    {
+      "id": "flow-rpt-views",
+      "corpus": "reference",
+      "path": "flow/rpt-views.md",
+      "title": "Report views: show a query's answer as figures, a bar chart, a line or a table (queries.<query>.show, columns)",
+      "type": "flow-reference",
+      "summary": "How a report shows a query's answer: the forms of show, each view type and its keys, a click that sets a parameter, and how columns are labelled and written.",
+      "keywords": [
+        "report view",
+        "show",
+        "show a query as a bar chart",
+        "bar chart",
+        "column chart",
+        "line chart",
+        "figure",
+        "share",
+        "table",
+        "matrix",
+        "selects",
+        "click a bar to filter",
+        "columns",
+        "format",
+        "bytes",
+        "percent",
+        "duration",
+        "width",
+        "tile",
+        "flowtype rpt"
+      ],
+      "yamlPath": "queries.<query>.show",
+      "related": [
+        "flow-rpt",
+        "concept-reports",
+        "guide-write-a-report"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
+        "src/SqlFlow.Core/Reports/ReportFlow.cs",
+        "samples/reports/staging-overview.yaml"
       ]
     },
     {
@@ -3281,6 +3820,42 @@
       ]
     },
     {
+      "id": "guide-describe-an-upstream-step",
+      "corpus": "reference",
+      "path": "guides/describe-an-upstream-step.md",
+      "title": "Describing a step another system runs: from its code to a lineage description",
+      "type": "guide",
+      "summary": "How to write lineage descriptions for a pipeline another platform runs: one document per hop, what to name, and what to put in context.",
+      "keywords": [
+        "lineage description",
+        "flowtype lin",
+        "upstream pipeline",
+        "databricks job",
+        "fabric",
+        "dataflow",
+        "notebook",
+        "drop-off zone",
+        "landing zone",
+        "extract lineage from code",
+        "agent",
+        "evidence",
+        "context"
+      ],
+      "related": [
+        "flow-lin",
+        "flow-lin-columns",
+        "concept-described-lineage",
+        "cli-validate",
+        "cli-lineage"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlLineageDescriptionFlowLoader.cs",
+        "src/SqlFlow.Lineage/Graph/LineageDescriber.cs",
+        "samples/lineage-described/lineage/orders-u1-curate.yaml",
+        "samples/lineage-described/lineage/orders-u2-publish.yaml"
+      ]
+    },
+    {
       "id": "guide-explore-json-xml",
       "corpus": "reference",
       "path": "guides/explore-json-xml.md",
@@ -3314,6 +3889,53 @@
         "samples/xml/README.md",
         "samples/json/json-schema-evolution.flow.yaml",
         "samples/infer/orders.infer.yaml"
+      ]
+    },
+    {
+      "id": "guide-follow-a-data-stream",
+      "corpus": "reference",
+      "path": "guides/follow-a-data-stream.md",
+      "title": "Following data on the lineage graph: what arrived, what each flow did with it, and where it stopped",
+      "type": "guide",
+      "summary": "The lineage graph's data view: what every node moved in a day, charted over the window, with the lines weighed by it.",
+      "keywords": [
+        "what moved",
+        "day by day",
+        "follow data",
+        "data streams",
+        "what did the vendor deliver",
+        "pre table",
+        "ingestion table",
+        "where did the data stop",
+        "fire",
+        "files delivered",
+        "rows read",
+        "rows changed",
+        "lineage graph data",
+        "datastreams activity"
+      ],
+      "related": [
+        "guide-lineage-graph",
+        "concept-data-stream-detection",
+        "concept-lineage-graph-and-plan",
+        "concept-control-plane"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Api/DataStreamEndpoints.Activity.cs",
+        "src/SqlFlow.ControlPlane/Api/DataStreamEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/RunEndpoints.cs",
+        "gui/src/features/lineage/dataLens.ts",
+        "gui/src/features/lineage/LineageGraphPage.tsx",
+        "gui/src/features/lineage/LineageNodeCard.tsx",
+        "gui/src/features/lineage/LensBars.tsx",
+        "gui/src/features/lineage/GraphCanvas.tsx",
+        "gui/src/features/lineage/DataRail.tsx",
+        "gui/src/features/lineage/LensNodeDetail.tsx",
+        "gui/src/features/lineage/LensLegend.tsx",
+        "gui/src/features/lineage/graphUrl.ts",
+        "gui/src/modules/runMeasure.ts",
+        "gui/unit/dataLens.test.ts",
+        "tests/SqlFlow.ControlPlane.Tests/FlowActivityApiTests.cs"
       ]
     },
     {
@@ -3557,7 +4179,7 @@
       "path": "guides/lineage-graph.md",
       "title": "Reading the lineage graph: scope, level, folders, stacks, waves, kinds and trace",
       "type": "guide",
-      "summary": "How the GUI's lineage graph decides what to draw, what each control of its bar changes, and how a drawing is shared as a link.",
+      "summary": "How the GUI's lineage graph decides what to draw, what its bar, View menu, line and canvas tools each change, and how a drawing is shared as a link.",
       "keywords": [
         "lineage graph",
         "lineage page",
@@ -3569,6 +4191,8 @@
         "handovers",
         "graph level",
         "hide kinds",
+        "view menu",
+        "trace bar",
         "project-graph",
         "whole repository"
       ],
@@ -3577,14 +4201,17 @@
         "concept-lineage-tiers",
         "concept-control-plane",
         "concept-shadow-catalog",
-        "guide-lineage-demo"
+        "guide-lineage-demo",
+        "guide-follow-a-data-stream"
       ],
       "sourceRefs": [
         "gui/src/features/lineage/LineageGraphPage.tsx",
         "gui/src/features/lineage/graphModel.ts",
         "gui/src/features/lineage/graphUrl.ts",
         "gui/src/features/lineage/graphLayout.ts",
+        "gui/src/features/lineage/graphBands.ts",
         "gui/src/features/lineage/GraphControls.tsx",
+        "gui/src/features/lineage/CanvasControl.tsx",
         "gui/src/features/lineage/GraphStatusLine.tsx",
         "gui/src/features/lineage/GraphDetails.tsx",
         "gui/src/features/lineage/LineageNodeCard.tsx",
@@ -3743,6 +4370,43 @@
         "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
         "src/SqlFlow.SqlServer/Ingestion/CanonicalIndexPlanner.cs",
         "src/SqlFlow.Cli/Program.cs"
+      ]
+    },
+    {
+      "id": "guide-write-a-report",
+      "corpus": "reference",
+      "path": "guides/write-a-report.md",
+      "title": "Write a report: one query that shows how many rows each source holds, then a parameter, a bar that sets it, and a list of choices",
+      "type": "guide",
+      "summary": "Write a report (flowType rpt) step by step: one query, validate, sync, add a parameter, make a chart filter the page, and read the reader's messages.",
+      "keywords": [
+        "write a report",
+        "report",
+        "flowtype rpt",
+        "how do I see how many rows a table holds",
+        "rows per source",
+        "staging area",
+        "first report",
+        "add a parameter",
+        "filter a report by a parameter",
+        "click a bar to filter",
+        "choices from a query",
+        "validate a report",
+        "common mistakes",
+        "dashboard"
+      ],
+      "related": [
+        "flow-rpt",
+        "flow-rpt-views",
+        "concept-reports",
+        "cli-validate"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
+        "src/SqlFlow.Core/Reports/ReportFlow.cs",
+        "src/SqlFlow.SqlServer/Query/ReadOnlyQueryGuard.cs",
+        "src/SqlFlow.Cli/Program.cs",
+        "samples/reports/staging-overview.yaml"
       ]
     },
     {
@@ -4500,6 +5164,58 @@
       ]
     },
     {
+      "id": "wiki-lineage-descriptions-beside-the-graph",
+      "corpus": "wiki",
+      "path": "decisions/lineage-descriptions-beside-the-graph.md",
+      "title": "A lineage description is a flow type that is never run, kept beside the lineage SQLFlow computes",
+      "type": "decision",
+      "summary": "Why flowType lin is metadata only, why its edges carry relations of their own instead of a flag, why it takes no references, and why its meaning is prose.",
+      "keywords": [
+        "lineage description",
+        "flowType lin",
+        "described lineage",
+        "DescribedReads",
+        "DescribedWrites",
+        "metadata only",
+        "waves unchanged",
+        "no environment variables",
+        "context as prose",
+        "column mapping",
+        "optional extension"
+      ],
+      "related": [
+        "wiki-schema-registration-flows",
+        "wiki-the-mcp-server-is-the-assistants-one-definition",
+        "wiki-reports-are-documents-run-on-demand"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlLineageDescriptionFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs",
+        "src/SqlFlow.Core/Lineage/LineageReport.cs",
+        "src/SqlFlow.Lineage/Graph/LineageDescriber.cs",
+        "src/SqlFlow.Lineage/LineageService.cs",
+        "src/SqlFlow.Lineage/Graph/LineageGraphBuilder.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.Lineage/Collection/RunArtifactCollector.cs",
+        "gui/src/features/lineage/graphBands.ts",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Catalog/RunContextStore.cs",
+        "src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DataStreamEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/KindEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DescribedLineage.cs",
+        "src/SqlFlow.ControlPlane/Api/ColumnTrace.cs",
+        "src/SqlFlow.ControlPlane/Api/CatalogEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs",
+        "tests/SqlFlow.Core.Tests/LineageDescribedTests.cs",
+        "tests/SqlFlow.Core.Tests/Integration/CatalogSyncDescribedLineageIntegrationTests.cs",
+        "tests/SqlFlow.ControlPlane.Tests/LineageDescribedApiTests.cs",
+        "tests/SqlFlow.ControlPlane.Tests/LineageDescribedColumnTests.cs",
+        "tests/SqlFlow.ControlPlane.Tests/ColumnTraceApiTests.cs"
+      ]
+    },
+    {
       "id": "wiki-orchestration-and-scheduling",
       "corpus": "wiki",
       "path": "patterns/orchestration-and-scheduling.md",
@@ -5036,6 +5752,60 @@
       "sourceRefs": []
     },
     {
+      "id": "wiki-reports-are-documents-run-on-demand",
+      "corpus": "wiki",
+      "path": "decisions/reports-are-documents-run-on-demand.md",
+      "title": "A report is a flow type that is never run: a document of read-only queries a person runs on demand",
+      "type": "decision",
+      "summary": "Why flowType rpt is a pipeline row, takes no schedule and keeps no result, why a worker runs its queries, and why it is closed to assistant runs.",
+      "keywords": [
+        "report",
+        "flowType rpt",
+        "why a report cannot be scheduled",
+        "run on demand",
+        "read-only query",
+        "compute queue",
+        "typed parameters",
+        "no sql from a client",
+        "server catalog",
+        "column allow-list",
+        "assistant run",
+        "no stored results",
+        "health check",
+        "rejected alternatives"
+      ],
+      "related": [
+        "wiki-lineage-descriptions-beside-the-graph",
+        "wiki-semantic-layer-is-the-allow-list",
+        "wiki-ai-contexts-are-files-an-admin-approves",
+        "wiki-dispatch-in-control-plane"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs",
+        "src/SqlFlow.Core/Reports/ReportFlow.cs",
+        "src/SqlFlow.Core/Reports/ReportSql.cs",
+        "src/SqlFlow.Core/Query/QueryParameter.cs",
+        "src/SqlFlow.Core/Query/QueryModels.cs",
+        "src/SqlFlow.Core/Compute/ComputeTaskModels.cs",
+        "src/SqlFlow.SqlServer/Query/ReadOnlyQueryGuard.cs",
+        "src/SqlFlow.SqlServer/Query/ReportStatements.cs",
+        "src/SqlFlow.SqlServer/Query/SqlServerQueryRunner.cs",
+        "src/SqlFlow.Execution/ComputeTaskExecutor.cs",
+        "src/SqlFlow.ControlPlane/Api/ReportEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DatasourceEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/DescribedLineage.cs",
+        "src/SqlFlow.ControlPlane/Security/AssistantDelegation.cs",
+        "src/SqlFlow.ControlPlane/Background/RunDispatcher.cs",
+        "src/SqlFlow.ControlPlane/Maintenance/CatalogStorageContributor.cs",
+        "src/SqlFlow.Catalog/ComputeTaskStore.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.HealthCheck/HealthCheckSqlBuilder.cs",
+        "src/SqlFlow.Cli/Program.cs"
+      ]
+    },
+    {
       "id": "wiki-schema-registration-flows",
       "corpus": "wiki",
       "path": "decisions/schema-registration-flows.md",
@@ -5056,7 +5826,8 @@
         "wiki-powerbi-model-entity-resolution",
         "wiki-semantic-layer-is-the-allow-list",
         "wiki-powerbi-report-specifications",
-        "wiki-visual-sql-translation"
+        "wiki-visual-sql-translation",
+        "wiki-lineage-descriptions-beside-the-graph"
       ],
       "sourceRefs": [
         "src/SqlFlow.Yaml/YamlSchemaRegistrationFlowLoader.cs",

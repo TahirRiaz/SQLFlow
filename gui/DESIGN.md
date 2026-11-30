@@ -73,7 +73,7 @@ label; color never carries meaning alone.
 | Token | Light | Dark | States |
 |---|---|---|---|
 | `success` | `#09762f` | `#49b861` | succeeded, online, active, enabled |
-| `warning` | `#8c5d00` | `#d29922` | queued, degraded, paused, rate-limited |
+| `warning` | `#8c5d00` | `#d29922` | queued, succeeded with warnings, degraded, paused, rate-limited |
 | `info` | `primary` | `primary` | running, syncing, informational |
 | `destructive` | `#c41b27` | `#f87171` | failed, offline, error |
 | `muted-foreground` | | | cancelled, skipped, disabled, unknown |
@@ -247,12 +247,18 @@ Fixed viewport frame, no page scroll; only the editor area and panel scroll inte
 
 - **Title bar** (`h-9`, `bg-title-bar`, drawn in `title-bar-foreground`, 3.3): the design's mark (testid
   `app-bar-mark`, 3.7) + product name left, everything else right: the trace indicator while the trace tray holds a
-  trace (testid `trace-indicator`, below), the controls modules add, the command palette button (testid
-  `command-palette-button`, a `Ctrl K` chip), the theme toggle (testid `theme-toggle`), or the design and mode menu when
-  a module adds designs (testids `appearance-menu-button`, `appearance-menu`, `appearance-design-<id>`,
+  trace (testid `trace-indicator`, below), the environment (below), the controls modules add, the command palette
+  button (testid `command-palette-button`, a `Ctrl K` chip), the theme toggle (testid `theme-toggle`), or the design and
+  mode menu when a module adds designs (testids `appearance-menu-button`, `appearance-menu`, `appearance-design-<id>`,
   `appearance-mode-light`, `appearance-mode-dark`), and the account menu (testids `account-menu-button`,
   `account-subject`, `account-tokens`, `account-notifications`, `account-logout`). Nothing floats in the middle: the bar
   carries chrome only, never a content control. On mobile a hamburger opens the nav sheet.
+- **Environment**: the environment this deployment is, when its configuration names one
+  (`ControlPlane:Environments`, docs/reference/concepts/environments.md), as a chip like a module's (testids
+  `environment-switcher`, `environment-current`): a server icon, "Environment" (dropped on mobile) and the name in mono.
+  With other environments listed it opens a menu of every one in order, the current one checked and each other one a
+  link to its GUI with its description and address (testid `environment-option-<name>`); with none other it names this
+  one without a menu, and with none configured it is absent. It comes after the trace indicator, so it never moves it.
 - **Trace indicator**: the operation traces the trace tray holds (`useTraceTray()`). It comes first on the right, so
   its coming and going moves no other control. While a trace runs, an arc in the one blue turns around a terminal
   icon, lengthening and shortening as it goes, the icon breathes and two rings spread from it; a trace that ends while
@@ -313,7 +319,11 @@ Fixed viewport frame, no page scroll; only the editor area and panel scroll inte
 - **Bottom panel** (resizable from 15% to the editor's whole height, closable): live surfaces opened by features
   through `usePanel()`. An operation's trace never opens it by itself: the operation follows its trace in the trace
   tray (`follow`), which keeps it streaming out of view behind the title bar's indicator, and the panel shows it when
-  someone asks (the indicator, a failed sync's badge, a run's Trace button: `open`). A trace that leaves the panel
+  someone asks (the indicator, a failed sync's badge, a run's Trace button: `open`). An action whose whole point is the
+  run it queues (a module's action on its flow, say, confirmed in a dialog) opens that run's trace as it is queued,
+  held under the run's own id (`runTraceSpec`), so the run's page reaches the same trace; an action asked from what the
+  panel already shows follows it instead. A run's trace shown anywhere but the run's page leads to it (**Open run**, a
+  header action of `TraceLog`, drawn as its tools are: `TRACE_HEADER_ACTION`). A trace that leaves the panel
   keeps streaming in the tray until it has ended and been read. Header: a 36px `card` bar under a 2px `primary` top edge (the accent the
   active tab wears), uppercase 11px title in `foreground` + close; while it is open, the page above fades into a
   shade along its bottom edge, so the panel reads as a surface of its own rather than one more grid header of the
@@ -387,7 +397,9 @@ selects. A navigation tree (`TreeState.navigation`) announces its selected row a
 
 One component maps every domain status (run, node, schedule, user, sync) to {icon, label, status
 color}: succeeded = success, failed/error = destructive, running/syncing = info with a spinning
-indicator, queued/paused = warning, cancelled/skipped/disabled = muted.
+indicator, queued/paused = warning, cancelled/skipped/disabled = muted. A run that succeeded with warnings
+(`warningCount` above zero) keeps the word succeeded and takes the warning tone and `CircleAlert`, its label saying
+how many: it finished, and something in it needs an operator.
 
 **Two families, never one silhouette.** A status is either an *outcome* (something ran and finished: a
 run status, a delivery, a connection test) or a *state* (how an object is configured right now: a
@@ -396,7 +408,7 @@ shape and fill, not only by color, because the pages that show both show them si
 check meant both "succeeded" and "switched on":
 
 - **Outcome** = filled tinted surface (`bg-<status>/12`), `rounded-full`, result glyphs
-  (`CircleCheck`, `CircleX`, `Clock3`, spinning `Loader2`, `Ban`, `SkipForward`).
+  (`CircleCheck`, `CircleAlert`, `CircleX`, `Clock3`, spinning `Loader2`, `Ban`, `SkipForward`).
 - **State** = no fill, hairline `ring-1 ring-inset` in the status color, `rounded-md` (pill) or
   `rounded-[6px]` (icon-only), on/off glyphs (`Power`, `PowerOff`, `Pause`, `Wifi`/`WifiOff`).
 

@@ -162,9 +162,9 @@ limit.
   conversation anyone wrote in within the limit keeps every message, its oldest included. Each person still deletes
   their own on the Chat page, and a user's go with the user.
 - **Compute tasks** (`sqlflow.compute-tasks`: `catalog.ComputeTask`): a finished task (succeeded, failed or cancelled)
-  enqueued before the cut-off goes with its result, the rows a query returned among them. A task still queued or running
-  stays whatever its age. A chat answer that showed a removed result says it was removed and that running the query
-  again shows it.
+  enqueued before the cut-off goes with its result, the rows a query returned among them: a question's query and a
+  [report](reports.md#what-is-recorded)'s query alike. A task still queued or running stays whatever its age. A chat
+  answer that showed a removed result says it was removed and that running the query again shows it.
 
 ## SQLFlow's areas
 
@@ -177,8 +177,8 @@ limit.
 | Run events | `RunEvent` | Optional | The limit an admin sets (above) |
 | Flow versions | `FlowVersion` | Keep | One row per distinct flow document, never removed |
 | Repositories and flows | `Repo`, `RepoSource`, `Pipeline`, `PipelineColumn`, `FlowDependency` | Keep | Rewritten by each sync; deleted with the repository |
-| Objects and lineage | `Object`, `ObjectColumn`, `ObjectRelationship`, `LineageEdge` | Keep | Rewritten by each sync, which forgets objects nothing knows |
-| Schema changes | `SchemaChange` | Keep, grows | Deleted with its repository |
+| Objects and lineage | `Object`, `ObjectColumn`, `ObjectRelationship`, `LineageEdge`, `LineageColumnMapping` | Keep | Rewritten by each sync, which forgets objects nothing knows |
+| Schema changes | `SchemaChange`, `SchemaChangeColumn`, `ColumnTypeChange` | Keep, grows | Deleted with its repository ([schema history](schema-history.md)) |
 | Schedules | `Schedule`, `ScheduleMember`, `ScheduleParent` | Keep | Rewritten by each sync |
 | Subscribers | `Subscriber` and its eight report and model tables | Keep | Rewritten by each sync |
 | Sync and discovery traces | `ActivityEvent` | Safe to remove | The last five attempts per subject; a discovery's lines after 2 days; a trigger request's one trace stays with the request |

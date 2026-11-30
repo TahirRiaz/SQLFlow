@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { HeartPulse, ListChecks, Loader2, Network, Play } from "lucide-react";
+import { ChartColumn, CircleAlert, HeartPulse, ListChecks, Loader2, Network, Play } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,16 +29,22 @@ import { RelativeTime } from "../../components/RelativeTime";
 import { RunDuration } from "../../components/RunDuration";
 import { ActiveBadge, RunStatusBadge, ScheduleStateBadge } from "../../components/StatusBadge";
 import { TruncatedText } from "../../components/TruncatedText";
-import { pollingInterval } from "../../hooks/usePolling";
 import { useTabFlowKind, useTabTitle } from "../../layout/workbench/TabsContext";
-import { embeddedHealthCheckName } from "../../lib/definition";
+import { describedStepFacts, embeddedHealthCheckName } from "../../lib/definition";
 import { formatBytes, formatDurationSeconds } from "../../lib/time";
 import { flowKindIdentity, flowKindToneClasses } from "../../modules/flowKinds";
+import { isLineageDescription } from "../../modules/lineageDescriptionKind";
+import { isReport, reportPath } from "../../modules/reportKind";
 import { kindContribution } from "../../modules/registry";
 import { projectOf } from "../repos/project";
+import { withKindCounts } from "../runs/runCountColumns";
 import { TriggerRunDialog } from "../runs/TriggerRunDialog";
+import { PipelineTypeChangeAttention } from "../runs/TypeChanges";
+import { succeededWithWarnings, warningsLabel } from "../runs/typeChangeOutcome";
 import { hasCensus } from "../../lib/lsp/sqlflowLsp";
-import { orderPipelineTabs } from "./pipelineTabs";
+import {
+  DESCRIPTION_HIDDEN_FACTS, DESCRIPTION_HIDDEN_TABS, REPORT_HIDDEN_FACTS, REPORT_HIDDEN_TABS, orderPipelineTabs,
+} from "./pipelineTabs";
 
 /** Definition JSON arrives as one compact string; pretty-print it, falling back to the raw text if malformed. */
 function prettyJson(raw: string): string {
@@ -62,7 +68,7 @@ const numeric = (value: number | null | undefined) => (
 );
 
 const runColumns: Column<RunSummary>[] = [
-  { id: "status", header: "Status", render: (row) => <RunStatusBadge status={row.status} /> },
+  { id: "status", header: "Status", render: (row) => <RunStatusBadge status={row.status} warningCount={row.warningCount} /> },
   {
     id: "enqueued",
     header: "Enqueued",
@@ -96,6 +102,9 @@ const runColumns: Column<RunSummary>[] = [
     render: (row) => <Mono>{row.commitSha?.slice(0, 10) ?? "-"}</Mono>,
   },
 ];
+
+/** The run columns that count rows and files, which a kind that counts something else replaces with its own. */
+const RUN_COUNT_COLUMNS: readonly string[] = ["rowsLoaded", "rowsInserted", "rowsUpdated", "rowsDeleted", "fileCount"];
 
 const transformColumns: Column<PipelineColumn>[] = [
   {
@@ -299,7 +308,7 @@ function RunTimes({ pipelineId }: { pipelineId: string }) {
     queryKey: ["pipelines", "run-durations", pipelineId],
     queryFn: () => pipelineApi.runDurations(pipelineId),
     enabled: pipelineId !== "",
-    refetchInterval: pollingInterval(15000),
+    refetchInterval: 15000,
   });
 
   const profile = durationsQuery.data;
@@ -340,6 +349,14 @@ function RunTimes({ pipelineId }: { pipelineId: string }) {
               />
               {current.status !== "succeeded" && current.status !== "running" && (
                 <span className="text-[11px] text-muted-foreground">{current.status}</span>
+              )}
+              {/* A run that succeeded with warnings is still succeeded: the count, in the warning tone with its glyph,
+                  says something in it needs an operator. */}
+              {succeededWithWarnings(current.status, current.warningCount) && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-warning" data-testid="pipeline-last-run-warnings">
+                  <CircleAlert className="size-3.5 shrink-0" />
+                  {warningsLabel(current.warningCount)}
+                </span>
               )}
             </span>
           )}
@@ -483,8 +500,21 @@ export default function PipelineDetailPage() {
   // What kind of flow this is leads the header: its glyph, its name under the pipeline's, and the card's top edge in its
   // colour, so two flows of different kinds open side by side never read as the same page.
   const identity = flowKindIdentity(detail.kind);
-  const shows = (builtInTab: string) => !(kind?.hiddenPipelineTabs ?? []).includes(builtInTab);
-  const showsFact = (builtInFact: string) => !(kind?.hiddenPipelineFacts ?? []).includes(builtInFact);
+  // A lineage description is a document and nothing that runs: the tabs and facts of a run say nothing of it, and the
+  // step it describes (who runs it, where, who to ask) is what its header says in their place.
+  const described = isLineageDescription(detail.kind);
+  const step = described ? describedStepFacts(detail.definitionJson) : null;
+  // A report is a document too: its queries are run from the report's own page, which this page links to, and
+  // nothing here runs it as a flow.
+  const report = isReport(detail.kind);
+  // Either way the page is a document's, not a flow's: nothing to trigger, no run times, no mode to speak of.
+  const documentOnly = described || report;
+  const shows = (builtInTab: string) => !(kind?.hiddenPipelineTabs ?? []).includes(builtInTab)
+    && !(described && DESCRIPTION_HIDDEN_TABS.includes(builtInTab))
+    && !(report && REPORT_HIDDEN_TABS.includes(builtInTab));
+  const showsFact = (builtInFact: string) => !(kind?.hiddenPipelineFacts ?? []).includes(builtInFact)
+    && !(described && DESCRIPTION_HIDDEN_FACTS.includes(builtInFact))
+    && !(report && REPORT_HIDDEN_FACTS.includes(builtInFact));
   // The kind's own tabs, then the built-in ones it shows, in the order the kind asks for.
   const tabs = orderPipelineTabs([
     ...(kind?.pipelineTabs ?? []).map((contributed) => ({ value: contributed.value, label: contributed.label, testId: contributed.testId })),
@@ -512,7 +542,7 @@ export default function PipelineDetailPage() {
       <DetailHeaderCard
         title={detail.name}
         leading={<FlowKindTile kind={detail.kind} testId="pipeline-kind" />}
-        subtitle={<span data-testid="pipeline-kind-label">{identity.label} flow</span>}
+        subtitle={<span data-testid="pipeline-kind-label">{documentOnly ? identity.label : `${identity.label} flow`}</span>}
         edgeClassName={flowKindToneClasses(identity.tone).edge}
         badges={(
           <>
@@ -536,7 +566,33 @@ export default function PipelineDetailPage() {
                 </TooltipContent>
               </Tooltip>
             )}
-            {detail.executionMode === "disabled" && (
+            {described && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Badge variant="outline" data-testid="pipeline-never-run">never run here</Badge>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-sm">
+                  A lineage description says what a step another system runs reads and writes. It is read for
+                  lineage only: nothing here runs, schedules or triggers it, and it is in no wave.
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {report && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Badge variant="outline" data-testid="pipeline-never-run">run from its page</Badge>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-sm">
+                  A report is a set of read-only queries a person runs from the report's own page. Nothing here
+                  runs, schedules or triggers it as a flow, and it is in no wave.
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {!documentOnly && detail.executionMode === "disabled" && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span>
@@ -559,14 +615,18 @@ export default function PipelineDetailPage() {
         )}
         actions={(
           <>
-            <Button variant="outline" size="sm" asChild data-testid="pipeline-view-lineage">
-              <RouterLink
-                to={`/lineage?repoId=${encodeURIComponent(detail.repoId)}&focus=${encodeURIComponent(pipelineId)}`}
-              >
-                <Network />
-                View in lineage
-              </RouterLink>
-            </Button>
+            {/* A report moves no data, so the lineage graph holds nothing of it to show. */}
+            {!report && (
+              <Button variant="outline" size="sm" asChild data-testid="pipeline-view-lineage">
+                <RouterLink
+                  // A description is in the graph only with the described lineage on, so its link turns it on.
+                  to={`/lineage?repoId=${encodeURIComponent(detail.repoId)}&focus=${encodeURIComponent(pipelineId)}${described ? "&described=on" : ""}`}
+                >
+                  <Network />
+                  View in lineage
+                </RouterLink>
+              </Button>
+            )}
             {detail.kind === "ing" && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -634,10 +694,22 @@ export default function PipelineDetailPage() {
                 </TooltipContent>
               </Tooltip>
             )}
-            <Button size="sm" onClick={() => setTriggerOpen(true)} data-testid="open-trigger-run">
-              <Play />
-              Trigger run
-            </Button>
+            {/* A lineage description is a step another system runs, and a report's queries run from its own page:
+                there is nothing here to trigger. A report's page is one click away instead. */}
+            {!documentOnly && (
+              <Button size="sm" onClick={() => setTriggerOpen(true)} data-testid="open-trigger-run">
+                <Play />
+                Trigger run
+              </Button>
+            )}
+            {report && (
+              <Button size="sm" asChild data-testid="pipeline-open-report">
+                <RouterLink to={reportPath(pipelineId)}>
+                  <ChartColumn />
+                  Open report
+                </RouterLink>
+              </Button>
+            )}
           </>
         )}
         meta={(
@@ -669,15 +741,35 @@ export default function PipelineDetailPage() {
         {showsFact("targetServer") && (
           <DetailPair label="Target server"><ConnectionRef value={detail.targetServer} copyTestId="copy-pipeline-target" /></DetailPair>
         )}
+        {step !== null && (
+          <>
+            {step.system !== null && <DetailPair label="System"><span data-testid="pipeline-described-system">{step.system}</span></DetailPair>}
+            {step.unit !== null && (
+              <DetailPair label="Step">
+                <TruncatedText text={step.unit} maxWidth={320} />
+              </DetailPair>
+            )}
+            {step.owner !== null && <DetailPair label="Owner">{step.owner}</DetailPair>}
+            <DetailPair label="Connects">
+              <span data-testid="pipeline-described-connects">
+                {`${step.reads} read, ${step.writes} written`}{step.mappedColumns > 0 ? `, ${step.mappedColumns} mapped column${step.mappedColumns === 1 ? "" : "s"}` : ""}
+              </span>
+            </DetailPair>
+          </>
+        )}
         {kind?.pipelineFacts?.(detail)}
         <DetailPair label="Path">
           <TruncatedText text={detail.relativePath} mono maxWidth={240} copy copyTestId="copy-pipeline-path" />
         </DetailPair>
-        <RunTimes pipelineId={pipelineId} />
+        {!documentOnly && <RunTimes pipelineId={pipelineId} />}
         {shows("files") && <DetailPair label="Avg file size"><AvgFileSize pipelineId={pipelineId} /></DetailPair>}
         <DetailPair label="First seen"><RelativeTime value={detail.firstSeenUtc} absolute /></DetailPair>
         <DetailPair label="Last seen"><RelativeTime value={detail.lastSeenUtc} absolute /></DetailPair>
       </DetailHeaderCard>
+
+      {/* The column type changes the latest run left for an operator, above everything else on the page; nothing shows
+          while the latest run left none. */}
+      {!documentOnly && <PipelineTypeChangeAttention pipelineId={pipelineId} />}
 
       <Tabs value={activeTab} onValueChange={selectTab}>
         <TabsList data-testid="pipeline-tabs">
@@ -703,8 +795,13 @@ export default function PipelineDetailPage() {
         <TabsContent value="runs">
           <PagedTable
             queryKey={["runs", "by-pipeline", pipelineId]}
-            fetchPage={(page, pageSize) => runApi.list({ pipelineId, page, pageSize })}
-            columns={[...runColumns, ...(kind?.runColumns ?? [])]}
+            fetchPage={(page, pageSize) => runApi.list({
+              pipelineId,
+              page,
+              pageSize,
+              resultCounts: kind?.runCountColumns !== undefined || undefined,
+            })}
+            columns={[...withKindCounts(runColumns, RUN_COUNT_COLUMNS, kind?.runCountColumns), ...(kind?.runColumns ?? [])]}
             rowKey={(row) => row.runId}
             onRowClick={(row) => navigate(`/runs/${row.runId}`)}
             pollMs={5000}

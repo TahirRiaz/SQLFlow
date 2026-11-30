@@ -390,6 +390,14 @@ public class CatalogRun
 
     public string? Error { get; set; }
 
+    /// <summary>How many warnings the run raised: the events of its artifact's <c>events</c> array at level
+    /// <c>warning</c> (see RunEventLevels in SqlFlow.Core), counted when the run is recorded from its artifact. A run
+    /// that succeeded with warnings keeps <see cref="Status"/> <c>succeeded</c>, which every reader compares against; the
+    /// count is what tells it apart: it finished, and something in it needs an operator (a change to a column's type
+    /// left pending an opt-in, refused, or left to be made by hand). Zero for a run without warnings, a run still
+    /// executing, and a run recorded before the count was kept.</summary>
+    public int WarningCount { get; set; }
+
     /// <summary>The host that produced the run, when the artifact records it (null until run.json carries it).</summary>
     public string? Host { get; set; }
 
@@ -652,16 +660,68 @@ public class CatalogLineageEdge
     /// <summary>The module (view/proc/function key) whose body produced this fact (derived tier; null otherwise).</summary>
     public string? ViaModule { get; set; }
 
-    /// <summary>Reads / Writes / Creates / Requires / Destroys.</summary>
+    /// <summary>Reads / Writes / Creates / Requires / Destroys / Registers for the lineage SQLFlow computes, and
+    /// DescribedReads / DescribedWrites for what a lineage description (flowType: lin) says of a step SQLFlow does not
+    /// run. The described relations are values of their own on purpose: every reader that asks for Reads or Writes
+    /// (waves, dependencies, object levels, data streams, run context) leaves them out without knowing of them, and a
+    /// reader that wants the described lineage asks for it by name.</summary>
     public string Relation { get; set; } = string.Empty;
 
     public string ObjectKey { get; set; } = string.Empty;
 
-    /// <summary>The object's display name, denormalized for listing without a join.</summary>
+    /// <summary>The object's display name, denormalized for listing without a join. For an object only a lineage
+    /// description names (a key starting with <c>described:</c>) this is its only record: such an object has no row in
+    /// the object registry.</summary>
     public string ObjectName { get; set; } = string.Empty;
 
     /// <summary>Declared / Observed / Derived: the provenance of the fact.</summary>
     public string Tier { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// One source column of one mapped column of an object a lineage description (flowType: lin) writes: the optional
+/// column level of described lineage, kept beside the edges and never part of them. Repo-scoped and fully replaced for
+/// a repo on each sync, like the edges. A mapped column with several sources is several rows sharing
+/// <see cref="Ordinal"/>; one the step makes itself is a single row with no source. Read on request only (a column
+/// mapping between two objects, the sources of one column): no lineage computation and no object list reads this table.
+/// </summary>
+public class CatalogLineageColumnMapping
+{
+    public long Id { get; set; }
+
+    public Guid RepoId { get; set; }
+
+    /// <summary>The describing pipeline (<see cref="CatalogPipeline.Kind"/> <c>lin</c>).</summary>
+    public Guid PipelineId { get; set; }
+
+    /// <summary>The description's name.</summary>
+    public string Flow { get; set; } = string.Empty;
+
+    /// <summary>The written object's key: a registry object's, or a described object's.</summary>
+    public string TargetObjectKey { get; set; } = string.Empty;
+
+    public string TargetObjectName { get; set; } = string.Empty;
+
+    /// <summary>The mapped column. A <c>*</c> stands for every column not listed by name.</summary>
+    public string TargetColumn { get; set; } = string.Empty;
+
+    /// <summary>The mapped column's position among its object's mapped columns, 1-based, in declaration order.</summary>
+    public int Ordinal { get; set; }
+
+    /// <summary>The source's position among the column's sources, 1-based; 0 on the single row of a column that has
+    /// none.</summary>
+    public int SourceOrdinal { get; set; }
+
+    /// <summary>The read object's key; null for a column the step makes itself.</summary>
+    public string? SourceObjectKey { get; set; }
+
+    public string? SourceObjectName { get; set; }
+
+    /// <summary>The source column. A <c>*</c> stands for the column of the same name.</summary>
+    public string? SourceColumn { get; set; }
+
+    /// <summary>How the value is made, as the description says it; repeated on each row of the column.</summary>
+    public string? Note { get; set; }
 }
 
 /// <summary>
@@ -1338,11 +1398,13 @@ public class CatalogRunFile
 }
 
 /// <summary>
-/// One database object a source-control snapshot found added, changed, or dropped since the previous run: the
-/// schema history of the managed estate as a queryable table instead of a git log. An scm run writes one row per
-/// difference, so "what changed in the warehouse this week" is a date-ordered read rather than a diff of commits
-/// nobody has cloned. A run that finds nothing writes no rows, which is the honest answer, and the schema is
-/// unchanged.
+/// One database object found added, changed, or dropped: the schema history of the managed estate as a queryable
+/// table instead of a git log. Two things write it (<see cref="Origin"/>). A source-control snapshot (an scm run)
+/// writes one row per object file its commit added, changed or deleted. The catalog itself writes one row per object
+/// whose columns a pass read differently from the columns it last read (a repository sync's connected read, the run
+/// trace's generating DDL, or a schema registration run), with the columns that moved in <see cref="Columns"/>. So
+/// "what changed in the warehouse this week" is a date-ordered read whether or not a snapshot flow watches the
+/// database. A pass that finds nothing writes no rows, which is the honest answer.
 /// </summary>
 public class CatalogSchemaChange
 {
@@ -1350,17 +1412,32 @@ public class CatalogSchemaChange
 
     public Guid RepoId { get; set; }
 
-    /// <summary>The scm run that observed the difference.</summary>
-    public Guid RunId { get; set; }
+    /// <summary>The run that observed the difference: the scm run of a <see cref="SchemaChangeOrigins.Snapshot"/>
+    /// row, or the schema registration run whose live read found a <see cref="SchemaChangeOrigins.Sync"/> row. Null
+    /// when a repository sync found it, which is no run.</summary>
+    public Guid? RunId { get; set; }
 
-    /// <summary>The snapshot flow's pipeline, so the change can be traced back to the document that found it.
-    /// Null when the run predates its pipeline row (a run recorded before the estate was synced).</summary>
+    /// <summary>The flow behind <see cref="RunId"/>, so the change can be traced back to the document that found it.
+    /// Null when the run predates its pipeline row (a run recorded before the estate was synced), and for a change a
+    /// repository sync found.</summary>
     public Guid? PipelineId { get; set; }
 
-    /// <summary>The database the object lives in, as the snapshot resolved it (the repository folder name).</summary>
+    /// <summary>What recorded the row: <see cref="SchemaChangeOrigins.Snapshot"/> (an scm run's commit, whose diff
+    /// holds the DDL) or <see cref="SchemaChangeOrigins.Sync"/> (the catalog's own reads of the object's columns,
+    /// whose difference is <see cref="Columns"/>).</summary>
+    public string Origin { get; set; } = SchemaChangeOrigins.Snapshot;
+
+    /// <summary>The catalog object a <see cref="SchemaChangeOrigins.Sync"/> row is about (server reference + database +
+    /// schema + name), so its columns then can be set against the ones the catalog holds now. Null on a snapshot row,
+    /// whose object is named by its file in the snapshot repository.</summary>
+    public string? ObjectKey { get; set; }
+
+    /// <summary>The database the object lives in, as the snapshot resolved it (the repository folder name), or as the
+    /// catalog holds it.</summary>
     public string Database { get; set; } = string.Empty;
 
-    /// <summary>The object category, which is also its repository folder: Table, View, StoredProcedure, and so on.</summary>
+    /// <summary>The object category: on a snapshot row its repository folder (Table, View, StoredProcedure, and so on),
+    /// on a sync row the catalog's kind of the object (Table, View, Function, and so on).</summary>
     public string Category { get; set; } = string.Empty;
 
     /// <summary>The object's schema, or null for a schema-less object (a database DDL trigger, a schema itself).</summary>
@@ -1375,17 +1452,154 @@ public class CatalogSchemaChange
     /// the run committed nothing (a dry run) or pushed no remote.</summary>
     public string? CommitSha { get; set; }
 
-    /// <summary>When the snapshot ran, in UTC: the resolution at which the change is dated. A daily snapshot dates
-    /// a change to the day it was first SEEN, which is not necessarily the day the DDL ran.</summary>
+    /// <summary>When the snapshot ran, or when the pass that read the difference ran, in UTC: the resolution at which
+    /// the change is dated. A change is dated to the pass that first SAW it, which is not necessarily when the DDL
+    /// ran: a daily snapshot dates it to the day, a sync to its own sync.</summary>
     public DateTime OccurredUtc { get; set; }
+
+    /// <summary>The columns that moved, on a <see cref="SchemaChangeOrigins.Sync"/> row: each one added, dropped, or
+    /// changed in type, nullability or place. An object the catalog saw for the first time lists every column it read
+    /// as added. Empty on a snapshot row.</summary>
+    public List<CatalogSchemaChangeColumn> Columns { get; set; } = [];
 }
 
-/// <summary>The three differences a snapshot can record. Compared ordinally; stored as written here.</summary>
+/// <summary>The three differences a schema change can record, for an object and for one of its columns. Compared
+/// ordinally; stored as written here.</summary>
 public static class SchemaChangeKinds
 {
     public const string Added = "Added";
     public const string Changed = "Changed";
     public const string Deleted = "Deleted";
+}
+
+/// <summary>
+/// One change to the type of a column that already exists, as one run reported it (TypeChangeReport in SqlFlow.Core,
+/// read from run.json's <c>result.typeChanges</c>): where the column is, from which type to which, the change's tier
+/// and outcome, and what the run found. Read by object and column, newest first, it is the column's type history;
+/// read by run, it is what the run did about each change. A run that considered no change writes no rows. Written by
+/// the same one-run-one-insert path as every other run detail, replaced whole when a run is projected again, and kept
+/// like <see cref="CatalogSchemaChange"/>: removed only with its repository, since a history that forgets is not one.
+/// </summary>
+public class CatalogColumnTypeChange
+{
+    public long Id { get; set; }
+
+    public Guid RepoId { get; set; }
+
+    /// <summary>The run that reported the change.</summary>
+    public Guid RunId { get; set; }
+
+    /// <summary>The run's pipeline (a soft link, like every pipeline id on a run detail).</summary>
+    public Guid PipelineId { get; set; }
+
+    /// <summary>The changed object's catalog key (server reference, database, schema and name, as
+    /// <see cref="CatalogObject.Key"/> and <see cref="CatalogObjectColumn.ObjectKey"/> hold it): the object the run's
+    /// pipeline writes under that name, or the key composed from the pipeline's target server when lineage names none.</summary>
+    public string ObjectKey { get; set; } = string.Empty;
+
+    /// <summary>The table or view as the run named it (<c>[database].[schema].[name]</c> for a target,
+    /// <c>[schema].[name]</c> for a typed view).</summary>
+    public string TableName { get; set; } = string.Empty;
+
+    /// <summary>The flow layer the change is in: <c>target</c> (an ingestion flow's target) or <c>view</c> (a file
+    /// flow's typed view).</summary>
+    public string Layer { get; set; } = string.Empty;
+
+    public string ColumnName { get; set; } = string.Empty;
+
+    /// <summary>The column's type before the change, rendered with its length or precision.</summary>
+    public string FromType { get; set; } = string.Empty;
+
+    /// <summary>The type the change is to.</summary>
+    public string ToType { get; set; } = string.Empty;
+
+    /// <summary><c>Widening</c>, <c>CheckedConversion</c> or <c>Manual</c> (TypeChangeTier in SqlFlow.Core).</summary>
+    public string Tier { get; set; } = string.Empty;
+
+    /// <summary>What became of the change (TypeChangeStatus in SqlFlow.Core): <c>Applied</c>, <c>Pending</c>,
+    /// <c>Refused</c>, <c>Manual</c>, <c>KeptWider</c>, <c>Planned</c>, <c>Resumed</c> or <c>RolledBack</c>.</summary>
+    public string Status { get; set; } = string.Empty;
+
+    /// <summary>True when the change rewrites every row rather than being recorded in metadata only.</summary>
+    public bool RewritesTable { get; set; }
+
+    /// <summary>True for a key, hash, identity or primary-key column.</summary>
+    public bool IsKey { get; set; }
+
+    /// <summary>The flow setting the change needs (<c>schema.convertTypes</c>, say), or null when it needs none.</summary>
+    public string? RequiresOptIn { get; set; }
+
+    /// <summary>The rows the table held when the change was considered; null when they were not counted.</summary>
+    public long? Rows { get; set; }
+
+    /// <summary>For a refusal, how many stored values do not convert without loss.</summary>
+    public long? FailingValues { get; set; }
+
+    /// <summary>For a refusal, a sample of the values that do not convert, as a JSON array of
+    /// <c>{"value": ..., "rows": ...}</c>; null when there is none.</summary>
+    public string? SampleJson { get; set; }
+
+    /// <summary>The full explanation: why, what the engine did, and what to do next (redacted).</summary>
+    public string Message { get; set; } = string.Empty;
+
+    /// <summary>The steps to make the change by hand, as a JSON array of strings; null when there are none.</summary>
+    public string? ManualStepsJson { get; set; }
+
+    /// <summary>When the run reported the change: its end, or when it was recorded for a run that names no end.</summary>
+    public DateTime OccurredUtc { get; set; }
+
+    /// <summary>Who asked for the run (<see cref="CatalogRun.RequestedBy"/>); null for a run recorded from its artifact
+    /// alone.</summary>
+    public string? RequestedBy { get; set; }
+}
+
+/// <summary>What writes a <see cref="CatalogSchemaChange"/> row. Compared ordinally; stored as written here.</summary>
+public static class SchemaChangeOrigins
+{
+    /// <summary>A source-control (scm) run's snapshot commit.</summary>
+    public const string Snapshot = "Snapshot";
+
+    /// <summary>The catalog's own reads of an object's columns, compared with the columns it read before.</summary>
+    public const string Sync = "Sync";
+}
+
+/// <summary>
+/// One column of a <see cref="CatalogSchemaChange"/> that the catalog read differently from the time before: added
+/// (only the <c>To</c> side), dropped (only the <c>From</c> side), or changed (both sides; its type, its nullability, or
+/// its place among the columns both reads hold). Types are as the catalog renders them, with length and precision
+/// (<c>nvarchar(100)</c>, <c>decimal(18,2)</c>).
+/// </summary>
+public class CatalogSchemaChangeColumn
+{
+    public long Id { get; set; }
+
+    /// <summary>The change this column is part of (<see cref="CatalogSchemaChange.Id"/>).</summary>
+    public long SchemaChangeId { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary><see cref="SchemaChangeKinds.Added"/>, <see cref="SchemaChangeKinds.Changed"/> or
+    /// <see cref="SchemaChangeKinds.Deleted"/>.</summary>
+    public string ChangeType { get; set; } = string.Empty;
+
+    /// <summary>The type it had before; null for an added column, or one whose type the earlier read did not say.</summary>
+    public string? FromType { get; set; }
+
+    /// <summary>The type it has now; null for a dropped column, or one whose type this read did not say.</summary>
+    public string? ToType { get; set; }
+
+    public bool? FromNullable { get; set; }
+
+    public bool? ToNullable { get; set; }
+
+    /// <summary>Its 1-based position before; null for an added column.</summary>
+    public int? FromOrdinal { get; set; }
+
+    /// <summary>Its 1-based position now; null for a dropped column.</summary>
+    public int? ToOrdinal { get; set; }
+
+    /// <summary>The change this column is part of.</summary>
+    public CatalogSchemaChange? SchemaChange { get; set; }
 }
 
 /// <summary>One data-quality assertion a run evaluated: the drill-down detail under a <see cref="CatalogRun"/>.</summary>

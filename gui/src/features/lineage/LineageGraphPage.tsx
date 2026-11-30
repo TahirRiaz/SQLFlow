@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Panel, ReactFlowProvider } from "@xyflow/react";
-import { CircleAlert, Download, Loader2, Rows3, TriangleAlert } from "lucide-react";
+import { CircleAlert, Loader2, Rows3, TriangleAlert } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,20 +28,31 @@ import type { DataStream, RunScope, StreamStatus } from "../../api/types";
 import { CodeView } from "../../components/CodeView";
 import { CorrelationError } from "../../components/CorrelationError";
 import { EmptyState } from "../../components/EmptyState";
-import { StreamDetailSheet } from "../datastreams/StreamDetailSheet";
 import { statusIcons, statusInk } from "../datastreams/StreamStatusBadge";
+import { StreamDetailBody } from "../datastreams/StreamDetailBody";
 import { statusLabels, statusRank } from "../datastreams/streamPresentation";
 import { StreamVerdictCard } from "../datastreams/StreamVerdictCard";
 import { useLocalStorageState } from "../../hooks/useLocalStorageState";
 import { ExplainPageButton } from "../chat/ExplainPageButton";
 import { TriggerRunDialog } from "../runs/TriggerRunDialog";
 import { useThemeMode } from "../../theme/ThemeModeContext";
-import { GraphCanvas, type CenterRequest } from "./GraphCanvas";
-import { CompactControl, Field, KindFilter, LevelControl, OrientationControl, TraceControl, WaveRange } from "./GraphControls";
+import { GraphCanvas, type CanvasLens, type CenterRequest } from "./GraphCanvas";
+import { isLineageDescription } from "../../modules/lineageDescriptionKind";
+import { kindContribution } from "../../modules/registry";
+import {
+  dayIndex, dayKey, dayLabel, dayTallies, edgeFigure, figureLine, figuresByDay, firesOf, latestDay,
+  NO_RUN, nodeBars, nodeFigure,
+  type Figure, type LensBar, type LensNodeSpec, type NodeFigure,
+} from "./dataLens";
+import { DayControl } from "./DayControl";
+import {
+  CompactControl, DataControl, DescribedControl, KindFilter, LevelControl, MoreMenu, OrientationControl, TraceControl, ViewMenu, WaveRange,
+  WindowControl,
+} from "./GraphControls";
 import { GraphDetails } from "./GraphDetails";
 import { counted, kindLook } from "./graphKinds";
 import { bandedLayout, type BandedLayout } from "./graphBands";
-import { layeredLayout } from "./graphLayout";
+import { CARD_SIZE, DATA_CARD_SIZE, layeredLayout } from "./graphLayout";
 import { rememberGraphSearch } from "./graphLocation";
 import {
   baseOf,
@@ -54,7 +65,6 @@ import {
   levelSizes,
   reveal,
   waveCounts,
-  type GraphLevel,
   type ViewOptions,
 } from "./graphModel";
 import { GraphSearch } from "./GraphSearch";
@@ -70,7 +80,10 @@ import {
   writeGraphParams,
   type GraphParams,
 } from "./graphUrl";
-import { cardCaption, cardTitle, type CardActions } from "./LineageNodeCard";
+import { createLensHoverStore, LensHoverContext } from "./lensHover";
+import { LensNodeDays } from "./LensNodeDays";
+import { LensNodeDetail } from "./LensNodeDetail";
+import { cardCaption, cardTitle, type CardActions, type CardLens } from "./LineageNodeCard";
 import { ProjectSelect, type ScopeChoice } from "./ProjectSelect";
 import "@xyflow/react/dist/style.css";
 
@@ -86,12 +99,27 @@ const SUBSCRIBER_KEY_PREFIX = "subscriber|";
  */
 const MAX_STREAM_OVERLAY_FLOWS = 120;
 
-const LEVEL_WORDS: Readonly<Record<GraphLevel, string>> = {
-  flows: "flows only",
-  handovers: "flows and handovers",
-  all: "everything",
-  objects: "data only",
+/**
+ * How many flows the data view reads the days of at once. The flows are named in the request, as for the verdicts,
+ * and the server takes no more in one read. A scope within it is read whole, so drawing more or less of it asks
+ * for nothing new; a larger one is read for the flows the drawing holds, and past that the view says to narrow it.
+ */
+const MAX_LENS_FLOWS = 200;
+
+/** The details panel's width: wider while it also says what the node did in the day looked at. */
+const DETAILS_WIDTH = 300;
+const LENS_DETAILS_WIDTH = 372;
+
+/** The chart of a node whose days are not read yet. */
+const NO_BARS: readonly LensBar[] = [];
+
+/** A card of the data view before its figures are read: its size holds, so nothing moves when they arrive. */
+const READING: NodeFigure = {
+  outcome: "absent", value: "", label: "Reading...", note: "", someFailed: false, volume: 0,
+  intake: { outcome: "absent", volume: 0 },
 };
+
+const NO_FLOWS: readonly string[] = [];
 
 /** The verdicts worth a mark on a node: a healthy stream, and one too new to judge, stay quiet. */
 function needsAttention(status: StreamStatus): boolean {
@@ -112,14 +140,22 @@ const NO_LAYOUT: BandedLayout = { positions: new Map(), lanes: [], crossStart: 0
 /**
  * The lineage graph. A repository's lineage is hundreds of nodes, and a reader has one question at a time, so the
  * page never draws everything it knows: it opens on the smallest drawing that still tells the order of things (the
- * flows, wave by wave), and every control narrows or widens that drawing in a way the status line states in words.
+ * flows, wave by wave), and every control narrows or widens that drawing.
  *
- *   - Scope: a whole repository, one of its projects, or the neighbourhood of a node a link landed on.
- *   - Show: flows alone, flows with the objects they hand over, everything, or the data alone.
- *   - Folders and stacks: a folder's flows, and nodes that look alike, draw as one node until opened.
- *   - Waves and kinds: trim the drawing to a range of waves, or hide kinds of node (their chains stay joined).
- *   - Trace: only what is upstream and downstream of one node, within a number of hops.
- *   - Layout: data runs top to bottom, or left to right when the reader prefers it.
+ * The page shows a reader as few controls as the step they are on needs, and each one where it acts:
+ *
+ *   - The bar holds what is chosen every time: the search, the scope (a whole repository, one of its projects, or the
+ *     neighbourhood of a node a link landed on), how much is drawn (flows alone, flows with the objects they hand
+ *     over, everything, or the data alone), and whether the drawing says what moved through it.
+ *   - View, one word of the bar, holds how the drawing is made: the range of waves, the kinds of node (a hidden kind's
+ *     chains stay joined), folders and look-alikes drawn as one node, the steps other systems run, and which way data
+ *     runs.
+ *   - The line under the bar counts what is drawn, holds a trace's controls while a node is traced (only what is
+ *     upstream and downstream of it, within a number of hops), names the day the data view looks at between the
+ *     arrows that step it, and names each reduction the reader made, each one taken back there.
+ *   - Nothing stands on the canvas but the drawing and one control in its lower left corner (the zoom buttons, under
+ *     a map of a drawing too large to see whole), and nothing stands under it. A node's details dock to the
+ *     canvas's right edge; in the data view they hold the node's own days, each with what it moved.
  *
  * Whatever is drawn is laid in bands, one per execution wave, in running order: a flow in the band of its wave, what
  * it writes under it, what it reads first above it. The order is the point of the graph, so no control breaks it.
@@ -176,12 +212,13 @@ export default function LineageGraphPage() {
   const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [scriptTarget, setScriptTarget] = useState<{ key: string; view?: "object" } | null>(null);
   const [runDialog, setRunDialog] = useState<{ flowName: string; scope: RunScope } | null>(null);
-  const [streamTarget, setStreamTarget] = useState<{ pipelineId: string; flowName: string } | null>(null);
   const [centerRequest, setCenterRequest] = useState<CenterRequest | null>(null);
   const [previewWaves, setPreviewWaves] = useState<ReadonlySet<number> | null>(null);
   // The data-streams board owns these two preferences; the graph reads them rather than keeping its own, so a
   // verdict shown beside a node is measured over exactly the span the board measured it over.
-  const [streamWindowDays] = useLocalStorageState<number>("datastreams.windowDays", 60);
+  const [streamWindowDays, setStreamWindowDays] = useLocalStorageState<number>("datastreams.windowDays", 60);
+  // One store for the day under the pointer, shared by every chart on the page for as long as the page lives.
+  const [lensHover] = useState(createLensHoverStore);
   const [streamIncludeBackfills] = useLocalStorageState<boolean>("datastreams.includeBackfills", false);
 
   const scriptQuery = useQuery({
@@ -216,13 +253,16 @@ export default function LineageGraphPage() {
     () => (seedNode === "" ? params.expand : [seedNode, ...params.expand]),
     [seedNode, params.expand],
   );
+  // The described lineage (what lineage descriptions say of steps other systems run) is asked for only when the
+  // reader turned it on, so the drawing is the lineage the estate computed until then.
   const projectGraph = useQuery({
-    queryKey: ["lineage-project-graph", params.repoId, params.project, seedNode, expandTokens.join("\u0000")],
+    queryKey: ["lineage-project-graph", params.repoId, params.project, seedNode, expandTokens.join("\u0000"), params.described],
     enabled: graphEnabled,
     queryFn: () => lineageApi.projectGraph({
       repoId: params.repoId || undefined,
       project: params.project || undefined,
       expand: expandTokens,
+      described: params.described,
     }),
     // Walking past a frontier node grows the same drawing, so it stays up while the larger one loads; another
     // scope is another drawing, and starts from its skeleton.
@@ -288,6 +328,8 @@ export default function LineageGraphPage() {
     unfolded, selectedId, base]);
 
   const view = useMemo(() => (source === null ? null : deriveView(source, options)), [source, options]);
+  // The data view's cards are taller and wider, and the layout places whatever card it is given.
+  const cardSize = params.data ? DATA_CARD_SIZE : CARD_SIZE;
   // A drawing that holds flows is laid in bands, one per wave, so it is followed the way the data moves. The data
   // alone has no waves to go by and is laid by how far each object is from its sources.
   const layout = useMemo<BandedLayout>(() => {
@@ -295,14 +337,21 @@ export default function LineageGraphPage() {
       return NO_LAYOUT;
     }
     if (level === "objects") {
-      return { ...NO_LAYOUT, positions: layeredLayout(view.nodes.map((node) => node.id), view.edges, params.orientation) };
+      return { ...NO_LAYOUT, positions: layeredLayout(view.nodes.map((node) => node.id), view.edges, params.orientation, cardSize) };
     }
     return bandedLayout(
-      view.nodes.map((node) => ({ id: node.id, flow: node.memberType === "flow", waves: node.waves })),
+      view.nodes.map((node) => ({
+        id: node.id,
+        flow: node.memberType === "flow",
+        waves: node.waves,
+        described: node.described === true,
+        derived: node.derived === true,
+      })),
       view.edges,
       params.orientation,
+      cardSize,
     );
-  }, [view, level, params.orientation]);
+  }, [view, level, params.orientation, cardSize]);
   const positions = layout.positions;
   const laneReach = useMemo(() => ({ start: layout.crossStart, end: layout.crossEnd }), [layout]);
   const selectedNode = view === null || selectedId === null
@@ -417,19 +466,6 @@ export default function LineageGraphPage() {
     }
   }, [openFolder, openStack, openTarget, navigate]);
 
-  const cardActions = useMemo<CardActions>(() => ({
-    onReveal: (id, side) => {
-      setUnfoldedState({
-        ...unfolded,
-        revealUp: side === "up" ? new Set([...unfolded.revealUp, id]) : unfolded.revealUp,
-        revealDown: side === "down" ? new Set([...unfolded.revealDown, id]) : unfolded.revealDown,
-      });
-    },
-    onExpandFrontier: (keys) => {
-      patch((current) => ({ expand: [...current.expand, ...keys.filter((key) => !current.expand.includes(key))] }));
-    },
-  }), [unfolded, patch]);
-
   const selectScope = useCallback((choice: ScopeChoice | null) => {
     // Another scope is another drawing: nothing of the one being left carries over but how much the reader likes drawn.
     patch({
@@ -444,13 +480,16 @@ export default function LineageGraphPage() {
       trace: "",
       hops: null,
       direction: "both",
+      day: "",
     });
   }, [patch]);
 
   // A node found in the catalog rather than on the canvas. A flow is drawn in its own repository, traced, so its
   // whole chain is there on both sides; anything else seeds on itself, since data belongs to no one repository.
-  const seedFocus = useCallback((id: string, hitRepoId?: string) => {
+  // A lineage description is drawn only with the described lineage on, so finding one turns it on.
+  const seedFocus = useCallback((id: string, hitRepoId?: string, described = false) => {
     patch({
+      ...(described ? { described: true } : {}),
       repoId: hitRepoId ?? "",
       project: "",
       focus: id,
@@ -462,6 +501,7 @@ export default function LineageGraphPage() {
       hops: null,
       direction: "both",
       level: null,
+      day: "",
     });
   }, [patch]);
 
@@ -478,6 +518,9 @@ export default function LineageGraphPage() {
       direction: "both",
       stacked: true,
       expand: [],
+      described: false,
+      data: false,
+      day: "",
     }));
     setUnfoldedState({ key: drawingKey, openStacks: NOTHING, revealUp: NOTHING, revealDown: NOTHING });
   }, [patch, drawingKey]);
@@ -554,6 +597,191 @@ export default function LineageGraphPage() {
       .map((producer) => ({ pipelineId: producer, caption: flowById.get(producer)!.name as string | undefined }));
   }, [selectedNode, source, flowById]);
 
+  // ---- What moved -------------------------------------------------------------------------------------------------
+  // The data view. Off, the graph says how nodes connect; on, every card says what its node did in the day looked at
+  // and charts it over the window, and every line is inked and weighed by what it carried.
+  const lensOn = params.data;
+
+  // What each drawn node stands for: a flow node's flows; an object node's writers and readers, read from the scope's
+  // graph rather than the drawing, so a table drawn with no flow beside it still says what landed in it.
+  const lensSpecs = useMemo(() => {
+    const specs = new Map<string, LensNodeSpec>();
+    if (!lensOn || view === null || source === null) {
+      return specs;
+    }
+    const flowsBeside = (ids: readonly string[], side: "incoming" | "outgoing") => {
+      const found = new Set<string>();
+      for (const id of ids) {
+        for (const neighbour of source.mixed[side].get(id) ?? []) {
+          if (flowById.has(neighbour)) {
+            found.add(neighbour);
+          }
+        }
+      }
+      return [...found];
+    };
+    for (const node of view.nodes) {
+      specs.set(node.id, node.memberType === "flow"
+        ? { id: node.id, type: "flow", flows: node.members.filter((member) => flowById.has(member)), writers: NO_FLOWS, readers: NO_FLOWS }
+        : {
+          id: node.id, type: "object", flows: NO_FLOWS,
+          writers: flowsBeside(node.members, "incoming"), readers: flowsBeside(node.members, "outgoing"),
+        });
+    }
+    return specs;
+  }, [lensOn, view, source, flowById]);
+
+  // The flows the drawing's cards are about, and the flows whose days are read for them.
+  const lensDrawn = useMemo(() => {
+    const cards = new Set<string>();
+    const all = new Set<string>();
+    for (const spec of lensSpecs.values()) {
+      for (const id of spec.flows) {
+        cards.add(id);
+        all.add(id);
+      }
+      for (const id of [...spec.writers, ...spec.readers]) {
+        all.add(id);
+      }
+    }
+    // The day the view opens on is the latest one a flow drawn as a card ran; a drawing of data alone has no such
+    // card, and takes the flows behind its objects.
+    return { tallied: [...(cards.size > 0 ? cards : all)].sort(), all: [...all].sort(), set: all };
+  }, [lensSpecs]);
+  const lensFlowIds = useMemo(
+    () => (scopeFlowIds.length <= MAX_LENS_FLOWS ? [...scopeFlowIds].sort() : lensDrawn.all),
+    [scopeFlowIds, lensDrawn],
+  );
+  const lensTooBig = lensFlowIds.length > MAX_LENS_FLOWS;
+  const activityQuery = useQuery({
+    queryKey: ["lineage-graph-activity", lensFlowIds, streamWindowDays],
+    enabled: lensOn && lensFlowIds.length > 0 && !lensTooBig,
+    queryFn: () => dataStreamApi.activity(lensFlowIds, streamWindowDays),
+    // Another window, or a drawing grown by one node, keeps the figures it had until the new ones are read.
+    placeholderData: keepPreviousData,
+  });
+  const activity = lensOn && !lensTooBig ? activityQuery.data : undefined;
+
+  const measureOf = useCallback(
+    (flowId: string) => kindContribution(flowById.get(flowId)?.kind)?.runMeasure,
+    [flowById],
+  );
+  const dayFigures = useMemo(
+    () => (activity === undefined ? null : figuresByDay(activity, measureOf)),
+    [activity, measureOf],
+  );
+  const tallies = useMemo(
+    () => (activity === undefined || dayFigures === null ? [] : dayTallies(lensDrawn.tallied, activity.windowDays, dayFigures)),
+    [activity, dayFigures, lensDrawn],
+  );
+  // The day looked at: the one in the address, or the latest day anything drawn ran, which the view then follows.
+  const pickedDay = activity === undefined || params.day === "" ? null : dayIndex(activity.fromUtc, params.day, activity.windowDays);
+  const lensDay = activity === undefined ? null : pickedDay ?? latestDay(tallies) ?? activity.windowDays - 1;
+  const lensDayKey = activity === undefined || lensDay === null ? "" : dayKey(activity.fromUtc, lensDay);
+  const lensDayRan = lensDay !== null && tallies[lensDay] !== undefined
+    && tallies[lensDay].moved + tallies[lensDay].empty + tallies[lensDay].failed > 0;
+
+  // The day's fires, for each run's own detail in a node's details. A day nothing ran has none to read.
+  const firesQuery = useQuery({
+    queryKey: ["lineage-graph-fires", lensFlowIds, lensDayKey],
+    enabled: lensOn && !lensTooBig && lensDayKey !== "" && lensDayRan,
+    queryFn: () => dataStreamApi.fires(lensFlowIds, lensDayKey),
+  });
+  const dayFires = useMemo(
+    () => (!lensDayRan ? [] : firesQuery.data === undefined ? undefined : firesOf(firesQuery.data.fires, lensDrawn.set)),
+    [lensDayRan, firesQuery.data, lensDrawn],
+  );
+
+  /** A flow's figure on the day looked at. */
+  const figureFor = useCallback(
+    (flowId: string): Figure => (lensDay === null ? NO_RUN : dayFigures?.get(flowId)?.[lensDay] ?? NO_RUN),
+    [dayFigures, lensDay],
+  );
+  const figureOn = useCallback(
+    (flowId: string, day: number): Figure => dayFigures?.get(flowId)?.[day] ?? NO_RUN,
+    [dayFigures],
+  );
+
+  // Each card's chart is the window's, whatever day is looked at, so it is drawn once for the drawing.
+  const lensBars = useMemo(() => {
+    const bars = new Map<string, LensBar[]>();
+    if (activity === undefined) {
+      return bars;
+    }
+    for (const spec of lensSpecs.values()) {
+      bars.set(spec.id, nodeBars(spec, activity.windowDays, figureOn));
+    }
+    return bars;
+  }, [activity, lensSpecs, figureOn]);
+
+  const canvasLens = useMemo<CanvasLens | null>(() => {
+    if (!lensOn || view === null) {
+      return null;
+    }
+    const figures = new Map<string, NodeFigure>();
+    const cards = new Map<string, CardLens>();
+    for (const spec of lensSpecs.values()) {
+      const figure = activity === undefined || lensDay === null ? READING : nodeFigure(spec, figureFor);
+      figures.set(spec.id, figure);
+      cards.set(spec.id, { figure, bars: lensBars.get(spec.id) ?? [], day: lensDay ?? 0 });
+    }
+    const end = (id: string) => {
+      const spec = lensSpecs.get(id);
+      const figure = figures.get(id);
+      return spec === undefined || figure === undefined ? undefined : { type: spec.type, figure };
+    };
+    const edges = new Map<string, { outcome: NodeFigure["outcome"]; volume: number }>();
+    let largest = 0;
+    for (const edge of view.edges) {
+      // A flow reading back what it writes itself carries nothing on, and its line runs against the reading order:
+      // it is left faint, so the eye follows the data down the chain and not round a loop.
+      const loop = lensSpecs.get(edge.source)?.writers.some((writer) => lensSpecs.get(edge.target)?.flows.includes(writer)) === true;
+      const carried = loop ? { outcome: "absent" as const, volume: 0 } : edgeFigure(end(edge.source), end(edge.target));
+      edges.set(edge.id, carried);
+      if (carried.outcome === "moved") {
+        largest = Math.max(largest, carried.volume);
+      }
+    }
+    return { cards, edges, largest };
+  }, [lensOn, view, lensSpecs, activity, lensDay, figureFor, lensBars]);
+
+  const pickDay = useCallback((day: number) => {
+    if (activity !== undefined) {
+      patch({ day: dayKey(activity.fromUtc, day) });
+    }
+  }, [activity, patch]);
+  const describeDay = useCallback((id: string, day: number) => {
+    const spec = lensSpecs.get(id);
+    return spec === undefined || activity === undefined
+      ? ""
+      : `${dayLabel(activity.fromUtc, day)}: ${figureLine(nodeFigure(spec, (flowId) => figureOn(flowId, day)))}`;
+  }, [lensSpecs, activity, figureOn]);
+
+  /** Turns the data view on around one node: its trace, with every object on it, on the latest day it ran. */
+  const followData = useCallback((id: string) => {
+    patch({ data: true, trace: id, level: "all", hops: null, direction: "both", day: "" });
+    setUnfoldedState({ ...unfolded, revealUp: NOTHING, revealDown: NOTHING });
+    select(id);
+  }, [patch, unfolded, select]);
+
+  const cardActions = useMemo<CardActions>(() => ({
+    onReveal: (id, side) => {
+      setUnfoldedState({
+        ...unfolded,
+        revealUp: side === "up" ? new Set([...unfolded.revealUp, id]) : unfolded.revealUp,
+        revealDown: side === "down" ? new Set([...unfolded.revealDown, id]) : unfolded.revealDown,
+      });
+    },
+    onExpandFrontier: (keys) => {
+      patch((current) => ({ expand: [...current.expand, ...keys.filter((key) => !current.expand.includes(key))] }));
+    },
+    onPickDay: pickDay,
+    describeDay,
+  }), [unfolded, patch, pickDay, describeDay]);
+
+  const lensPeriod = activity === undefined || lensDay === null ? "" : dayLabel(activity.fromUtc, lensDay);
+  const selectedSpec = selectedNode === null ? undefined : lensSpecs.get(selectedNode.id);
+
   // ---- What the page says about itself ----------------------------------------------------------------------------
   const queryError = [projectsQuery, projectGraph].find((query) => query.isError)?.error;
   const loadingGraph = graphEnabled && projectGraph.isLoading;
@@ -578,14 +806,10 @@ export default function LineageGraphPage() {
     if (view === null) {
       return [];
     }
+    // Only what the reader took out of the drawing, each part taken back on its own. The scope and the level are
+    // read off the bar, the trace and the day looked at off their own controls beside these parts; a stack is the
+    // drawing's default and says on its own node how many it holds.
     const parts: StatusPart[] = [];
-    parts.push({
-      key: "scope",
-      label: scope === "node"
-        ? `around ${nameOf(params.focus)}`
-        : scope === "project" ? `${repoName} / ${params.project}` : repoName,
-    });
-    parts.push({ key: "level", label: LEVEL_WORDS[level] });
     const folders = view.nodes.filter((node) => node.type === "group").length;
     if (folders > 0) {
       parts.push({
@@ -601,16 +825,6 @@ export default function LineageGraphPage() {
         label: `${counted(params.open.length, "folder")} open`,
         removeHint: "Collapse the opened folders again",
         onRemove: () => patch({ open: [] }),
-      });
-    }
-    const stacks = view.nodes.filter((node) => node.type === "stack");
-    if (stacks.length > 0) {
-      const inStacks = stacks.reduce((sum, node) => sum + node.members.length, 0);
-      parts.push({
-        key: "stacks",
-        label: `${inStacks} look-alikes in ${counted(stacks.length, "stack")}`,
-        removeHint: "Draw stacked nodes one by one",
-        onRemove: () => patch({ stacked: false }),
       });
     }
     if (waveSet !== null) {
@@ -633,16 +847,6 @@ export default function LineageGraphPage() {
         onRemove: () => patch({ hide: [] }),
       });
     }
-    if (traceId !== "" && !view.traceMissing) {
-      const reach = params.hops === null ? "whole trace" : counted(params.hops, "hop");
-      const side = params.direction === "both" ? "" : `, ${params.direction} only`;
-      parts.push({
-        key: "trace",
-        label: `trace of ${traceName}: ${reach}${side}`,
-        removeHint: "Stop tracing and draw the whole scope",
-        onRemove: stopTracing,
-      });
-    }
     if (params.expand.length > 0) {
       parts.push({
         key: "expand",
@@ -652,7 +856,19 @@ export default function LineageGraphPage() {
       });
     }
     return parts;
-  }, [view, scope, nameOf, params, repoName, level, grouped, waveSet, waveStops, waveIndexes, kinds, traceId, traceName, patch, stopTracing]);
+  }, [view, params, grouped, waveSet, waveStops, waveIndexes, kinds, patch]);
+
+  // How many of the View menu's choices differ from how a scope opens, which its button wears as a mark.
+  const viewChanges = [
+    waveSet !== null,
+    kinds.some((kind) => params.hide.includes(kind.key)),
+    grouped,
+    !params.stacked,
+    params.described,
+    params.orientation === "right",
+  ].filter(Boolean).length;
+  const tracing = view !== null && traceId !== "" && !view.traceMissing;
+  const detailsWidth = params.data ? LENS_DETAILS_WIDTH : DETAILS_WIDTH;
 
   // Export the drawing as an SVG of the current layout in the active theme, built from the same nodes and
   // positions the canvas shows.
@@ -682,7 +898,9 @@ export default function LineageGraphPage() {
   // run from here; a flow reached in another repository, and data, get the navigation actions only.
   const menuNode = nodeMenu === null ? null : view?.nodes.find((node) => node.id === nodeMenu.id) ?? null;
   const menuFlow = menuNode !== null && menuNode.type === "flow" ? flowById.get(menuNode.id) ?? null : null;
-  const menuCanRun = menuFlow !== null && params.repoId !== "" && menuFlow.repoId === params.repoId;
+  // A lineage description is a step another system runs: nothing here can run it, so it is offered no run.
+  const menuCanRun = menuFlow !== null && params.repoId !== "" && menuFlow.repoId === params.repoId
+    && !isLineageDescription(menuFlow.kind);
   const menuFolder = menuNode !== null && menuNode.type === "flow" ? base?.nodes.get(menuNode.id)?.folderId ?? null : null;
   const kindOf = (id: string) => flowById.get(id)?.kind;
 
@@ -690,11 +908,13 @@ export default function LineageGraphPage() {
   const selectedIsFlow = selectedNode?.type === "flow";
 
   return (
+    <LensHoverContext.Provider value={lensHover}>
     <div
       data-testid="page-lineage-graph"
-      // Full-bleed: negative margins cancel the editor's content padding so the page runs edge to edge, and the
-      // height claims the viewport below the fixed chrome (title bar 36px + tab strip 35px + status bar 22px).
-      className="relative -m-4 flex h-[calc(100vh-93px)] min-w-0 flex-col overflow-hidden bg-background md:-m-6"
+      // Full-bleed: the page takes the whole of the page area it is shown in, edge to edge. It is placed on that
+      // area and not sized from the window, so it fits every frame a page is shown in (the workbench, a window of
+      // its own, an editor's tab), whose bars differ in height, and stays whole beside an open bottom panel.
+      className="absolute inset-0 flex min-w-0 flex-col overflow-hidden bg-background"
     >
       {/* A new drawing's nodes slide to their places (the canvas sets the class for the length of the move), so a
           change of scope is followed, not re-read. The rule outranks the library's own node rule by naming both. */}
@@ -705,105 +925,92 @@ export default function LineageGraphPage() {
         }
       `}</style>
 
-      {/* The bar reads left to right in the order a drawing is made: what to look at, how much of it, which part. */}
+      {/* The bar holds what a reader chooses every time, in the order it is chosen: what to look at, then how much of
+          it. How the drawing is made is behind View, and a trace's side and reach are glyphs on the canvas's control
+          beside the zoom, so nothing in the bar comes and goes. The two ends take equal room, which keeps the level in
+          the middle. */}
       <div
         data-testid="graph-toolbar"
-        className="flex shrink-0 flex-wrap items-end gap-x-4 gap-y-2 border-b border-border bg-card px-3 py-2"
+        className="@container/graph-bar flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-card px-3 py-2"
       >
-        <Field label="Find">
+        <div className="flex flex-1 basis-0 flex-wrap items-center gap-2">
           <GraphSearch options={searchOptions} onPickNode={pick} onPickCatalog={seedFocus} />
-        </Field>
-        <Field label="Scope">
           <ProjectSelect
             items={projectsQuery.data ?? []}
+            loading={projectsQuery.isPending}
             repoId={params.repoId}
             project={params.project}
             onSelect={selectScope}
           />
-        </Field>
+        </div>
         {scopeHasNodes && sizes !== null && view !== null && (
-          <>
-            <Field label="Show">
-              <LevelControl value={level} sizes={sizes} onChange={(next) => patch({ level: next })} />
-            </Field>
-            <Field label="Draw as one">
-              <CompactControl
-                grouped={grouped}
-                groupable={level !== "objects" && view.groupable}
-                stacked={params.stacked}
-                onGrouped={(value) => patch({ grouped: value })}
-                onStacked={(value) => patch({ stacked: value })}
-              />
-            </Field>
-            {level !== "objects" && waveStops.length > 1 && (
-              <Field label="Waves">
-                <WaveRange
-                  stops={waveStops}
-                  range={waveIndexes}
-                  onPreview={(range) => setPreviewWaves(range === null
-                    ? null
-                    : new Set(waveStops.slice(range[0], range[1] + 1).map((stop) => stop.wave)))}
-                  onCommit={(range) => patch({
-                    waves: range[0] === 0 && range[1] === waveStops.length - 1
-                      ? null
-                      : { from: waveStops[range[0]].wave, to: waveStops[range[1]].wave },
-                  })}
-                />
-              </Field>
-            )}
-            <Field label="Kinds">
-              <KindFilter
-                kinds={kinds}
-                hidden={options.hiddenKinds}
-                onToggle={(key) => patch((current) => ({
-                  hide: current.hide.includes(key) ? current.hide.filter((item) => item !== key) : [...current.hide, key],
-                }))}
-                onShowAll={() => patch({ hide: [] })}
-              />
-            </Field>
-            <Field label="Layout">
-              <OrientationControl value={params.orientation} onChange={(orientation) => patch({ orientation })} />
-            </Field>
-            {traceId !== "" && !view.traceMissing && (
-              <Field label="Trace" testId="graph-trace-control">
-                <TraceControl
-                  name={traceName}
-                  hops={params.hops}
-                  direction={params.direction}
-                  orientation={params.orientation}
-                  onHops={(hops) => patch({ trace: traceId, hops })}
-                  onDirection={(direction) => patch({ trace: traceId, direction })}
-                  onClear={stopTracing}
-                />
-              </Field>
-            )}
-          </>
+          <LevelControl value={level} sizes={sizes} onChange={(next) => patch({ level: next })} />
         )}
-        <div className="ml-auto flex h-8 items-center gap-1">
-          {hasContent && (
+        <div className="flex flex-1 basis-0 items-center justify-end gap-1">
+          {scopeHasNodes && sizes !== null && view !== null && (
+            <>
+              <DataControl value={params.data} onChange={(data) => patch({ data, day: "" })} />
+              {/* A range half dragged when the menu closes is let go of, so the canvas does not keep its preview. */}
+              <ViewMenu changes={viewChanges} onClose={() => setPreviewWaves(null)}>
+                {level !== "objects" && waveStops.length > 1 && (
+                  <WaveRange
+                    stops={waveStops}
+                    range={waveIndexes}
+                    onPreview={(range) => setPreviewWaves(range === null
+                      ? null
+                      : new Set(waveStops.slice(range[0], range[1] + 1).map((stop) => stop.wave)))}
+                    onCommit={(range) => patch({
+                      waves: range[0] === 0 && range[1] === waveStops.length - 1
+                        ? null
+                        : { from: waveStops[range[0]].wave, to: waveStops[range[1]].wave },
+                    })}
+                  />
+                )}
+                <KindFilter
+                  kinds={kinds}
+                  hidden={options.hiddenKinds}
+                  onToggle={(key) => patch((current) => ({
+                    hide: current.hide.includes(key) ? current.hide.filter((item) => item !== key) : [...current.hide, key],
+                  }))}
+                  onShowAll={() => patch({ hide: [] })}
+                />
+                <CompactControl
+                  grouped={grouped}
+                  groupable={level !== "objects" && view.groupable}
+                  stacked={params.stacked}
+                  onGrouped={(value) => patch({ grouped: value })}
+                  onStacked={(value) => patch({ stacked: value })}
+                />
+                {/* Offered only where it changes the drawing: a description touches what is drawn, or it is already on. */}
+                {(params.described || payload?.describedAvailable === true) && (
+                  <DescribedControl value={params.described} onChange={(described) => patch({ described })} />
+                )}
+                <OrientationControl value={params.orientation} onChange={(orientation) => patch({ orientation })} />
+                {lensOn && <WindowControl value={streamWindowDays} onChange={setStreamWindowDays} />}
+              </ViewMenu>
+            </>
+          )}
+          {hasContent ? (
+            // A page with nothing drawn has only the explorer to offer, and a menu of one entry is a button with an
+            // extra click, so there it is the button.
+            <MoreMenu onDownload={downloadLineage} onOpenExplorer={() => navigate("/lineage/objects")} />
+          ) : (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button variant="ghost" size="icon-sm" onClick={downloadLineage} aria-label="Download SVG" data-testid="download-lineage">
-                  <Download />
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => navigate("/lineage/objects")}
+                  aria-label="Open explorer"
+                  className="text-muted-foreground hover:text-foreground"
+                  data-testid="open-lineage-objects"
+                >
+                  <Rows3 />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>Download this drawing as an SVG</TooltipContent>
+              <TooltipContent>Open the object explorer</TooltipContent>
             </Tooltip>
           )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => navigate("/lineage/objects")}
-                aria-label="Open explorer"
-                data-testid="open-lineage-objects"
-              >
-                <Rows3 />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Open the object explorer</TooltipContent>
-          </Tooltip>
           {/* The graph's bar is its header: Explain sits at its end, as it sits beside a title elsewhere. */}
           <ExplainPageButton size="icon-sm" />
         </div>
@@ -813,10 +1020,25 @@ export default function LineageGraphPage() {
         <GraphStatusLine
           drawn={view.nodes.length}
           total={view.total}
+          trace={tracing && <TraceControl name={traceName} onClear={stopTracing} />}
+          data={lensOn && hasContent && !lensTooBig && !activityQuery.isError && (
+            activity === undefined || lensDay === null ? (
+              <Skeleton className="h-4 w-48 rounded-sm" data-testid="graph-day-loading" />
+            ) : (
+              <DayControl
+                fromUtc={activity.fromUtc}
+                day={lensDay}
+                tallies={tallies}
+                pinned={pickedDay !== null}
+                onPickDay={pickDay}
+                onLatest={() => patch({ day: "" })}
+              />
+            )
+          )}
           parts={statusParts}
           canReset={params.level !== null || params.grouped !== null || !params.stacked || params.waves !== null
             || params.hide.length > 0 || params.open.length > 0 || traceId !== "" || params.expand.length > 0
-            || unfolded.openStacks.size > 0}
+            || unfolded.openStacks.size > 0 || params.described || params.data}
           onReset={reset}
           attention={(
             <>
@@ -824,7 +1046,27 @@ export default function LineageGraphPage() {
                 <span className="inline-flex items-center gap-1.5 text-warning" data-testid="graph-trace-missing">
                   <TriangleAlert aria-hidden className="size-3.5" />
                   The traced node is not in this scope.
+                  {/* A step another system runs is in the drawing only with the described lineage on: a link that
+                      names one without asking for it lands here, one click from seeing it. */}
+                  {!params.described && payload?.describedAvailable === true && (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="h-5"
+                      onClick={() => patch({ described: true })}
+                      data-testid="graph-trace-missing-described"
+                    >
+                      Show described steps
+                    </Button>
+                  )}
                   <Button variant="outline" size="xs" className="h-5" onClick={stopTracing}>Stop tracing</Button>
+                </span>
+              )}
+              {lensOn && hasContent && lensTooBig && (
+                <span className="inline-flex items-center gap-1.5 text-warning" data-testid="graph-day-too-big">
+                  <TriangleAlert aria-hidden className="size-3.5" />
+                  {lensFlowIds.length} flows are drawn, more than one read of what moved takes ({MAX_LENS_FLOWS}): trace a node,
+                  pick a project or narrow the waves.
                 </span>
               )}
               {payload?.truncated && (
@@ -892,6 +1134,16 @@ export default function LineageGraphPage() {
             </>
           )}
         />
+      )}
+
+      {/* A read of what moved that failed says so here, where the day would have stood: the cards have no figures
+          to show, and a reader must not take that for a day nothing ran. */}
+      {lensOn && hasContent && !queryError && !lensTooBig && activityQuery.isError && (
+        <div className="shrink-0 border-b border-border bg-card px-3 py-2" data-testid="graph-day-error">
+          {isApiError(activityQuery.error)
+            ? <CorrelationError error={activityQuery.error} />
+            : <p className="text-[13px] text-destructive">{String(activityQuery.error)}</p>}
+        </div>
       )}
 
       <div className="relative min-h-0 flex-1">
@@ -973,6 +1225,18 @@ export default function LineageGraphPage() {
               previewWaves={previewWaves}
               nameOf={nameOf}
               colorMode={mode}
+              size={cardSize}
+              lens={canvasLens}
+              detailsWidth={detailsWidth}
+              anchorId={selectedId ?? (traceId === "" ? null : traceId)}
+              trace={tracing
+                ? {
+                  direction: params.direction,
+                  hops: params.hops,
+                  onDirection: (direction) => patch({ trace: traceId, direction }),
+                  onHops: (hops) => patch({ trace: traceId, hops }),
+                }
+                : null}
               centerRequest={centerRequest}
               actions={cardActions}
               onSelect={select}
@@ -980,7 +1244,8 @@ export default function LineageGraphPage() {
               onNodeContextMenu={(id, position) => setNodeMenu({ id, x: position.x, y: position.y })}
             >
               {selectedNode !== null && selection !== null && (
-                <Panel position="top-right" className="!m-2 flex h-[calc(100%-16px)] items-start">
+                // Over the library's own corner mark while it is open, as the page's side stands over the canvas.
+                <Panel position="top-right" className="!z-10 !m-0 flex h-full max-w-[85%]">
                   <GraphDetails
                     // A fresh panel per node, so a list opened for one node is not left open for the next.
                     key={selectedNode.id}
@@ -999,7 +1264,43 @@ export default function LineageGraphPage() {
                     onPick={pick}
                     onViewScript={() => setScriptTarget(selectedIsFlow ? { key: selectedNode.id, view: "object" } : { key: selectedNode.id })}
                     onViewYaml={() => setScriptTarget({ key: selectedNode.id })}
-                    stream={selectedStreams === null ? null : (
+                    width={detailsWidth}
+                    data={lensOn && selectedSpec !== undefined && activity !== undefined && lensDay !== null && (
+                      <>
+                        <LensNodeDays
+                          fromUtc={activity.fromUtc}
+                          bars={lensBars.get(selectedSpec.id) ?? NO_BARS}
+                          day={lensDay}
+                          lineOf={(day) => figureLine(nodeFigure(selectedSpec, (flowId) => figureOn(flowId, day)))}
+                          onPick={pickDay}
+                        />
+                        <LensNodeDetail
+                          spec={selectedSpec}
+                          period={lensPeriod}
+                          fires={dayFires}
+                          firesLoading={firesQuery.isLoading}
+                          figureFor={figureFor}
+                          flowName={(id) => flowById.get(id)?.name ?? id}
+                          flowKind={(id) => flowById.get(id)?.kind ?? ""}
+                          onPick={pick}
+                        />
+                      </>
+                    )}
+                    stream={selectedStreams === null ? null : lensOn && selectedIsFlow ? (
+                      // Beside what the flow did that day: whether that is its normal, with the pattern learned
+                      // from its own history, the daily chart against what was expected, and every detector's
+                      // reasoning. The same analysis the board runs, so the two cannot disagree.
+                      <section className="mt-4 flex flex-col gap-2" data-testid="graph-focus-stream">
+                        <h4 className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+                          Over the last {streamWindowDays} days
+                        </h4>
+                        <StreamDetailBody
+                          pipelineId={selectedNode.id}
+                          windowDays={streamWindowDays}
+                          includeBackfills={streamIncludeBackfills}
+                        />
+                      </section>
+                    ) : (
                       // Is data still arriving here? The question an operator tracing a chain asks at every hop, and
                       // the one the graph alone cannot answer: an arrow says a flow SHOULD fill this table, not that
                       // it still does. The verdict is the board's, unchanged, so the two surfaces cannot disagree.
@@ -1019,7 +1320,7 @@ export default function LineageGraphPage() {
                                 known={verdictByFlow.get(producer.pipelineId)}
                                 windowDays={streamWindowDays}
                                 includeBackfills={streamIncludeBackfills}
-                                onOpen={(pipelineId, flowName) => setStreamTarget({ pipelineId, flowName })}
+                                onFollow={lensOn && traceId === producer.pipelineId ? undefined : followData}
                               />
                             ))}
                           </div>
@@ -1050,6 +1351,11 @@ export default function LineageGraphPage() {
           {menuNode !== null && menuNode.type !== "stack" && (
             <DropdownMenuItem data-testid="node-menu-trace" onSelect={() => trace(menuNode.id)}>
               Trace upstream / downstream
+            </DropdownMenuItem>
+          )}
+          {menuNode !== null && menuNode.type !== "stack" && (
+            <DropdownMenuItem data-testid="node-menu-follow-data" onSelect={() => followData(menuNode.id)}>
+              Follow its data, day by day
             </DropdownMenuItem>
           )}
           {menuNode !== null && menuNode.type === "group" && (
@@ -1163,15 +1469,7 @@ export default function LineageGraphPage() {
         </SheetContent>
       </Sheet>
 
-      {/* The full analysis behind the panel's verdict: the same sheet the data-streams board opens, so a
-          stream checked while tracing lineage and one checked from the board are the same page. */}
-      <StreamDetailSheet
-        pipelineId={streamTarget?.pipelineId ?? null}
-        flowName={streamTarget?.flowName ?? null}
-        windowDays={streamWindowDays}
-        includeBackfills={streamIncludeBackfills}
-        onClose={() => setStreamTarget(null)}
-      />
     </div>
+    </LensHoverContext.Provider>
   );
 }

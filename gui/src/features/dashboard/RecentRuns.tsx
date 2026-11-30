@@ -11,7 +11,6 @@ import { EmptyState } from "../../components/EmptyState";
 import { FlowKindBadge } from "../../components/FlowKindBadge";
 import { RelativeTime } from "../../components/RelativeTime";
 import { RunStatusBadge } from "../../components/StatusBadge";
-import { pollingInterval } from "../../hooks/usePolling";
 
 /** How many runs the home page lists. */
 const RECENT = 8;
@@ -24,7 +23,7 @@ export function RecentRuns() {
   const runs = useQuery({
     queryKey: ["runs", "recent", RECENT],
     queryFn: () => runApi.list({ page: 1, pageSize: RECENT }),
-    refetchInterval: pollingInterval(10000),
+    refetchInterval: 10000,
   });
 
   return (
@@ -70,7 +69,7 @@ export function RecentRuns() {
                       className="flex h-9 items-center gap-3 px-4 transition-colors hover:bg-accent/50"
                       data-testid="home-recent-run"
                     >
-                      <RunStatusBadge status={run.status} testId="home-recent-run-status" />
+                      <RunStatusBadge status={run.status} warningCount={run.warningCount} testId="home-recent-run-status" />
                       <FlowKindBadge kind={run.flowKind} testId="home-recent-run-kind" />
                       <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={run.flowName}>{run.flowName}</span>
                       {run.operation !== null && <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{run.operation}</span>}

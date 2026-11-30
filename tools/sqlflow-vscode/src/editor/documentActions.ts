@@ -1,8 +1,9 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { DocumentIndex, IndexedDocument } from '../documents/documentIndex';
+import { neverRunKind, REPORT } from '../documents/recognition';
 import { DocumentProblem, Estate } from '../mcp/estate';
-import { ago } from '../views/trees';
+import { ago } from '../time';
 
 /** A skeleton `New Document` offers: a document of one kind, with the keys it cannot do without. */
 export interface DocumentSkeleton {
@@ -147,18 +148,22 @@ export class DocumentLenses implements vscode.CodeLensProvider {
         if (document.kind !== 'flow') {
             return [];
         }
-        const commands: vscode.Command[] = [{ title: '$(play) Run', command: 'sqlflow.runFlow', arguments: [document.uri] }];
+        // A flow is run from its page, where the run's form is the GUI's own; the lenses say how it stands and lead there.
+        const commands: vscode.Command[] = [];
         if (!document.name) {
             return commands;
         }
-        // The estate is a bonus on a lens: signed out or unreachable, the document still has its Run.
+        // The estate is read for the lenses: signed out or unreachable, a flow has none.
         try {
-            const pipeline = await this.estate.pipelineNamed(document.name, document.relativePath);
+            const pipeline = await this.estate.pipelineNamed(document.name, document.relativePath, document.flowType);
             if (!pipeline) {
                 commands.push({ title: 'Not synced', command: 'sqlflow.refreshCatalog' });
                 return commands;
             }
-            const [run] = await this.estate.runs({ pipelineId: pipeline.id, pageSize: 1 });
+            // A document that is never run as a flow has no run to show: a report leads to its own page instead, where
+            // its queries are run and drawn.
+            const neverRun = neverRunKind(document.flowType);
+            const [run] = neverRun === undefined ? await this.estate.runs({ pipelineId: pipeline.id, pageSize: 1 }) : [];
             if (run) {
                 commands.push({
                     title: `Last run: ${run.status} ${ago(run.endUtc ?? run.startUtc ?? run.writtenUtc)}`,
@@ -167,6 +172,11 @@ export class DocumentLenses implements vscode.CodeLensProvider {
                 });
             }
             commands.push({ title: 'Compare with Synced', command: 'sqlflow.compareWithSynced', arguments: [document.uri] });
+            commands.push({
+                title: neverRun === REPORT ? '$(graph) Report Page' : '$(preview) Flow Page',
+                command: 'sqlflow.openPipeline',
+                arguments: [document.uri],
+            });
         } catch {
             return commands;
         }
@@ -189,7 +199,7 @@ export class SyncedDefinitions implements vscode.TextDocumentContentProvider {
 /** Shows what a local file changes from what the estate runs. */
 export async function compareWithSynced(estate: Estate, documents: DocumentIndex, uri: vscode.Uri): Promise<void> {
     const document = await documents.at(uri);
-    const pipeline = document?.name ? await estate.pipelineNamed(document.name, document.relativePath) : undefined;
+    const pipeline = document?.name ? await estate.pipelineNamed(document.name, document.relativePath, document.flowType) : undefined;
     if (!pipeline) {
         void vscode.window.showInformationMessage(`${path.basename(uri.fsPath)} is not in the estate yet.`);
         return;
