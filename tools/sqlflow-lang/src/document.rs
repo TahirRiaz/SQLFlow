@@ -6,11 +6,22 @@
 //! its source range. Hover, diagnostics, and symbols all read from this index;
 //! only completion (which must work on half-typed, unparseable lines) falls
 //! back to the text heuristics in `context.rs`.
+//!
+//! A document that does not parse is still indexed up to the line its syntax
+//! error is on: the text before that line is parsed on its own, so the keys
+//! above a half-typed line keep their checks and colours while it is typed.
 
 use crate::census::AuthoredSeg;
-use crate::text::{LineIndex, Range};
+use crate::text::{LineIndex, Position, Range};
 use marked_yaml::types::{MarkedScalarNode, Node};
 use marked_yaml::Span;
+
+/// One step of the concrete path to a node: a key, or an element of a list by its position (from 0).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Step {
+    Key(String),
+    Index(usize),
+}
 
 /// The kind of value sitting under a key (or the kind of a list element).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +36,9 @@ pub enum NodeKind {
 pub struct Located {
     /// Authored census path to this node.
     pub path: Vec<AuthoredSeg>,
+    /// The concrete path to this node: the same keys as `path`, and each list element by its position, so a finding
+    /// that names `partitions[1].name` finds the second partition's name and not the first's.
+    pub steps: Vec<Step>,
     /// Range of the key token, when this node is a mapping entry.
     pub key_range: Option<Range>,
     /// Range of the value (for a mapping entry) or of the element (for a list).
@@ -71,72 +85,182 @@ pub struct FlowDocument {
     pub flow_type: Option<String>,
     /// The root `documentType` of a document that is not a flow; None for a flow or a subscriber library.
     pub document_type: Option<String>,
+    /// Every key and list element, in document order. When the document does not parse, only those of the lines
+    /// before its syntax error (see [`FlowDocument::is_complete`]).
     pub locations: Vec<Located>,
     pub parse_error: Option<ParseError>,
+    /// The first key written twice in one block, when the document has one. YAML keeps only one of the two values, so
+    /// the other is lost without a word; the index above holds only the one that is kept.
+    pub repeated_key: Option<RepeatedKey>,
+}
+
+/// A key written twice in the same block.
+#[derive(Debug, Clone)]
+pub struct RepeatedKey {
+    pub key: String,
+    /// The second time it is written.
+    pub range: Range,
+    /// The first time it is written.
+    pub first: Range,
+}
+
+/// What a document is, read from its root keys: its kind, its `flowType` and its `documentType`.
+struct Discriminators {
+    kind: DocumentKind,
+    flow_type: Option<String>,
+    document_type: Option<String>,
+}
+
+impl Discriminators {
+    /// The discriminators of a document whose root scalar keys `scalar` reads and whose root keys `has` tells.
+    fn read(scalar: impl Fn(&str) -> Option<String>, has: impl Fn(&str) -> bool) -> Self {
+        let non_empty = |key: &str| scalar(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let flow_type = non_empty("flowType");
+        let mut kind = DocumentKind::Flow;
+        let mut document_type = None;
+        // The root `subscribers:` key is the discriminator, not the file name: the engine analyses buffers whose name
+        // it may not know, and a library is a library wherever it is saved. A document carrying a flowType stays a
+        // flow even if something is called `subscribers`, so a flow with a genuine `subscribers` attribute could never
+        // be misread as a library.
+        if flow_type.is_none() && has("subscribers") {
+            kind = DocumentKind::Subscribers;
+        }
+        // A schedule library is recognised the same way, by its root `schedules:` key: a flow's own schedule is the
+        // singular `schedule:`, so a flow is never misread as a library.
+        if flow_type.is_none() && has("schedules") {
+            kind = DocumentKind::Schedules;
+        }
+        // An AI context file is recognised by its root `aiContext:` key, which no flow takes.
+        if flow_type.is_none() && has("aiContext") {
+            kind = DocumentKind::AiContext;
+        }
+        // A root `documentType` names a document that is not a flow; a flowType still wins, so a flow is never
+        // analysed as anything else.
+        if flow_type.is_none() {
+            if let Some(dt) = non_empty("documentType") {
+                document_type = Some(dt);
+                kind = DocumentKind::Document;
+            }
+        }
+        Discriminators { kind, flow_type, document_type }
+    }
+
+    /// The discriminators of a parsed root mapping.
+    fn of_node(node: &Node) -> Self {
+        match node.as_mapping() {
+            Some(map) => Self::read(
+                |key| map.get_scalar(key).map(|s| s.as_str().to_string()),
+                |key| map.get_node(key).is_some(),
+            ),
+            None => Self::read(|_| None, |_| false),
+        }
+    }
+
+    /// The discriminators of a document that does not parse, read from its text: a root key is a line that starts
+    /// with it at the first column, as the extension recognises a document, so a syntax error anywhere in the file
+    /// does not change what the file is analysed as.
+    fn of_text(source: &str) -> Self {
+        let keys = root_keys_of_text(source);
+        Self::read(
+            |key| keys.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+            |key| keys.iter().any(|(k, _)| k == key),
+        )
+    }
+}
+
+/// Each `key: value` written at the first column of a line, the value without its quotes or trailing comment. Comments,
+/// list items, document markers and indented lines are not root keys.
+fn root_keys_of_text(source: &str) -> Vec<(String, String)> {
+    let mut keys = Vec::new();
+    for line in source.lines() {
+        let line = line.trim_end_matches('\r');
+        let Some(first) = line.chars().next() else {
+            continue;
+        };
+        if first.is_whitespace() || matches!(first, '#' | '-' | '.' | '[' | '{' | '\'' | '"' | '%') {
+            continue;
+        }
+        let Some(colon) = line.find(':') else {
+            continue;
+        };
+        let after = &line[colon + 1..];
+        // `key:` must be followed by nothing or a space, as YAML reads a mapping key; `http://x` is not one.
+        if !(after.is_empty() || after.starts_with(' ') || after.starts_with('\t')) {
+            continue;
+        }
+        let key = line[..colon].trim_end().to_string();
+        let mut value = after.trim();
+        if let Some(comment) = value.find(" #") {
+            value = value[..comment].trim_end();
+        }
+        if value.starts_with('#') {
+            value = "";
+        }
+        let unquoted = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(value);
+        keys.push((key, unquoted.to_string()));
+    }
+    keys
 }
 
 impl FlowDocument {
     pub fn parse(source: &str) -> FlowDocument {
         let line_index = LineIndex::new(source);
         let mut locations = Vec::new();
-        let mut flow_type = None;
-        let mut document_type = None;
-        let mut kind = DocumentKind::Flow;
-        let mut parse_error = None;
 
-        match marked_yaml::parse_yaml(0, source) {
+        let (discriminators, parse_error, repeated_key) = match marked_yaml::parse_yaml(0, source) {
             Ok(node) => {
-                if let Some(map) = node.as_mapping() {
-                    if let Some(ft) = map.get_scalar("flowType") {
-                        let t = ft.as_str().trim();
-                        if !t.is_empty() {
-                            flow_type = Some(t.to_string());
-                        }
-                    }
-                    // The root `subscribers:` key is the discriminator, not the file name: the engine analyses
-                    // buffers whose name it may not know, and a library is a library wherever it is saved.
-                    // A document carrying a flowType stays a flow even if something is called `subscribers`,
-                    // so a flow with a genuine `subscribers` attribute could never be misread as a library.
-                    if flow_type.is_none() && map.get_node("subscribers").is_some() {
-                        kind = DocumentKind::Subscribers;
-                    }
-                    // A schedule library is recognised the same way, by its root `schedules:` key: a flow's own
-                    // schedule is the singular `schedule:`, so a flow is never misread as a library.
-                    if flow_type.is_none() && map.get_node("schedules").is_some() {
-                        kind = DocumentKind::Schedules;
-                    }
-                    // An AI context file is recognised by its root `aiContext:` key, which no flow takes.
-                    if flow_type.is_none() && map.get_node("aiContext").is_some() {
-                        kind = DocumentKind::AiContext;
-                    }
-                    // A root `documentType` names a document that is not a flow; a flowType still wins, so a flow is
-                    // never analysed as anything else.
-                    if flow_type.is_none() {
-                        if let Some(dt) = map.get_scalar("documentType") {
-                            let t = dt.as_str().trim();
-                            if !t.is_empty() {
-                                document_type = Some(t.to_string());
-                                kind = DocumentKind::Document;
-                            }
-                        }
-                    }
-                    walk_mapping(&node, &[], &line_index, &mut locations);
+                let discriminators = Discriminators::of_node(&node);
+                if node.as_mapping().is_some() {
+                    walk_mapping(&node, &[], &[], &line_index, &mut locations);
                 }
+                (discriminators, None, repeated_key(source, &line_index))
             }
             Err(err) => {
-                parse_error = Some(load_error(&err, &line_index));
+                let error = load_error(&err, &line_index);
+                locations = lines_before(source, &line_index, error.range.start.line);
+                (Discriminators::of_text(source), Some(error), None)
             }
-        }
+        };
 
         FlowDocument {
             source: source.to_string(),
             line_index,
-            kind,
-            flow_type,
-            document_type,
+            kind: discriminators.kind,
+            flow_type: discriminators.flow_type,
+            document_type: discriminators.document_type,
             locations,
             parse_error,
+            repeated_key,
         }
+    }
+
+    /// Whether the whole document parsed. When it did not, `locations` index only the lines before the syntax error,
+    /// so a check that needs the whole document (a key missing from it, say) cannot be made.
+    pub fn is_complete(&self) -> bool {
+        self.parse_error.is_none()
+    }
+
+    /// Where a finding about the document as a whole is shown: on its `flowType` or `documentType` key, which decide
+    /// what it must hold, else on its first key, else on its first line with any text.
+    pub fn document_range(&self) -> Range {
+        let root = |name: &str| {
+            self.locations
+                .iter()
+                .find(|l| l.path.len() == 1 && l.path[0] == AuthoredSeg::Key(name.to_string()))
+                .and_then(|l| l.key_range)
+        };
+        if let Some(range) = root("flowType").or_else(|| root("documentType")) {
+            return range;
+        }
+        if let Some(range) = self.locations.iter().find_map(|l| l.key_range) {
+            return range;
+        }
+        let line = self.line_index.nearest_content_line(0).unwrap_or(0);
+        self.line_index.content_range(line)
     }
 
     /// The located node whose key or value range contains `offset`, if any.
@@ -203,14 +327,16 @@ fn node_kind(node: &Node) -> NodeKind {
 }
 
 /// Walk a mapping node, recording a `Located` per entry and recursing.
-fn walk_mapping(node: &Node, prefix: &[AuthoredSeg], idx: &LineIndex, out: &mut Vec<Located>) {
+fn walk_mapping(node: &Node, prefix: &[AuthoredSeg], steps: &[Step], idx: &LineIndex, out: &mut Vec<Located>) {
     let Some(map) = node.as_mapping() else {
         return;
     };
     for (key, value) in map.iter() {
         let key_str = key.as_str().to_string();
         let mut path = prefix.to_vec();
-        path.push(AuthoredSeg::Key(key_str));
+        path.push(AuthoredSeg::Key(key_str.clone()));
+        let mut key_steps = steps.to_vec();
+        key_steps.push(Step::Key(key_str));
 
         let key_start = start_offset(key.span());
         let key_len = key.as_str().chars().count();
@@ -218,6 +344,7 @@ fn walk_mapping(node: &Node, prefix: &[AuthoredSeg], idx: &LineIndex, out: &mut 
 
         out.push(Located {
             path: path.clone(),
+            steps: key_steps.clone(),
             key_range: Some(key_range),
             value_range: node_range(value, idx),
             value: value.as_scalar().map(|s| s.as_str().to_string()),
@@ -225,8 +352,8 @@ fn walk_mapping(node: &Node, prefix: &[AuthoredSeg], idx: &LineIndex, out: &mut 
         });
 
         match value {
-            Node::Mapping(_) => walk_mapping(value, &path, idx, out),
-            Node::Sequence(seq) => walk_sequence(seq, &path, idx, out),
+            Node::Mapping(_) => walk_mapping(value, &path, &key_steps, idx, out),
+            Node::Sequence(seq) => walk_sequence(seq, &path, &key_steps, idx, out),
             Node::Scalar(_) => {}
         }
     }
@@ -236,18 +363,22 @@ fn walk_mapping(node: &Node, prefix: &[AuthoredSeg], idx: &LineIndex, out: &mut 
 fn walk_sequence(
     seq: &marked_yaml::types::MarkedSequenceNode,
     prefix: &[AuthoredSeg],
+    steps: &[Step],
     idx: &LineIndex,
     out: &mut Vec<Located>,
 ) {
     let mut path = prefix.to_vec();
     path.push(AuthoredSeg::List);
-    for element in seq.iter() {
+    for (position, element) in seq.iter().enumerate() {
+        let mut element_steps = steps.to_vec();
+        element_steps.push(Step::Index(position));
         match element {
-            Node::Mapping(_) => walk_mapping(element, &path, idx, out),
-            Node::Sequence(inner) => walk_sequence(inner, &path, idx, out),
+            Node::Mapping(_) => walk_mapping(element, &path, &element_steps, idx, out),
+            Node::Sequence(inner) => walk_sequence(inner, &path, &element_steps, idx, out),
             Node::Scalar(s) => {
                 out.push(Located {
                     path: path.clone(),
+                    steps: element_steps,
                     key_range: None,
                     value_range: scalar_range(s, idx),
                     value: Some(s.as_str().to_string()),
@@ -258,28 +389,85 @@ fn walk_sequence(
     }
 }
 
-/// Map a marked-yaml load error to a positioned diagnostic.
+/// The first key written twice in one block of a document that parses: read again with repeated keys refused, which
+/// is the only way to see them, since a parse that allows them keeps one value and drops the other.
+fn repeated_key(source: &str, idx: &LineIndex) -> Option<RepeatedKey> {
+    let options = marked_yaml::LoaderOptions::default().error_on_duplicate_keys(true);
+    match marked_yaml::parse_yaml_with_options(0, source, options) {
+        Err(marked_yaml::LoadError::DuplicateKey(inner)) => {
+            let range_of = |key: &MarkedScalarNode| {
+                let start = start_offset(key.span());
+                idx.range_of(start, (start + key.as_str().chars().count()).min(idx.char_len()))
+            };
+            Some(RepeatedKey {
+                key: inner.key.as_str().to_string(),
+                range: range_of(&inner.key),
+                first: range_of(&inner.prev_key),
+            })
+        }
+        // The same text parsed a moment ago with repeated keys allowed, so refusing them is the only new refusal.
+        _ => None,
+    }
+}
+
+/// The keys and elements of the lines before `line`, read from that part of the text alone: the index of a document
+/// whose syntax error is on `line`. Empty when the error is on the first line, or when the text before it does not
+/// parse on its own either (a quoted value or a bracket left open above the error).
+fn lines_before(source: &str, idx: &LineIndex, line: u32) -> Vec<Located> {
+    if line == 0 {
+        return Vec::new();
+    }
+    let cut = idx.offset_of(Position { line, character: 0 });
+    let end = source.char_indices().nth(cut).map(|(byte, _)| byte).unwrap_or(source.len());
+    let mut out = Vec::new();
+    // The part is a prefix of the document, so its character offsets are the document's and `idx` maps them.
+    if let Ok(node) = marked_yaml::parse_yaml(0, &source[..end]) {
+        if node.as_mapping().is_some() {
+            walk_mapping(&node, &[], &[], idx, &mut out);
+        }
+    }
+    out
+}
+
+/// Map a marked-yaml load error to a positioned diagnostic: the whole line the parser stopped on, so a syntax error in
+/// a long file is seen at a glance, and the parser's own words without the position it prefixes them with, which the
+/// editor shows already.
 fn load_error(err: &marked_yaml::LoadError, idx: &LineIndex) -> ParseError {
     use marked_yaml::LoadError::*;
-    let marker = match err {
-        TopLevelMustBeMapping(m)
-        | TopLevelMustBeSequence(m)
-        | UnexpectedAnchor(m)
-        | MappingKeyMustBeScalar(m)
-        | UnexpectedTag(m)
-        | ScanError(m, _) => Some(*m),
-        DuplicateKey(inner) => inner.key.span().start().copied(),
+    let (marker, words) = match err {
+        TopLevelMustBeMapping(m) => (Some(*m), "the document must be a set of keys (key: value) at its top level".to_string()),
+        TopLevelMustBeSequence(m) => (Some(*m), "the document must be a list at its top level".to_string()),
+        UnexpectedAnchor(m) => (Some(*m), "an anchor (&name) is not read here".to_string()),
+        MappingKeyMustBeScalar(m) => (Some(*m), "a key must be a single value, not a list or a block of keys".to_string()),
+        UnexpectedTag(m) => (Some(*m), "a tag (!name) is not read here".to_string()),
+        ScanError(m, e) => (Some(*m), e.info().to_string()),
+        DuplicateKey(inner) => (
+            inner.key.span().start().copied(),
+            format!("the key '{}' is written twice in this block", inner.key.as_str()),
+        ),
     };
-    let range = match marker {
-        Some(m) => {
-            let start = m.character();
-            idx.range_of(start, (start + 1).min(idx.char_len().max(start + 1)))
-        }
-        None => idx.range_of(0, 1),
-    };
+    let line = marker
+        .map(|m| idx.position_of(m.character()).line as usize)
+        .and_then(|line| idx.nearest_content_line(line))
+        .unwrap_or(0);
     ParseError {
-        message: err.to_string(),
-        range,
+        message: format!("invalid YAML: {words}{}", syntax_hint(&words)),
+        range: idx.content_range(line),
+    }
+}
+
+/// What usually causes the parser's most common complaints, which name the parser's state rather than the mistake.
+fn syntax_hint(words: &str) -> &'static str {
+    if words.contains("did not find expected key") || words.contains("mapping values are not allowed") {
+        ". Check this line's indentation against the key it belongs under, and that each key has one colon followed by a space"
+    } else if words.contains("found character that cannot start any token") {
+        ". A tab cannot indent YAML, and a value starting with @ or ` must be quoted"
+    } else if words.contains("did not find expected ',' or ']'") || words.contains("did not find expected ',' or '}'") {
+        ". A list or block written inline in [ ] or { } is not closed, or a value in it needs quotes"
+    } else if words.contains("quoted scalar") {
+        ". A quoted value is not closed on this line, or its closing quote is missing further down"
+    } else {
+        ""
     }
 }
 

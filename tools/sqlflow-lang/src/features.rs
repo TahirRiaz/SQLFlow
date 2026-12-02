@@ -2,7 +2,7 @@
 //! result types so both the LSP server and the MCP `validate_flow` tool can
 //! consume them.
 
-use crate::census::{AuthoredSeg, Census, KeyEntry, Resolution};
+use crate::census::{AuthoredSeg, Census, KeyEntry, Resolution, ScalarType};
 use crate::context::{context_at, CompletionContext};
 use crate::document::{DocumentKind, FlowDocument, NodeKind};
 use crate::text::{Position, Range};
@@ -383,16 +383,33 @@ pub fn hover(doc: &FlowDocument, pos: Position) -> Option<Hover> {
 // --- Diagnostics -----------------------------------------------------------
 
 pub fn diagnostics(doc: &FlowDocument) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+
+    // A syntax error is reported on its line, and the keys above it are still checked: the document's index holds the
+    // lines before it (FlowDocument::is_complete), so one half-typed line does not hide every other finding.
     if let Some(err) = &doc.parse_error {
-        return vec![Diagnostic {
+        out.push(Diagnostic {
             range: err.range,
             severity: Severity::Error,
             message: err.message.clone(),
             code: Some("flow-parse".to_string()),
-        }];
+        });
     }
 
-    let mut out = Vec::new();
+    // YAML keeps one value of a key written twice in a block and drops the other without a word.
+    if let Some(repeated) = &doc.repeated_key {
+        out.push(Diagnostic {
+            range: repeated.range,
+            severity: Severity::Warning,
+            message: format!(
+                "'{}' is written twice in this block, here and on line {}; only one of the two values is read, so remove or merge one of them",
+                repeated.key,
+                repeated.first.start.line + 1
+            ),
+            code: Some("flow-repeated-key".to_string()),
+        });
+    }
+
     let census = Census::for_document(doc);
 
     // A document whose kind no module registered a census for is not a flow, and nothing here describes it:
@@ -502,9 +519,14 @@ pub fn diagnostics(doc: &FlowDocument) -> Vec<Diagnostic> {
                 }
             }
             Resolution::Exact(entry) => {
-                if let (Some(values), Some(value), NodeKind::Scalar) =
-                    (&entry.enum_values, &loc.value, loc.value_kind)
-                {
+                let (Some(value), NodeKind::Scalar) = (&loc.value, loc.value_kind) else {
+                    continue;
+                };
+                // The last value above a syntax error can be cut short by it; it is checked once its line parses.
+                if !doc.is_complete() && value.trim().is_empty() {
+                    continue;
+                }
+                if let Some(values) = &entry.enum_values {
                     if !enum_ok(&entry.path, value, values) {
                         out.push(Diagnostic {
                             range: loc.value_range,
@@ -517,10 +539,34 @@ pub fn diagnostics(doc: &FlowDocument) -> Vec<Diagnostic> {
                             code: Some("flow-invalid-enum".to_string()),
                         });
                     }
+                } else if let Some(expected) = entry.scalar_type() {
+                    if !scalar_fits(expected, value) {
+                        let key = match loc.path.last() {
+                            Some(AuthoredSeg::Key(k)) => k.as_str(),
+                            _ => entry.path.as_str(),
+                        };
+                        let (what, takes) = match expected {
+                            ScalarType::Integer => ("a whole number", "takes one, such as 30"),
+                            ScalarType::Number => ("a number", "takes one, such as 2.5"),
+                            ScalarType::Boolean => ("true or false", "takes one of the two"),
+                        };
+                        out.push(Diagnostic {
+                            range: loc.value_range,
+                            severity: Severity::Error,
+                            message: format!("'{value}' is not {what}, and {key} {takes}; the loader refuses the document"),
+                            code: Some("flow-invalid-type".to_string()),
+                        });
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    // What is missing from the document, and the lints over its whole text, need the whole document: a syntax error
+    // leaves only the lines above it indexed, and everything below it would read as missing.
+    if !doc.is_complete() {
+        return out;
     }
 
     // Missing required top-level keys (only those without conditional prose, to
@@ -540,10 +586,8 @@ pub fn diagnostics(doc: &FlowDocument) -> Vec<Diagnostic> {
         if let Some(crate::census::Seg::Key(name)) = entry.segs.first() {
             if !present.contains(name) {
                 out.push(Diagnostic {
-                    range: Range::new(
-                        Position { line: 0, character: 0 },
-                        Position { line: 0, character: 0 },
-                    ),
+                    // On the key that decides what the document must hold, so the mark sits on a line with text.
+                    range: doc.document_range(),
                     severity: Severity::Warning,
                     message: format!("required key '{name}' is missing"),
                     code: Some("flow-missing-required".to_string()),
@@ -894,6 +938,69 @@ fn normalize_token(value: &str) -> String {
     value.chars().filter(|c| *c != '-' && *c != '_').collect::<String>().to_lowercase()
 }
 
+/// Whether the loader converts `text` to a value of `expected`. It reads YAML's forms as the loader's YAML library does
+/// (a sign, `_` between digits, `0x`/`0o`/`0b`, `1:30` sexagesimal, `.inf`, `yes`/`no`), so a value it takes is never
+/// flagged; where the census and the loader could disagree, this errs on the side of passing, and the loader's own
+/// check, which the editor also runs, has the last word. A value left empty or `null`, or written as a reference the
+/// run resolves (`${env:NAME}`, `{$param.name}`), is not a literal and is not judged.
+fn scalar_fits(expected: ScalarType, text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || matches!(text, "~" | "null" | "Null" | "NULL") || text.contains("${") || text.contains("{$") || text.contains("{{") {
+        return true;
+    }
+    match expected {
+        ScalarType::Integer => is_yaml_integer(text),
+        ScalarType::Number => is_yaml_integer(text) || is_yaml_decimal(text) || is_yaml_special_number(text),
+        ScalarType::Boolean => ["true", "false", "yes", "no", "y", "n", "on", "off"].iter().any(|b| b.eq_ignore_ascii_case(text)),
+    }
+}
+
+/// A whole number as YAML writes one: an optional sign, then decimal digits (with `_` between them, or `:` between
+/// sexagesimal places), or `0x`, `0o` or `0b` and the digits of that base.
+fn is_yaml_integer(text: &str) -> bool {
+    let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (digits, radix, separators): (&str, u32, &[char]) = if let Some(hex) = body.strip_prefix("0x") {
+        (hex, 16, &['_'])
+    } else if let Some(octal) = body.strip_prefix("0o") {
+        (octal, 8, &['_'])
+    } else if let Some(binary) = body.strip_prefix("0b") {
+        (binary, 2, &['_'])
+    } else {
+        (body, 10, &['_', ':'])
+    };
+    digits.chars().next().is_some_and(|c| c.is_digit(radix))
+        && digits.chars().all(|c| c.is_digit(radix) || separators.contains(&c))
+        && !digits.ends_with(separators)
+}
+
+/// A number with a fraction or an exponent: `2.5`, `.5`, `-3.`, `1e6`, `6.02E+23`, with `_` between digits.
+fn is_yaml_decimal(text: &str) -> bool {
+    let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(at) => (&body[..at], Some(&body[at + 1..])),
+        None => (body, None),
+    };
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit() || c == '_');
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (mantissa, None),
+    };
+    let mantissa_ok = digits(whole)
+        && fraction.is_none_or(digits)
+        && (whole.chars().any(|c| c.is_ascii_digit()) || fraction.is_some_and(|f| f.chars().any(|c| c.is_ascii_digit())));
+    let exponent_ok = exponent.is_none_or(|e| {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !e.is_empty() && e.chars().all(|c| c.is_ascii_digit())
+    });
+    mantissa_ok && exponent_ok && (fraction.is_some() || exponent.is_some())
+}
+
+/// Infinity and not-a-number, as YAML (`.inf`, `-.Inf`, `.NaN`) and .NET (`Infinity`, `NaN`) write them.
+fn is_yaml_special_number(text: &str) -> bool {
+    let body = text.strip_prefix(['+', '-']).unwrap_or(text);
+    [".inf", ".nan", "infinity", "nan"].iter().any(|s| s.eq_ignore_ascii_case(body))
+}
+
 fn enum_ok(path: &str, value: &str, allowed: &[String]) -> bool {
     let carve_out = path == "load.mode" || path == "transform.onConvertError";
     allowed.iter().any(|a| {
@@ -916,13 +1023,11 @@ fn enum_ok(path: &str, value: &str, allowed: &[String]) -> bool {
 /// The result is sorted by start position and free of overlaps (a key token and
 /// its value token never share a range), which is what the LSP delta encoding
 /// and Monaco's provider both require.
+///
+/// A document with a syntax error is coloured above the error, from the index of
+/// those lines alone (FlowDocument::is_complete), so the colours do not come and
+/// go while a line is being typed.
 pub fn semantic_tokens(doc: &FlowDocument) -> Vec<SemanticToken> {
-    // A document that failed to parse has no reliable node index; colouring a
-    // half-parsed tree would flag correct keys as unknown, so emit nothing.
-    if doc.parse_error.is_some() {
-        return Vec::new();
-    }
-
     let census = Census::for_document(doc);
     let mut out = Vec::new();
 
@@ -940,6 +1045,10 @@ pub fn semantic_tokens(doc: &FlowDocument) -> Vec<SemanticToken> {
         if let (Resolution::Exact(entry), Some(value), NodeKind::Scalar) =
             (census.resolve(&loc.path), &loc.value, loc.value_kind)
         {
+            // An empty value has nothing to colour, and above a syntax error it may be one cut short.
+            if value.trim().is_empty() {
+                continue;
+            }
             if let Some(values) = &entry.enum_values {
                 let kind = if enum_ok(&entry.path, value, values) {
                     SemanticTokenKind::EnumMember
@@ -1529,10 +1638,14 @@ queries:
     }
 
     #[test]
-    fn semantic_tokens_empty_on_parse_error() {
+    fn semantic_tokens_colour_the_lines_above_a_parse_error_and_nothing_below_it() {
         let doc = FlowDocument::parse("name: demo\n  bad: : :\n:\n");
-        assert!(doc.parse_error.is_some());
-        assert!(semantic_tokens(&doc).is_empty());
+        let error_line = doc.parse_error.as_ref().expect("the document does not parse").range.start.line;
+        assert_eq!(error_line, 1);
+        let tokens = semantic_tokens(&doc);
+        assert_eq!(tokens.len(), 1, "{tokens:?}");
+        assert_eq!(tokens[0].kind, SemanticTokenKind::Property);
+        assert_eq!(tokens[0].range.start.line, 0);
     }
 
     #[test]
@@ -1755,5 +1868,120 @@ name: w
         assert!(census.entries.iter().any(|e| e.path == "two") && !census.entries.iter().any(|e| e.path == "one"));
         assert!(crate::census::unregister(&kind));
         assert!(Census::for_document_type("tests-replaced").is_none());
+    }
+
+    const FILE_FLOW: &str = "# A file flow.\nname: demo\nsource:\n  type: csv\n  location: ./data\ntarget:\n  connection: ${env:DB}\n  schema: dbo\n  table: demo\nload:\n  batchSize: 500\n  tableLock: true\n";
+
+    fn codes(src: &str) -> Vec<(u32, String)> {
+        diagnostics(&FlowDocument::parse(src))
+            .into_iter()
+            .map(|d| (d.range.start.line + 1, d.code.unwrap_or_default()))
+            .collect()
+    }
+
+    #[test]
+    fn a_syntax_error_marks_its_whole_line_and_names_the_mistake_without_the_parsers_position() {
+        let src = FILE_FLOW.replace("  schema: dbo", "  schema: dbo\n change: x");
+        let doc = FlowDocument::parse(&src);
+        let error = doc.parse_error.as_ref().expect("does not parse");
+        let line = doc.line_index.line_text(error.range.start.line as usize);
+        assert_eq!(line, " change: x");
+        assert_eq!(error.range.start.character, 1, "from the line's first character");
+        assert_eq!(error.range.end.character, 10, "to its last");
+        assert!(error.message.starts_with("invalid YAML: "), "{}", error.message);
+        assert!(!error.message.contains(&format!("{}:", error.range.start.line + 1)), "no position: {}", error.message);
+        assert!(error.message.contains("indentation"), "says what to look at: {}", error.message);
+    }
+
+    #[test]
+    fn the_keys_above_a_syntax_error_are_still_checked_and_nothing_below_it_is_reported_missing() {
+        let src = FILE_FLOW
+            .replace("  location: ./data", "  locaton: ./data")
+            .replace("load:", "load:\n  bad: : :\n:");
+        let found = codes(&src);
+        assert!(found.contains(&(5, "flow-unknown-key".to_string())), "{found:?}");
+        assert!(found.iter().any(|(_, code)| code == "flow-parse"), "{found:?}");
+        assert!(!found.iter().any(|(_, code)| code == "flow-missing-required"), "{found:?}");
+        // Above the error is checked, below it is not: the misspelt key after the error waits for the line to parse.
+        let below = FILE_FLOW.replace("load:", "load:\n  bad: : :\n:").replace("  tableLock: true", "  tableLok: true");
+        assert!(!codes(&below).iter().any(|(_, code)| code == "flow-unknown-key"));
+    }
+
+    #[test]
+    fn a_broken_document_is_still_analysed_as_the_kind_its_root_keys_say() {
+        let doc = FlowDocument::parse("name: demo\nsource:\n  server: src\n  bad: : :\nflowType: ing\n");
+        assert!(doc.parse_error.is_some());
+        assert_eq!(doc.flow_type.as_deref(), Some("ing"));
+        let doc = FlowDocument::parse("documentType: \"glossary\" # the kind\nname: x\n  - broken\n");
+        assert_eq!(doc.kind, DocumentKind::Document);
+        assert_eq!(doc.document_type.as_deref(), Some("glossary"));
+    }
+
+    #[test]
+    fn a_missing_required_key_is_marked_on_a_line_with_text() {
+        let src = FILE_FLOW.replace("name: demo\n", "");
+        let missing = diagnostics(&FlowDocument::parse(&src))
+            .into_iter()
+            .find(|d| d.code.as_deref() == Some("flow-missing-required"))
+            .expect("name is required");
+        assert_eq!(missing.range.start.line, 1, "on the first key, past the comment");
+        assert!(missing.range.end.character > missing.range.start.character, "a mark with width");
+
+        let typed = "# An ingestion.\nflowType: ing\nsource:\n  server: x\n";
+        let missing = diagnostics(&FlowDocument::parse(typed))
+            .into_iter()
+            .find(|d| d.code.as_deref() == Some("flow-missing-required"))
+            .expect("a required key is missing");
+        assert_eq!(missing.range.start.line, 1, "on flowType, which decides what is required");
+    }
+
+    #[test]
+    fn a_value_that_is_not_of_its_keys_type_is_refused_on_the_value() {
+        let src = FILE_FLOW.replace("batchSize: 500", "batchSize: lots").replace("tableLock: true", "tableLock: maybe");
+        let diags: Vec<_> = diagnostics(&FlowDocument::parse(&src))
+            .into_iter()
+            .filter(|d| d.code.as_deref() == Some("flow-invalid-type"))
+            .collect();
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        assert!(diags.iter().all(|d| d.severity == Severity::Error));
+        assert!(diags[0].message.contains("'lots' is not a whole number, and batchSize takes one"), "{}", diags[0].message);
+        assert!(diags[1].message.contains("'maybe' is not true or false"), "{}", diags[1].message);
+        let lines: Vec<u32> = diags.iter().map(|d| d.range.start.line).collect();
+        assert_eq!(lines, vec![10, 11]);
+    }
+
+    #[test]
+    fn every_form_the_loader_converts_passes_the_type_check() {
+        for value in ["500", "-3", "+7", "1_000", "0x1F", "0o17", "0b101", "1:30", "\"42\"", "~", "null", "", "${env:SIZE}", "{$param.size}"] {
+            let src = FILE_FLOW.replace("batchSize: 500", &format!("batchSize: {value}"));
+            assert!(!codes(&src).iter().any(|(_, c)| c == "flow-invalid-type"), "batchSize: {value}");
+        }
+        for value in ["true", "False", "yes", "NO", "on", "off", "y", "n"] {
+            let src = FILE_FLOW.replace("tableLock: true", &format!("tableLock: {value}"));
+            assert!(!codes(&src).iter().any(|(_, c)| c == "flow-invalid-type"), "tableLock: {value}");
+        }
+        for value in ["2.5", ".5", "-3.", "1e6", "6.02E+23", "1_000.5", ".inf", "-.Inf", ".NaN", "12"] {
+            assert!(scalar_fits(ScalarType::Number, value), "{value}");
+        }
+        for value in ["1.5", "ten", "0x", "1_", "--1", "1e5"] {
+            assert!(!scalar_fits(ScalarType::Integer, value), "{value}");
+        }
+        for value in ["e5", ".", "1.2.3", "1e", "fast"] {
+            assert!(!scalar_fits(ScalarType::Number, value), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_key_written_twice_in_a_block_is_reported_where_it_is_written_again() {
+        let src = FILE_FLOW.replace("  table: demo\n", "  table: demo\n  schema: stage\n");
+        let repeated = diagnostics(&FlowDocument::parse(&src))
+            .into_iter()
+            .find(|d| d.code.as_deref() == Some("flow-repeated-key"))
+            .expect("schema is written twice");
+        assert_eq!(repeated.range.start.line, 9);
+        assert_eq!(repeated.severity, Severity::Warning);
+        assert!(repeated.message.contains("here and on line 8"), "{}", repeated.message);
+        // The same key in two different blocks is not repeated.
+        assert!(!codes(FILE_FLOW).iter().any(|(_, c)| c == "flow-repeated-key"));
     }
 }

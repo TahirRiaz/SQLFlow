@@ -72,6 +72,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- `sqlflow validate --stdio` validates each document an editor sends on standard input, one JSON request per line, as
+  `validate` validates a file of an estate, from the text the editor holds and as the file at the path it gives, and
+  answers each on standard output with the loader's sentences and, for a YAML error, their line and column. The
+  language server keeps it running when its client names it (`initializationOptions.checker`) and shows its findings
+  on the node each names, held there by its path while lines above it change; the VS Code extension names the
+  command line it carries. The language engine also marks a value of the wrong kind for its key (a whole number, a
+  number, true or false) and a key written twice in a block
+  ([validate](docs/reference/cli/validate.md#checking-documents-for-an-editor)).
 - **Changing the type of a column that already exists.** A declared type change reaches the typed view and the ingestion
   target on the next run, classified in three tiers: a widening (in place when SQL Server records it in metadata, by a
   safe rewrite with `schema.allowTableRewrite` otherwise), a checked conversion (text to a date, a number, a bit or a
@@ -225,6 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit set for the SQL statements carries over ([Maintenance](docs/reference/concepts/maintenance.md)).
 
 ### Fixed
+- The language server painted every key as a `property` semantic token over the YAML grammar's colour, which most
+  themes colour as a variable or not at all, and sent no tokens while a line was half typed, so a document's colours
+  came and went in VS Code. It sends only an enum value its key allows. A YAML syntax error is marked on its whole line
+  instead of one character, no longer hides every other finding (the keys above it are still checked and coloured),
+  and a required key missing is marked on the `flowType` or first key instead of an empty range at the top.
 - A schedule whose cron date never comes (`0 0 31 2 *`, 31 February) stays parked: a sync, or an API create, stores no
   next fire for it, where it armed it at the sync time. The scheduler then claimed that occurrence, parked it and stamped
   a fire that ran nothing, and every schedule chained behind it fired its whole member set, once per sync of the

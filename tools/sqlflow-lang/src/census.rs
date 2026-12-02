@@ -62,6 +62,31 @@ pub struct KeyEntry {
     pub segs: Vec<Seg>,
 }
 
+/// The kind of single value an attribute takes, when its census type names exactly one that the loader converts the
+/// written text to, and refuses the document over when the text is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarType {
+    /// A whole number (`int`, `integer`).
+    Integer,
+    /// A number, whole or not (`number`, `double`, `decimal`, `float`).
+    Number,
+    /// True or false (`bool`, `boolean`).
+    Boolean,
+}
+
+impl KeyEntry {
+    /// The single kind of value this attribute takes, or None when its type is text, a block, a list, or one of several
+    /// (`string|object`), which the census cannot hold a written value against.
+    pub fn scalar_type(&self) -> Option<ScalarType> {
+        match self.ty.trim() {
+            "int" | "integer" => Some(ScalarType::Integer),
+            "number" | "double" | "decimal" | "float" => Some(ScalarType::Number),
+            "bool" | "boolean" => Some(ScalarType::Boolean),
+            _ => None,
+        }
+    }
+}
+
 /// Deserialize the census `required` field: a bool passes through; a prose
 /// string (a conditional requirement) is required-when-present, so non-empty
 /// maps to `true`; null/absent maps to `false`.

@@ -11,6 +11,7 @@ pub mod census;
 pub mod context;
 pub mod document;
 pub mod features;
+pub mod placement;
 pub mod text;
 
 pub use document::FlowDocument;

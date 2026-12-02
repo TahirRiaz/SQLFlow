@@ -125,6 +125,41 @@ impl LineIndex {
     pub fn line_count(&self) -> usize {
         self.line_starts.len()
     }
+
+    /// The range of a line's text, from its first character that is not a space to its last: what an editor
+    /// underlines when a finding is about the line as a whole. An empty range at the line's start when it holds only
+    /// spaces, and at the document's end past its last line.
+    pub fn content_range(&self, line: usize) -> Range {
+        if line >= self.line_starts.len() {
+            let end = self.position_of(self.chars.len());
+            return Range::new(end, end);
+        }
+        let start = self.line_starts[line];
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map(|&s| s.saturating_sub(1))
+            .unwrap_or(self.chars.len());
+        let text = &self.chars[start..end];
+        let first = text.iter().position(|c| !c.is_whitespace());
+        let last = text.iter().rposition(|c| !c.is_whitespace());
+        match (first, last) {
+            (Some(first), Some(last)) => self.range_of(start + first, start + last + 1),
+            _ => {
+                let at = self.position_of(start);
+                Range::new(at, at)
+            }
+        }
+    }
+
+    /// The line itself when it holds any text, else the nearest line above it that does, else the nearest below it:
+    /// where a finding about a blank line (the end of the file, say) is shown. None for a document of blank lines.
+    pub fn nearest_content_line(&self, line: usize) -> Option<usize> {
+        let last = self.line_starts.len().saturating_sub(1);
+        let line = line.min(last);
+        let has_text = |l: usize| !self.line_text(l).trim().is_empty();
+        (0..=line).rev().find(|&l| has_text(l)).or_else(|| (line + 1..=last).find(|&l| has_text(l)))
+    }
 }
 
 #[cfg(test)]

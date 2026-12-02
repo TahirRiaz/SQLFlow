@@ -2,13 +2,15 @@
 id: cli-validate
 title: sqlflow validate
 type: cli-command
-summary: Validate any flow document offline. Parses all eight document kinds, prints a per-kind OK line, warns on embedded credentials, exits 0 or 1.
+summary: Validate any flow document offline. Parses all eight document kinds, prints a per-kind OK line, warns on embedded credentials, exits 0 or 1; with --stdio, answers an editor for each document it sends.
 keywords:
   - validate
   - yaml
   - document kinds
   - exit codes
   - errors
+  - stdio
+  - editor checks
 cliCommand: validate
 related:
   - cli-run
@@ -22,6 +24,8 @@ sourceRefs:
   - src/SqlFlow.Execution/DocumentLoader.cs
   - src/SqlFlow.Core/Secrets/SecretHygiene.cs
   - src/SqlFlow.Yaml/YamlDocumentLoader.cs
+  - src/SqlFlow.Cli/ValidateServe.cs
+  - src/SqlFlow.Cli/LocalInspectVerbs.cs
 ---
 
 # sqlflow validate
@@ -30,6 +34,7 @@ sourceRefs:
 
 ```bash
 sqlflow validate <pipeline.flow.yaml> [-v|--verbose]
+sqlflow validate --stdio
 ```
 
 ## Description
@@ -52,6 +57,7 @@ Connection values such as `${env:NAME}` or `${keyvault:vault/secret}` are kept a
 | --- | --- | --- | --- |
 | `-v`, `--verbose` | flag | off | Prints diagnostics to stderr, including which git-ignored `.sqlflow/env` file was applied and how many variables it contributed. |
 | `-h`, `--help` | flag | off | Prints the usage text. Exits 0 when a file argument is also present, 1 otherwise. |
+| `--stdio` | flag | off | Takes no file: validates each document sent on standard input and answers on standard output, until the input ends. See [Checking documents for an editor](#checking-documents-for-an-editor). |
 
 ## Behavior and output notes
 
@@ -193,6 +199,36 @@ of `{file, ok, kind, name, error}`, so a CI step can gate on it structurally:
 sqlflow validate ./flows            # OK/BROKEN line per document, exit 1 if any is broken
 sqlflow validate ./flows --json     # the report array for CI
 ```
+
+## Checking documents for an editor
+
+`sqlflow validate --stdio` is validate as a long-lived process an editor keeps beside the documents it has open, so what a
+run would refuse a document for is shown on the line it is about while the document is written. The host and its modules
+are built once; each document is then validated as a file of an estate is (schedule libraries, AI context files,
+companion documents and flows alike, with the offline check), from the text the editor holds, saved or not, as the file
+at the path it gives, so what the document names beside it resolves from that file's folder. The first answer takes as
+long as a `validate` of one file; each later one takes milliseconds.
+
+One request per line on standard input, one answer per line on standard output, in order:
+
+```
+{"id":1,"path":"C:/estate/flows/orders.flow.yaml","text":"name: Orders\nsource:\n..."}
+{"id":1,"problems":[{"severity":"error","message":"invalid YAML - Exception during deserialization: The input string 'lots' was not in a correct format.","line":10,"column":14}]}
+```
+
+- `problems` is empty for a valid document. A problem's `severity` is `error` for what refuses the document and `warning`
+  for what loading warns of without refusing it (a credential written into it).
+- `message` is the loader's sentence without the document's path it starts with, redacted as every error shown is. When
+  the loader names a node it names it by its path (`'export.size' must be at least 1, got 0.`), which an editor
+  places on that node's key.
+- `line` and `column` (from 1) are given when the loader knows the place, as it does for a YAML error.
+- A request that cannot be read is answered with `error` and no problems, and with id 0 when its id cannot be read
+  either.
+
+In this mode everything else the command line writes, logs included, goes to standard error, so a line on standard output
+is always an answer. The process exits 0 when standard input ends. SQLFlow's language server runs it when its client names
+it in the initialization options (`{"checker": {"command": "sqlflow", "args": ["validate", "--stdio"]}}`), as the VS Code
+extension does with the command line it carries.
 
 ## See also
 

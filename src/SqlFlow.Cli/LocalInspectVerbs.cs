@@ -70,43 +70,30 @@ internal static class LocalInspectVerbs
         foreach (var file in files)
         {
             var relative = Path.GetRelativePath(root, file);
-            // A library is not a flow: the estate scan reads it on its own terms, so validate does too.
-            if (FlowSetCollector.IsScheduleLibraryFile(file))
-            {
-                results.Add(ValidateScheduleLibrary(documents, file, relative));
-                continue;
-            }
-
-            if (FlowSetCollector.IsSubscriberLibraryFile(file))
-            {
-                continue;
-            }
-
-            if (FlowSetCollector.IsAiContextFile(file))
-            {
-                results.Add(ValidateAiContext(file, relative));
-                continue;
-            }
-
+            string yaml;
             try
             {
-                // A companion document (a registered kind's mapping, say) validates under its own document type.
-                if (documents.ParseCompanion(File.ReadAllText(file), file) is { } companion)
-                {
-                    results.Add(new ValidationResult(relative, true, companion.DocumentType, companion.Name, null));
-                    continue;
-                }
-
-                // Parse warnings go to stderr exactly as single-file validate routes them.
-                var document = DocumentLoader.Load(documents, file, Console.Error.WriteLine);
-                DocumentLoader.CheckOffline(document, file);
-                var (kind, name) = Describe(document);
-                results.Add(new ValidationResult(relative, true, kind, name, null));
+                yaml = File.ReadAllText(file);
             }
-            catch (SqlFlowException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 results.Add(new ValidationResult(relative, false, null, null, ex.Message));
+                continue;
             }
+
+            var verdict = ValidateDocument(documents, file, relative, yaml);
+            if (!verdict.Read)
+            {
+                continue;
+            }
+
+            // Parse warnings go to stderr exactly as single-file validate routes them.
+            foreach (var warning in verdict.Warnings)
+            {
+                Console.Error.WriteLine(warning);
+            }
+
+            results.Add(new ValidationResult(relative, verdict.Ok, verdict.Kind, verdict.Name, verdict.Ok ? null : string.Join(" ", verdict.Problems)));
         }
 
         var broken = results.Count(r => !r.Ok);
@@ -130,46 +117,81 @@ internal static class LocalInspectVerbs
         return broken == 0 ? 0 : 1;
     }
 
-    /// <summary>
-    /// A shared-schedule library, parsed by the loader the estate scan uses. Every warning is an entry the scan would drop,
-    /// leaving the flows that join it without a schedule, so a library with any warning is broken.
-    /// </summary>
-    private static ValidationResult ValidateScheduleLibrary(YamlDocumentLoader documents, string file, string relative)
+    /// <summary>What validate makes of one document.</summary>
+    /// <param name="Read">False for a document validate does not read: a subscriber library, which the estate scan reads
+    /// on its own terms.</param>
+    /// <param name="Kind">What the document is (a flow kind, a document type, <c>schedules</c>, <c>ai-context</c>), when
+    /// that is known.</param>
+    /// <param name="Name">The document's name, when that is known.</param>
+    /// <param name="Problems">Why the document is refused: the loader's sentence, or each entry of a library the scan
+    /// would drop. Empty when it is valid.</param>
+    /// <param name="Refusal">The exception that refused it, when one did: it carries the place in the text of a YAML
+    /// error.</param>
+    /// <param name="Warnings">What loading it warns of without refusing it: a credential written into it, say.</param>
+    internal sealed record DocumentVerdict(
+        bool Read, string? Kind, string? Name, IReadOnlyList<string> Problems, SqlFlowException? Refusal, IReadOnlyList<string> Warnings)
     {
-        string yaml;
-        try
-        {
-            yaml = File.ReadAllText(file);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new ValidationResult(relative, false, null, null, ex.Message);
-        }
-
-        var library = documents.ScheduleLibraries().Parse(yaml, relative);
-        return library.Warnings.Count > 0
-            ? new ValidationResult(relative, false, null, null, string.Join(" ", library.Warnings))
-            : new ValidationResult(relative, true, "schedules", string.Join(", ", library.Schedules.Select(s => s.Name)), null);
+        /// <summary>Whether the document is valid.</summary>
+        public bool Ok => Problems.Count == 0;
     }
 
-    /// <summary>An AI context file, read as the sync reads it. Whether its tables and columns exist is only known
-    /// against a catalog, so this checks what the file itself says.</summary>
-    private static ValidationResult ValidateAiContext(string file, string relative)
+    /// <summary>
+    /// Validates one document, the text <paramref name="yaml"/> of <paramref name="file"/>, as validate validates a file of
+    /// an estate: a schedule library and an AI context file on their own terms, a companion document (a registered kind's
+    /// mapping, say) under its document type, and a flow through the loader a run uses, with the offline check validate
+    /// adds. A library's entries are named against <paramref name="label"/>; a flow is loaded as <paramref name="file"/>,
+    /// so what it names beside it resolves from the file's folder. The one path both the estate form and the editor's
+    /// checks (<see cref="ValidateServe"/>) take.
+    /// </summary>
+    internal static DocumentVerdict ValidateDocument(YamlDocumentLoader documents, string file, string label, string yaml)
     {
-        string yaml;
-        try
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentNullException.ThrowIfNull(yaml);
+
+        // A library is not a flow: the estate scan reads it on its own terms, so validate does too.
+        if (FlowSetCollector.IsSubscriberLibraryFile(file))
         {
-            yaml = File.ReadAllText(file);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new ValidationResult(relative, false, null, null, ex.Message);
+            return new DocumentVerdict(false, null, null, [], null, []);
         }
 
-        var parsed = YamlAiContextLoader.Parse(yaml, relative);
-        return parsed.Document is null
-            ? new ValidationResult(relative, false, "ai-context", parsed.Name, string.Join(" ", parsed.Problems))
-            : new ValidationResult(relative, true, "ai-context", parsed.Document.Name, null);
+        var warnings = new List<string>();
+        try
+        {
+            if (FlowSetCollector.IsScheduleLibraryFile(file))
+            {
+                // Every warning is an entry the scan would drop, leaving the flows that join it without a schedule, so a
+                // library with any warning is broken.
+                var library = documents.ScheduleLibraries().Parse(yaml, label);
+                return library.Warnings.Count > 0
+                    ? new DocumentVerdict(true, null, null, [.. library.Warnings], null, warnings)
+                    : new DocumentVerdict(true, "schedules", string.Join(", ", library.Schedules.Select(s => s.Name)), [], null, warnings);
+            }
+
+            if (FlowSetCollector.IsAiContextFile(file))
+            {
+                // Whether its tables and columns exist is only known against a catalog, so this checks what the file says.
+                var parsed = YamlAiContextLoader.Parse(yaml, label);
+                return parsed.Document is null
+                    ? new DocumentVerdict(true, "ai-context", parsed.Name, [.. parsed.Problems], null, warnings)
+                    : new DocumentVerdict(true, "ai-context", parsed.Document.Name, [], null, warnings);
+            }
+
+            // A companion document (a registered kind's mapping, say) validates under its own document type.
+            if (documents.ParseCompanion(yaml, file) is { } companion)
+            {
+                return new DocumentVerdict(true, companion.DocumentType, companion.Name, [], null, warnings);
+            }
+
+            var document = DocumentLoader.Load(documents, file, yaml, warnings.Add);
+            DocumentLoader.CheckOffline(document, file);
+            var (kind, name) = Describe(document);
+            return new DocumentVerdict(true, kind, name, [], null, warnings);
+        }
+        catch (SqlFlowException ex)
+        {
+            return new DocumentVerdict(true, null, null, [ex.Message], ex, warnings);
+        }
     }
 
     /// <summary>The (kind, name) of a loaded document, mirroring the discriminators single-file validate prints.</summary>
