@@ -202,6 +202,31 @@ public sealed class CliOfflineVerbTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task Validate_Stdio_AnswersEachRequestOnItsOwnLine_AndWritesNothingElseToStandardOutput()
+    {
+        RequireCli();
+        // The text is checked as the file at that path, which need not exist: an editor sends what it holds, saved or not.
+        var path = Fwd(Path.Combine(_dir, "unsaved.flow.yaml"));
+        var flow = "name: Stdio\nsource:\n  type: csv\n  location: ./data\ntarget:\n  connection: ${env:DWH}\n  schema: dbo\n  table: Stdio\n";
+        var requests = string.Join(
+            "\n",
+            JsonSerializer.Serialize(new { id = 1, path, text = flow }),
+            JsonSerializer.Serialize(new { id = 2, path, text = flow + "load:\n  batchSize: lots\n" }));
+
+        var result = await CliBinary.RunAsync(_dll, ["validate", "--stdio", "--verbose"], stdin: requests + "\n", workingDirectory: _dir);
+
+        Assert.True(result.Exit == 0, result.AllOutput);
+        var lines = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(2, lines.Length);
+        var answers = lines.Select(line => JsonDocument.Parse(line).RootElement).ToList();
+        Assert.Equal([1, 2], answers.Select(a => a.GetProperty("id").GetInt32()));
+        Assert.Equal(0, answers[0].GetProperty("problems").GetArrayLength());
+        var refused = Assert.Single(answers[1].GetProperty("problems").EnumerateArray());
+        Assert.Equal(10, refused.GetProperty("line").GetInt32());
+        Assert.DoesNotContain(path, refused.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
     public async Task Validate_MissingFile_Exit1()
     {
         RequireCli();

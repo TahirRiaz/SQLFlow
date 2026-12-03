@@ -66,9 +66,18 @@ internal static class Program
         // takes a subcommand (migrate/sync/status), and the control-plane verbs (health/login/logout/trigger/
         // runs/groups) address the remote API through flags; none take a pipeline file.
         var command = positional.Length > 0 ? positional[0].ToLowerInvariant() : string.Empty;
+        // 'validate --stdio' reads the documents it validates from standard input (an editor's checks) and answers each on
+        // standard output, one line per answer: everything else this run writes goes to standard error from here on, so a
+        // line on standard output is always an answer.
+        var validatesStdio = command == "validate" && args.Contains("--stdio");
+        if (validatesStdio)
+        {
+            Console.SetOut(Console.Error);
+        }
+
         // A module verb reads its own positionals and reports its own usage.
         var moduleVerb = modules.Find(command);
-        var needsFile = moduleVerb is null && command is not ("healthcheck" or "auth" or "db" or "worker" or "runs" or "user" or "detect-unique-key"
+        var needsFile = moduleVerb is null && !validatesStdio && command is not ("healthcheck" or "auth" or "db" or "worker" or "runs" or "user" or "detect-unique-key"
             or "health" or "login" or "logout" or "use" or "trigger" or "groups"
             or "whoami" or "doctor" or "summary" or "nodes" or "schedules" or "repos" or "pipelines"
             or "datasources" or "search" or "completions" or "powerbi" or "ai-context");
@@ -142,6 +151,13 @@ internal static class Program
             {
                 case "validate":
                 {
+                    if (validatesStdio)
+                    {
+                        using var requests = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+                        await using var answers = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { NewLine = "\n" };
+                        return await ValidateServe.ServeAsync(documents, requests, answers, CancellationToken.None).ConfigureAwait(false);
+                    }
+
                     // A directory validates the whole estate in one pass (the CI gate), and --json switches
                     // either shape to the machine-readable report; a single file keeps its detailed line.
                     if (Directory.Exists(file) || args.Contains("--json"))
@@ -2594,6 +2610,8 @@ internal static class Program
 
             Usage:
               sqlflow validate <pipeline.yaml>   Validate a pipeline definition
+                               [--stdio]         Validate each document sent on standard input, one JSON request per
+                                                 line, answering each on standard output (an editor's checks)
               sqlflow plan     <pipeline.yaml>   Show what a run would do (changes nothing; file and ingestion flows)
               sqlflow run      <pipeline.yaml>   Execute the pipeline (Ctrl+C aborts the in-flight statement and rolls back)
                                [--full]          Backfill: ignore the watermark, read everything the flow selects

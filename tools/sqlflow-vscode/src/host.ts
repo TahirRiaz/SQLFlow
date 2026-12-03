@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { cliCommand, offerCliInTerminals } from './cli';
+import { checkingCli, cliCommand, offerCliInTerminals } from './cli';
 import { Docs } from './docs/docs';
 import { DocumentIndex, IndexedDocument, recogniseOpenedDocuments } from './documents/documentIndex';
 import { pagePathOf } from './documents/recognition';
@@ -26,7 +26,7 @@ import { HostedSurroundings } from './gui/hostedLink';
 import { HostedPages, OpenPage } from './gui/hostedPages';
 import { HostedSession } from './gui/hostedSession';
 import { HostedSideBar, SIDE_BAR_VIEW } from './gui/hostedSideBar';
-import { startLspClient, stopLspClient } from './lsp/lspClient';
+import { LspOptions, restartLspClient, startLspClient, stopLspClient } from './lsp/lspClient';
 import { Estate, Pipeline } from './mcp/estate';
 import { connectAssistant, registerWithEditor } from './mcp/mcpSetup';
 import { McpServer } from './mcp/mcpServer';
@@ -514,11 +514,16 @@ export async function activateHost(context: vscode.ExtensionContext, host: Vscod
         module.activate(moduleContext);
     }
 
-    // Start the language server (optional; every other feature works without it).
-    void startLspClient(context, output, {
-        searchPaths: host.lspSearchPaths(extensionPath),
-        censusDirectories: host.censusDirectories(extensionPath),
-    });
+    // Start the language server (optional; every other feature works without it), and again when a program it runs is
+    // changed in the settings.
+    void startLspClient(context, output, lspOptions(host, extensionPath, output));
+    context.subscriptions.push(
+        vscode.workspace.onDidChangeConfiguration((event) => {
+            if (event.affectsConfiguration('sqlflow.cliPath') || event.affectsConfiguration('sqlflow.lspBinaryPath')) {
+                void restartLspClient(context, output, lspOptions(host, extensionPath, output));
+            }
+        })
+    );
 
     offerCliInTerminals(context, host.product);
     shareControlPlane();
@@ -529,6 +534,25 @@ export async function activateHost(context: vscode.ExtensionContext, host: Vscod
 
 export async function deactivateHost(): Promise<void> {
     await stopLspClient();
+}
+
+/**
+ * What the language server runs with: the host's builds and census files, and the host's command line answering for the
+ * loader (`validate --stdio`), so an open file shows what a run would refuse it for, on the line it is about.
+ */
+function lspOptions(host: VscodeHost, extensionPath: string, output: vscode.LogOutputChannel): LspOptions {
+    const cli = checkingCli(extensionPath);
+    if (!cli) {
+        output.info(
+            "[lsp] the loader's checks of open files are off: no command line is packaged with this build, and sqlflow.cliPath "
+            + 'is not set. The editor still checks keys and values as they are typed.'
+        );
+    }
+    return {
+        searchPaths: host.lspSearchPaths(extensionPath),
+        censusDirectories: host.censusDirectories(extensionPath),
+        checker: cli ? { command: cli, args: ['validate', '--stdio'] } : undefined,
+    };
 }
 
 async function pickSource(estate: Estate): Promise<{ id: string; name: string } | undefined> {

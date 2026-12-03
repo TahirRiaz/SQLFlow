@@ -10,8 +10,20 @@ export function bundledCli(extensionPath: string): string | undefined {
 
 /** The command line to run: the setting, else the packaged one, else whatever `sqlflow` names on this machine's PATH. */
 export function cliCommand(extensionPath: string): string {
-    const configured = vscode.workspace.getConfiguration('sqlflow').get<string>('cliPath', '').trim();
-    return configured || bundledCli(extensionPath) || 'sqlflow';
+    return configuredCli() || bundledCli(extensionPath) || 'sqlflow';
+}
+
+function configuredCli(): string {
+    return vscode.workspace.getConfiguration('sqlflow').get<string>('cliPath', '').trim();
+}
+
+/**
+ * The command line whose loader checks open files as they are written: the setting, else the packaged one. Never a
+ * `sqlflow` found on the PATH, which may be another product's, or a build without this one's modules, whose loader would
+ * refuse this product's documents. Undefined when neither is there; the editor's own checks run all the same.
+ */
+export function checkingCli(extensionPath: string): string | undefined {
+    return configuredCli() || bundledCli(extensionPath);
 }
 
 /**

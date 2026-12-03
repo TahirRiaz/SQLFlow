@@ -498,13 +498,15 @@
       "path": "cli/validate.md",
       "title": "sqlflow validate",
       "type": "cli-command",
-      "summary": "Validate any flow document offline. Parses all eight document kinds, prints a per-kind OK line, warns on embedded credentials, exits 0 or 1.",
+      "summary": "Validate any flow document offline. Parses all eight document kinds, prints a per-kind OK line, warns on embedded credentials, exits 0 or 1; with --stdio, an...",
       "keywords": [
         "validate",
         "yaml",
         "document kinds",
         "exit codes",
-        "errors"
+        "errors",
+        "stdio",
+        "editor checks"
       ],
       "cliCommand": "validate",
       "related": [
@@ -519,7 +521,9 @@
         "src/SqlFlow.SqlServer/Query/ReportStatements.cs",
         "src/SqlFlow.Execution/DocumentLoader.cs",
         "src/SqlFlow.Core/Secrets/SecretHygiene.cs",
-        "src/SqlFlow.Yaml/YamlDocumentLoader.cs"
+        "src/SqlFlow.Yaml/YamlDocumentLoader.cs",
+        "src/SqlFlow.Cli/ValidateServe.cs",
+        "src/SqlFlow.Cli/LocalInspectVerbs.cs"
       ]
     },
     {

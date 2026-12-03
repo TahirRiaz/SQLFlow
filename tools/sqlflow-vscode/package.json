@@ -125,7 +125,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "The sqlflow command line. Empty uses the one this extension carries, else sqlflow on the PATH."
+          "description": "The sqlflow command line. Empty uses the one this extension carries, else sqlflow on the PATH. The checks of open files run through it too (validate --stdio), and through the carried one when this is empty, never through one on the PATH."
         },
         "sqlflow.recognizeDocuments": {
           "type": "boolean",

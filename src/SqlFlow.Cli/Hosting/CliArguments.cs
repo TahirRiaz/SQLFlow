@@ -56,7 +56,7 @@ public sealed class CliArguments
         "--metrics", "--no-db-sync", "--no-expiry", "--no-metadata", "--no-observed", "--no-push",
         "--no-store", "--no-tables", "--no-validate", "--no-verify", "--no-views", "--no-wait",
         "--objects", "--preview", "--provenance", "--recursive", "--remote", "--retrain", "--show-sql",
-        "--statements", "--strict", "--system", "--up", "--values", "--verbose",
+        "--statements", "--stdio", "--strict", "--system", "--up", "--values", "--verbose",
         "--with-token", "--yaml",
 
         // The short forms, which take no value either.

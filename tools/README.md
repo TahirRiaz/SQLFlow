@@ -47,6 +47,19 @@ same `keys` format as SQLFlow's own files with the kind it describes at the top 
 through `register_census(json)`, which the GUI calls for each census a GUI module contributes. A document whose
 `documentType` has no census is not analysed as a flow: the editor says once that its keys are not checked.
 
+What the census cannot tell, the loader can: whether a value passes the rules between keys, whether what a flow names
+beside it is on disk, whatever a run would refuse the document for. A client that names a checker in the initialization
+options (`{ "checker": { "command": "sqlflow", "args": ["validate", "--stdio"] } }`, see
+[validate](../docs/reference/cli/validate.md#checking-documents-for-an-editor)) has `sqlflow-lsp` keep it running and
+show its findings beside the engine's: each saved file is checked when it opens, once its edits pause, and again when any
+file is saved. A finding is placed on the node the loader's sentence names (`'export.size' must be at least 1, got 0.`
+on `size`, `transform.columns['amount'] is virtual and must declare an 'expr'.` on the column named `amount`), and held
+there by its path while lines above it change. A checker that stops is started again, at most three times in five minutes.
+
+The engine marks a YAML syntax error on its whole line and keeps checking the keys above it. `sqlflow-lsp` sends only one
+kind of semantic token, an enum value its key allows: an editor colours YAML with a grammar of its own, and a token
+paints over that colour, so a key keeps its theme's colour while it is typed.
+
 ## Build
 
 ```sh

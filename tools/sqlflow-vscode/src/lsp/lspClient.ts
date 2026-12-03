@@ -10,12 +10,21 @@ import {
 
 let client: LanguageClient | undefined;
 
+/** A program that answers for the loader of the host that runs a document: the language server keeps it running and
+ * shows what it says about each open file beside its own checks. */
+export interface LspChecker {
+    command: string;
+    args: string[];
+}
+
 /** Where the language server runs from, and what a host adds to what it knows. */
 export interface LspOptions {
     /** Folders that may hold a build, beside the setting and `bin/`. */
     searchPaths: string[];
     /** The key census files of the flow kinds and documents the host's modules add. */
     censusDirectories: string[];
+    /** The loader's checks of open files, when the host's command line is at hand. */
+    checker?: LspChecker;
 }
 
 /**
@@ -70,9 +79,12 @@ export async function startLspClient(
             { scheme: 'file', language: 'sqlflow-flow' },
             { scheme: 'untitled', language: 'sqlflow-flow' },
         ],
-        initializationOptions: { censusDirectories: options.censusDirectories },
+        initializationOptions: { censusDirectories: options.censusDirectories, checker: options.checker ?? null },
         outputChannel: output,
     };
+    if (options.checker) {
+        output.info(`[lsp] the loader's checks of open files run through ${options.checker.command} ${options.checker.args.join(' ')}`);
+    }
 
     client = new LanguageClient('sqlflowLsp', 'SQLFlow Language Server', serverOptions, clientOptions);
     try {
@@ -92,4 +104,20 @@ export async function stopLspClient(): Promise<void> {
         await client.stop();
         client = undefined;
     }
+}
+
+/** Starts the language server again with `options`: a program it runs was changed in the settings. */
+export async function restartLspClient(
+    context: vscode.ExtensionContext,
+    output: vscode.LogOutputChannel,
+    options: LspOptions
+): Promise<boolean> {
+    try {
+        await stopLspClient();
+    } catch (err) {
+        // A server that has stopped on its own cannot be stopped again; the new one starts all the same.
+        output.warn(`[lsp] the running language server did not stop cleanly: ${err}`);
+        client = undefined;
+    }
+    return startLspClient(context, output, options);
 }

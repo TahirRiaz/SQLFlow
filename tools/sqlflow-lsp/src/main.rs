@@ -3,6 +3,7 @@
 //! Logging goes to stderr so it never corrupts the JSON-RPC channel on stdout.
 
 mod census_dirs;
+mod checks;
 mod server;
 
 use tower_lsp::{LspService, Server};

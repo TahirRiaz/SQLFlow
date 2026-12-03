@@ -21,8 +21,24 @@ public static class DocumentLoader
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        return Prepare(documents.LoadFile(file), file, onSecretWarning);
+    }
 
-        var document = documents.LoadFile(file) switch
+    /// <summary>Loads a flow document from <paramref name="yaml"/>, the text of <paramref name="file"/> as an editor holds
+    /// it (saved or not), exactly as <see cref="Load(YamlDocumentLoader, string, Action{string}?)"/> loads the file: the
+    /// same file-relative fixups against the file's folder, and the same secret-hygiene check.</summary>
+    public static FlowDocument Load(YamlDocumentLoader documents, string file, string yaml, Action<string>? onSecretWarning = null)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentNullException.ThrowIfNull(yaml);
+        return Prepare(documents.Parse(yaml, file), file, onSecretWarning);
+    }
+
+    /// <summary>The file-relative fixups and the secret-hygiene check every load applies to a parsed document.</summary>
+    private static FlowDocument Prepare(FlowDocument parsed, string file, Action<string>? onSecretWarning)
+    {
+        var document = parsed switch
         {
             FileFlowDocument doc => new FileFlowDocument { Flow = ResolveRelativeLocation(doc.Flow, file) },
             ExportFlowDocument doc => new ExportFlowDocument { Document = ResolveRelativeExportPath(doc.Document, file) },
