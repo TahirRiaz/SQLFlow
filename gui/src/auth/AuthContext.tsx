@@ -2,9 +2,17 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { isApiError, setAuthToken, setUnauthorizedHandler } from "../api/client";
 import { authApi } from "../api/endpoints";
 import type { EntraProviderInfo } from "../api/types";
+import { EntraAccessError, noteEntraAccessFailure, setEntraAccess, takeEntraAccessAnswer } from "./entraAccess";
 import type { EntraSignInState } from "./entraSignIn";
 import { saveLoginPrefs } from "./loginPrefs";
-import { finishEntraSignIn, startEntraSignIn } from "./msal";
+import {
+  acquireEntraAccess,
+  finishEntraAccessSignIn,
+  finishEntraSignIn,
+  forgetEntraAccounts,
+  startEntraAccessSignIn,
+  startEntraSignIn,
+} from "./msal";
 
 /** The signed-in session as the GUI holds it. The token also lives in the API client for request headers. */
 export interface Session {
@@ -119,6 +127,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     for (const store of backers()) {
       store.removeItem(STORAGE_KEY);
     }
+    // The Microsoft accounts and tokens this tab holds were the person's: whoever signs in next here gets none of them.
+    void forgetEntraAccounts().catch((error: unknown) => {
+      console.error("The Microsoft accounts this tab holds could not be forgotten.", error);
+    });
     // Whatever comes next is a fresh sign-in holding a fresh token: nothing left to roll on this load.
     rolledOnLoad.current = true;
     setAuthToken(null);
@@ -146,6 +158,58 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession(full);
     setSessionEndedReason(null);
   }, []);
+
+  // A redirect for a module's token that Entra answered in this tab (the bootstrap held the answer): finished once, as the
+  // GUI starts, so the page the person came back to finds the token. How it ended is kept for that page to say.
+  useEffect(() => {
+    const answer = takeEntraAccessAnswer();
+    if (answer === null) {
+      return;
+    }
+
+    void (async () => {
+      try {
+        const { entra } = await authApi.providers();
+        await finishEntraAccessSignIn(entra, answer);
+      } catch (error) {
+        noteEntraAccessFailure(error);
+      }
+    })();
+  }, []);
+
+  // A module asks for a token for an API it reaches on the person's behalf (entraAccess.ts) as the person signed in, through
+  // the Microsoft sign-in the control plane names. Only a user-backed session has a person to ask as.
+  const accessSubject = session?.renewable === true ? session.subject : null;
+  useEffect(() => {
+    if (accessSubject === null) {
+      setEntraAccess(null);
+      return;
+    }
+
+    let providers: Promise<EntraProviderInfo> | null = null;
+    const microsoft = async (): Promise<EntraProviderInfo> => {
+      providers ??= authApi.providers().then((answer) => answer.entra);
+      let entra: EntraProviderInfo;
+      try {
+        entra = await providers;
+      } catch (error) {
+        // Read again on the next ask rather than keep the failure.
+        providers = null;
+        throw new EntraAccessError("failed", `How this control plane signs people in could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      }
+
+      if (!entra.enabled) {
+        throw new EntraAccessError("unavailable", "This control plane does not sign people in with Microsoft, so there is no Microsoft token to ask for.");
+      }
+
+      return entra;
+    };
+    setEntraAccess({
+      token: async (request) => acquireEntraAccess(await microsoft(), request, accessSubject),
+      signIn: async (request, returnTo) => startEntraAccessSignIn(await microsoft(), request, accessSubject, returnTo),
+    });
+    return () => setEntraAccess(null);
+  }, [accessSubject]);
 
   // A 401 on an authenticated call means the token no longer works (expired or the signing key rotated).
   useEffect(() => {

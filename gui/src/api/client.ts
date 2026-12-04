@@ -8,14 +8,27 @@ export class ApiError extends Error {
   readonly title: string;
   readonly detail: string | null;
   readonly correlationId: string | null;
+  /** The problem's `type`, a URI naming the kind of refusal, when the API gave one. */
+  readonly type: string | null;
+  /** The problem's extension members: every field beside type, title, status, detail, instance and correlationId. */
+  readonly extensions: Readonly<Record<string, unknown>>;
 
-  constructor(status: number, title: string, detail: string | null, correlationId: string | null) {
+  constructor(
+    status: number,
+    title: string,
+    detail: string | null,
+    correlationId: string | null,
+    type: string | null = null,
+    extensions: Readonly<Record<string, unknown>> = {},
+  ) {
     super(detail ? `${title}: ${detail}` : title);
     this.name = "ApiError";
     this.status = status;
     this.title = title;
     this.detail = detail;
     this.correlationId = correlationId;
+    this.type = type;
+    this.extensions = extensions;
   }
 }
 
@@ -57,10 +70,19 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 // ---- Headers the registered modules add (installed by the module registry) -----------------------------------------
 
-/** A header a module adds to every authenticated call, read as each call is made; null or blank leaves it out of that call. */
+/** The call a module's header or recovery is asked about: its method, and its path under the API's base without its query. */
+export interface RequestCall {
+  method: string;
+  path: string;
+}
+
+/**
+ * A header a module adds to the authenticated calls, read as each call is made, with the call it is for; null or blank
+ * leaves it out of that call.
+ */
 export interface RequestHeaderSource {
   name: string;
-  value: () => string | null;
+  value: (call: RequestCall) => string | null;
 }
 
 let headerSources: readonly RequestHeaderSource[] = [];
@@ -70,26 +92,69 @@ export function setModuleRequestHeaders(sources: readonly RequestHeaderSource[])
   headerSources = sources;
 }
 
+/**
+ * How a module answers a call the API refused with a problem it knows: the headers to send the call once more with (a
+ * credential the problem asked for), or null to let the refusal stand. It may reject with an error of its own, which the
+ * call rejects with instead (say, that the person must sign in somewhere first).
+ */
+export interface ProblemRecovery {
+  recover: (error: ApiError, call: RequestCall) => Promise<Readonly<Record<string, string>> | null>;
+}
+
+let recoveries: readonly ProblemRecovery[] = [];
+
+/** The module registry installs the recoveries the registered modules give, once, before the app renders. */
+export function setProblemRecoveries(next: readonly ProblemRecovery[]): void {
+  recoveries = next;
+}
+
 /** Characters an HTTP header value can carry: visible ASCII, space, tab and the obs-text range, never a line break. */
 const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+
+/** The headers every call sets itself, which no module may give, not even to send a refused call once more. */
+const CLIENT_HEADERS = new Set(["accept", "authorization", "content-type"]);
+
+/** Sets one header a module gives, refusing a value no header can carry, naming it, rather than leaving that to fetch. */
+function setModuleHeader(headers: Record<string, string>, name: string, value: string): void {
+  if (CLIENT_HEADERS.has(name.toLowerCase())) {
+    throw new Error(`A module gave the header '${name}', which every call sets itself.`);
+  }
+
+  if (!HEADER_VALUE.test(value)) {
+    throw new Error(`The header '${name}' a module adds to a call has a value no HTTP header can carry.`);
+  }
+
+  headers[name] = value;
+}
 
 /**
  * Adds the module headers to one authenticated call. A value no header can carry is refused here, naming the header, rather
  * than left to fetch, whose TypeError would read as an unreachable control plane.
  */
-function addModuleHeaders(headers: Record<string, string>): void {
+function addModuleHeaders(headers: Record<string, string>, call: RequestCall): void {
   for (const source of headerSources) {
-    const value = source.value();
+    const value = source.value(call);
     if (value === null || value.trim() === "") {
       continue;
     }
 
-    if (!HEADER_VALUE.test(value)) {
-      throw new Error(`The header '${source.name}' a module adds to every call has a value no HTTP header can carry.`);
-    }
-
-    headers[source.name] = value;
+    setModuleHeader(headers, source.name, value);
   }
+}
+
+/**
+ * The headers a module gives to send a refused call once more with, from the first recovery that knows the refusal; null
+ * when none does. A recovery that rejects makes the call reject with its error.
+ */
+async function recoveryHeaders(error: ApiError, call: RequestCall): Promise<Readonly<Record<string, string>> | null> {
+  for (const recovery of recoveries) {
+    const headers = await recovery.recover(error, call);
+    if (headers !== null) {
+      return headers;
+    }
+  }
+
+  return null;
 }
 
 // ---- Rate-limit pause (the control plane's per-caller window) --------------------------------------------------------
@@ -175,37 +240,56 @@ async function request<T>(options: RequestOptions): Promise<T> {
     }
   }
 
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (!options.anonymous) {
-    addModuleHeaders(headers);
-  }
-  if (!options.anonymous && currentToken) {
-    headers.Authorization = `Bearer ${currentToken}`;
-  }
-  if (options.body !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
-
-  let response: Response;
-  try {
-    response = await transport(url, {
-      method: options.method,
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: options.signal ?? null,
-    });
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error;
+  const call: RequestCall = { method: options.method, path: callPath(options.path) };
+  const send = async (recovered: Readonly<Record<string, string>> | null): Promise<Response> => {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (!options.anonymous) {
+      addModuleHeaders(headers, call);
+      for (const [name, value] of Object.entries(recovered ?? {})) {
+        setModuleHeader(headers, name, value);
+      }
+    }
+    if (!options.anonymous && currentToken) {
+      headers.Authorization = `Bearer ${currentToken}`;
+    }
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
     }
 
-    throw new ApiError(0, "Control plane unreachable",
-      "The API did not answer; check that the control plane is running and CORS allows this origin.", null);
-  }
+    let answered: Response;
+    try {
+      answered = await transport(url, {
+        method: options.method,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: options.signal ?? null,
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw error;
+      }
 
-  noteAnswer(response, !options.anonymous);
+      throw new ApiError(0, "Control plane unreachable",
+        "The API did not answer; check that the control plane is running and CORS allows this origin.", null);
+    }
+
+    noteAnswer(answered, !options.anonymous);
+    return answered;
+  };
+
+  let response = await send(null);
   if (!response.ok) {
-    throw await toApiError(response);
+    const refused = await toApiError(response);
+    const recovered = options.anonymous ? null : await recoveryHeaders(refused, call);
+    if (recovered === null) {
+      throw refused;
+    }
+
+    // Once more with what the module gave; a second refusal stands as the answer.
+    response = await send(recovered);
+    if (!response.ok) {
+      throw await toApiError(response);
+    }
   }
 
   if (response.status === 204) {
@@ -218,28 +302,42 @@ async function request<T>(options: RequestOptions): Promise<T> {
   return (text.length > 0 ? (JSON.parse(text) as T) : (undefined as T));
 }
 
+/** A call's path as a module is told it: under the API's base, without its query. */
+function callPath(path: string): string {
+  const query = path.indexOf("?");
+  return query < 0 ? path : path.slice(0, query);
+}
+
+/** The members of an RFC 7807 problem the ApiError holds by name; every other member is an extension. */
+const PROBLEM_MEMBERS = new Set(["type", "title", "status", "detail", "instance", "correlationId", "extensions"]);
+
 async function toApiError(response: Response): Promise<ApiError> {
   let title = `HTTP ${response.status}`;
   let detail: string | null = null;
+  let type: string | null = null;
+  let extensions: Record<string, unknown> = {};
   let correlationId = response.headers.get("X-Correlation-ID");
   const contentType = response.headers.get("Content-Type") ?? "";
   if (contentType.includes("json")) {
     try {
       const problem = (await response.json()) as {
+        type?: unknown;
         title?: string;
         detail?: string;
         correlationId?: string;
         extensions?: { correlationId?: string };
-      };
+      } & Record<string, unknown>;
       title = problem.title ?? title;
       detail = problem.detail ?? null;
+      type = typeof problem.type === "string" && problem.type !== "" ? problem.type : null;
       correlationId = problem.correlationId ?? problem.extensions?.correlationId ?? correlationId;
+      extensions = Object.fromEntries(Object.entries(problem).filter(([name]) => !PROBLEM_MEMBERS.has(name)));
     } catch {
       // A non-JSON error body (proxy page, empty body): the status-derived title stands.
     }
   }
 
-  return new ApiError(response.status, title, detail, correlationId);
+  return new ApiError(response.status, title, detail, correlationId, type, extensions);
 }
 
 export function get<T>(path: string, query?: QueryParams, signal?: AbortSignal): Promise<T> {
@@ -271,16 +369,34 @@ async function getRaw(path: string, accept: string, query: QueryParams | undefin
     }
   }
 
-  const headers: Record<string, string> = { Accept: accept };
-  addModuleHeaders(headers);
-  if (currentToken) {
-    headers.Authorization = `Bearer ${currentToken}`;
-  }
+  const call: RequestCall = { method: "GET", path: callPath(path) };
+  const send = async (recovered: Readonly<Record<string, string>> | null): Promise<Response> => {
+    const headers: Record<string, string> = { Accept: accept };
+    addModuleHeaders(headers, call);
+    for (const [name, value] of Object.entries(recovered ?? {})) {
+      setModuleHeader(headers, name, value);
+    }
+    if (currentToken) {
+      headers.Authorization = `Bearer ${currentToken}`;
+    }
 
-  const response = await transport(url, { method: "GET", headers, signal: signal ?? null });
-  noteAnswer(response, true);
+    const answered = await transport(url, { method: "GET", headers, signal: signal ?? null });
+    noteAnswer(answered, true);
+    return answered;
+  };
+
+  let response = await send(null);
   if (!response.ok) {
-    throw await toApiError(response);
+    const refused = await toApiError(response);
+    const recovered = await recoveryHeaders(refused, call);
+    if (recovered === null) {
+      throw refused;
+    }
+
+    response = await send(recovered);
+    if (!response.ok) {
+      throw await toApiError(response);
+    }
   }
 
   return response;
@@ -321,7 +437,7 @@ export async function streamSse(
   }
 
   const headers: Record<string, string> = { Accept: "text/event-stream" };
-  addModuleHeaders(headers);
+  addModuleHeaders(headers, { method: init?.method ?? "GET", path: callPath(path) });
   if (currentToken) {
     headers.Authorization = `Bearer ${currentToken}`;
   }
@@ -448,7 +564,7 @@ export async function postBinary<T>(
   }
 
   const headers: Record<string, string> = { Accept: "application/json", "Content-Type": contentType };
-  addModuleHeaders(headers);
+  addModuleHeaders(headers, { method: "POST", path: callPath(path) });
   if (currentToken) {
     headers.Authorization = `Bearer ${currentToken}`;
   }

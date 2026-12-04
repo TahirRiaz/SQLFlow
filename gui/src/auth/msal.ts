@@ -1,8 +1,23 @@
-import { AuthError, PublicClientApplication, type AuthenticationResult } from "@azure/msal-browser";
+import {
+  AuthError,
+  InteractionRequiredAuthError,
+  PublicClientApplication,
+  type AccountInfo,
+  type AuthenticationResult,
+} from "@azure/msal-browser";
 import type { EntraProviderInfo } from "../api/types";
+import {
+  EntraAccessError,
+  encodeEntraAccessState,
+  entraAccessMessage,
+  entraAccessReason,
+  type EntraAccessRequest,
+  type EntraAccessToken,
+} from "./entraAccess";
 import {
   decodeEntraSignInState,
   encodeEntraSignInState,
+  entraLoginHint,
   entraSignInFailureMessage,
   isAbandonedSignIn,
   type EntraSignInState,
@@ -127,4 +142,143 @@ export async function finishEntraSignIn(entra: EntraProviderInfo, answer: string
   }
 
   return { idToken: result.idToken, state: decodeEntraSignInState(result.state) };
+}
+
+// ---- Tokens for the APIs a module reaches on the person's behalf ---------------------------------------------------------
+
+/**
+ * The redirect for a token whose answer this page load brought, finished before any token is asked for: MSAL refuses a
+ * silent request while one it started in this tab is still open.
+ */
+let accessSettled: Promise<void> = Promise.resolve();
+
+/** The account MSAL holds for the person signed in, by their sign-in name; null when it holds none for them. */
+function accountOf(msal: PublicClientApplication, username: string): AccountInfo | null {
+  const name = username.trim().toLowerCase();
+  return msal.getAllAccounts().find((account) => account.username.trim().toLowerCase() === name) ?? null;
+}
+
+/** A failure to get a token, as the reason a page acts on and the words a person reads. */
+function describeAccessFailure(error: unknown): EntraAccessError {
+  if (error instanceof EntraAccessError) {
+    return error;
+  }
+
+  if (error instanceof AuthError) {
+    const detail = error.errorMessage || error.message;
+    const reason = error instanceof InteractionRequiredAuthError ? "sign-in-needed" : entraAccessReason(error.errorCode, detail);
+    return new EntraAccessError(reason, entraAccessMessage(reason, error.errorCode, detail), error.errorCode);
+  }
+
+  const detail = error instanceof Error ? error.message : String(error);
+  return new EntraAccessError("failed", entraAccessMessage("failed", null, detail));
+}
+
+/** The token MSAL answered with, refused when it carries none. */
+function tokenOf(result: AuthenticationResult): EntraAccessToken {
+  if (!result.accessToken) {
+    throw new EntraAccessError("failed", entraAccessMessage("failed", null, "Microsoft answered without an access token."));
+  }
+
+  const expires = result.expiresOn?.getTime() ?? Date.now() + 5 * 60_000;
+  return { accessToken: result.accessToken, expiresOnMs: expires };
+}
+
+/**
+ * A token for `request` for the person signed in as `username`: the one MSAL holds while it has time left, else one MSAL
+ * gets with the refresh token this tab holds, else one a hidden frame gets from the browser's Microsoft session, naming
+ * the account so no other is picked. Rejects with an EntraAccessError: `sign-in-needed` when only a page of Microsoft's
+ * own will do (startEntraAccessSignIn), `refused` when Entra will not issue it at all.
+ */
+export async function acquireEntraAccess(entra: EntraProviderInfo, request: EntraAccessRequest, username: string): Promise<EntraAccessToken> {
+  if (request.scopes.length === 0) {
+    throw new EntraAccessError("failed", "A token is asked for no scope.");
+  }
+
+  let msal: PublicClientApplication;
+  try {
+    msal = await getInstance(entra);
+    await accessSettled;
+  } catch (error) {
+    throw describeAccessFailure(error);
+  }
+
+  const scopes = [...request.scopes];
+  const authority = request.authority ?? undefined;
+  const account = accountOf(msal, username);
+  if (account !== null) {
+    try {
+      // MSAL answers from a held token only while it has more than its renewal offset left, and asks again otherwise.
+      return tokenOf(await msal.acquireTokenSilent({ scopes, account, authority, forceRefresh: request.forceRefresh === true }));
+    } catch (error) {
+      if (!(error instanceof InteractionRequiredAuthError)) {
+        throw describeAccessFailure(error);
+      }
+      // The refresh token is gone or not enough: the browser's Microsoft session may still answer, below.
+    }
+  }
+
+  const loginHint = entraLoginHint(username);
+  if (loginHint === undefined) {
+    throw new EntraAccessError("unavailable", `${username} is not a Microsoft account, so Microsoft has no token to give for it.`);
+  }
+
+  try {
+    return tokenOf(await msal.ssoSilent({ scopes, loginHint, authority }));
+  } catch (error) {
+    throw describeAccessFailure(error);
+  }
+}
+
+/**
+ * Leaves for Microsoft in this tab to get a token for `request` as `username`, consenting where Microsoft asks, and comes
+ * back to `returnTo`: the bootstrap holds the answer and finishEntraAccessSignIn finishes it, with the session untouched.
+ * The returned promise only ever rejects: when the page could not leave.
+ */
+export async function startEntraAccessSignIn(
+  entra: EntraProviderInfo,
+  request: EntraAccessRequest,
+  username: string,
+  returnTo: string,
+): Promise<never> {
+  try {
+    const msal = await getInstance(entra);
+    await settleEarlierSignIn(msal);
+    await msal.acquireTokenRedirect({
+      scopes: [...request.scopes],
+      authority: request.authority ?? undefined,
+      loginHint: entraLoginHint(username),
+      state: encodeEntraAccessState(returnTo),
+    });
+  } catch (error) {
+    throw describeAccessFailure(error);
+  }
+
+  throw new EntraAccessError("failed", "The browser stayed on this page instead of opening Microsoft's sign-in. Try again.");
+}
+
+/**
+ * Finishes the redirect for a token Entra answered (the answer the bootstrap held): MSAL matches it to the request this
+ * tab sent and keeps the token, so the page's next ask is answered from it. A token asked for meanwhile waits on this.
+ */
+export function finishEntraAccessSignIn(entra: EntraProviderInfo, answer: string): Promise<void> {
+  const finishing = (async () => {
+    const msal = await getInstance(entra);
+    const result = await msal.handleRedirectPromise({ hash: answer, navigateToLoginRequestUrl: false });
+    if (result === null) {
+      throw new EntraAccessError("failed", "Microsoft answered a request this tab is not waiting for. Try again.");
+    }
+  })();
+  // Whatever it ends in, a later ask goes ahead: a failed finish leaves the token to be asked for again.
+  accessSettled = finishing.catch(() => undefined);
+  return finishing.catch((error: unknown) => {
+    throw describeAccessFailure(error);
+  });
+}
+
+/** Forgets every account and token MSAL holds in this tab, so the next person signed in here is never given them. */
+export async function forgetEntraAccounts(): Promise<void> {
+  if (instance !== null) {
+    await instance.clearCache();
+  }
 }

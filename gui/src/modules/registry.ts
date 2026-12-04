@@ -6,7 +6,7 @@
 
 import type { ComponentType, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { setModuleRequestHeaders } from "../api/client";
+import { setModuleRequestHeaders, setProblemRecoveries, type ProblemRecovery, type RequestCall } from "../api/client";
 import type { PipelineDetail, RunDetail, RunSummary, RunValue, SearchCategory } from "../api/types";
 import type { Column } from "../components/DataTable";
 import type { MenuGroupLayout, MenuLayout, MenuSectionLayout } from "../layout/menuLayout";
@@ -293,17 +293,24 @@ export interface TitleBarContribution {
 }
 
 /**
- * A header a module adds to every authenticated call the workbench makes to the control plane: a selection its title bar
+ * A header a module adds to the authenticated calls the workbench makes to the control plane: a selection its title bar
  * control holds (the scope every one of its pages is read in, say), which the module's endpoints read. `value` is read as
- * each call is made, so a new selection reaches the next call; null or blank leaves the header out of that call. A module
- * cannot replace a header SQLFlow sets itself (`Accept`, `Authorization`, `Content-Type`), and two modules cannot add the
- * same one.
+ * each call is made, with the call's method and path, so a new selection reaches the next call and a header meant for
+ * some routes is left off the others; null or blank leaves the header out of that call. A module cannot replace a header
+ * SQLFlow sets itself (`Accept`, `Authorization`, `Content-Type`), and two modules cannot add the same one.
  */
 export interface RequestHeaderContribution {
   /** The header's name, an HTTP token (letters, digits and `!#$%&'*+-.^_`|~`), unique across modules regardless of case. */
   name: string;
-  value: () => string | null;
+  value: (call: RequestCall) => string | null;
 }
+
+/**
+ * How a module answers a call the control plane refused with a problem of the module's own (its `type`): the headers to
+ * send the call once more with, such as a credential the problem asked for, or null to let the refusal stand. A rejection
+ * is what the call rejects with instead. Each module's is asked in turn, and the first that answers wins.
+ */
+export type ProblemRecoveryContribution = ProblemRecovery;
 
 /**
  * How a module asks the workbench's side bar to start. Each applies only to a person new to it in this browser, who has
@@ -368,6 +375,8 @@ export interface GuiModule {
   titleBar?: readonly TitleBarContribution[];
   /** Headers the module adds to every authenticated call to the control plane. */
   requestHeaders?: readonly RequestHeaderContribution[];
+  /** How the module answers the control plane refusing a call with a problem of the module's own. */
+  problemRecovery?: ProblemRecoveryContribution;
   /** How the workbench's side bar starts for a person new to it; at most one registered module may say. */
   sideBar?: SideBarContribution;
   /** What the module adds to the home page. */
@@ -420,6 +429,7 @@ export function registerModules(modules: readonly GuiModule[]): void {
   const titleBarOwners = new Map<string, string>();
   const headerOwners = new Map<string, string>();
   const requestHeaders: RequestHeaderContribution[] = [];
+  const problemRecoveries: ProblemRecoveryContribution[] = [];
   const routes: ModuleRoute[] = [];
   const kinds = new Map<string, FlowKindContribution>();
   const searchCategories: SearchCategoryContribution[] = [];
@@ -511,6 +521,10 @@ export function registerModules(modules: readonly GuiModule[]): void {
       requestHeaders.push(header);
     }
 
+    if (module.problemRecovery !== undefined) {
+      problemRecoveries.push(module.problemRecovery);
+    }
+
     if (module.sideBar !== undefined
       && (module.sideBar.closedOnFirstVisit !== undefined || module.sideBar.menuCollapsedOnFirstVisit !== undefined)) {
       if (sideBarOwner !== null) {
@@ -555,6 +569,7 @@ export function registerModules(modules: readonly GuiModule[]): void {
   installModuleDesigns(modules.map((module) => ({ moduleId: module.id, designs: module.designs ?? [] })));
 
   setModuleRequestHeaders(requestHeaders);
+  setProblemRecoveries(problemRecoveries);
   registered = {
     routes, kinds, searchCategories, dashboardTiles, titleBar, sideBarClosedOnFirstVisit, menuCollapsedOnFirstVisit,
     homePrompts, homeSections,

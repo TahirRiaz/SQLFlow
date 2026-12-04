@@ -18,6 +18,7 @@
     "unit/**/*.ts",
     "src/auth/deviceCode.ts",
     "src/auth/entraSignIn.ts",
+    "src/auth/entraAccess.ts",
     "src/embed/hostTransport.ts",
     "src/embed/protocol.ts",
     "src/embed/controlPlaneAddress.ts",

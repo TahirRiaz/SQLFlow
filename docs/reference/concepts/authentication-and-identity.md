@@ -42,6 +42,9 @@ sourceRefs:
   - src/SqlFlow.Catalog/CatalogEntities.cs
   - src/SqlFlow.ControlPlane/Security/ExternalTriggerCredential.cs
   - gui/src/auth/msal.ts
+  - gui/src/auth/entraAccess.ts
+  - gui/src/bootstrap.tsx
+  - gui/src/api/client.ts
   - gui/src/auth/LoginPage.tsx
 ---
 
@@ -185,6 +188,32 @@ opened to it; the trigger request endpoints are, and each reads only the request
 ## Microsoft Entra ID single sign-on
 
 Entra single sign-on turns on automatically once `ControlPlane:AzureAd:AllowedTenantIds` (at least one entry) and `ControlPlane:AzureAd:ClientId` are configured: supplying both credentials is the whole switch, with no separate enable flag to remember. (Set `ControlPlane:AzureAd:Enabled` explicitly only to override the default: `true` requires SSO and fails startup if a credential is missing, `false` forces it off even when credentials are present.) Local username/password sign-in is always available alongside it; enabling Entra only adds the "Sign in with Microsoft" option. When enabled, the SPA signs the user in against Entra with MSAL (authorization code + PKCE) in the same tab: the page goes to Microsoft's sign-in and Entra answers at the GUI origin, where the login page finishes the sign-in and goes on to the page it was asked for from. When the login form's Username holds an email address, the SPA sends it to Entra as the login hint, so Entra signs that account in without asking which account to use (the form keeps the last sign-in's name, so a returning user signs straight in); without one, Entra asks only when the browser holds more than one Microsoft account. The SPA then posts the resulting ID token to `POST /api/v1/auth/exchange` as `{ "token": "..." }`. The control plane validates the Entra token and issues its own SQLFlow session token, so downstream API calls use one token type regardless of sign-in method.
+
+### Tokens a GUI module asks for on the person's behalf
+
+A module built on the GUI may reach an API of its own with the signed-in person's own rights rather than the control
+plane's: a service whose own permissions decide what each person may read, say. The GUI asks Entra for such a token through the same app
+registration and the same MSAL instance the sign-in uses (gui/src/auth/entraAccess.ts, gui/src/auth/msal.ts), as the
+account the session is signed in as: from the tokens MSAL holds in the tab, else with the refresh token the sign-in left
+there, else silently from the browser's Microsoft session in a hidden frame that names the account. When Entra wants the
+person in a page of its own (to sign in again, or to consent), the module offers a button that leaves for Microsoft in
+the same tab and comes back to the page it left from, with the SQLFlow session untouched: the request's state marks it as
+a token's redirect, so the bootstrap holds the answer for the session to finish rather than for the login page.
+
+- The hidden frame loads the GUI's origin (the redirect URI the app registration already names), and that page load
+  passes the answer on to the page waiting on it (MSAL's redirect bridge) instead of starting the GUI. So the origin
+  must never be served with a header that refuses a frame of its own origin (`X-Frame-Options: DENY`,
+  `frame-ancestors 'none'`); `gui/nginx.conf` says so where the GUI is served.
+- The app registration must hold the API's delegated permission, with consent (an administrator's, where the tenant
+  lets no user consent): Entra issues no token for a scope the registration does not list.
+- A page an editor hosts has no Microsoft sign-in of its own, and a session a local account or the bootstrap secret
+  began has no account to ask as: a module's ask is refused there, saying so.
+- Signing out forgets every account and token MSAL holds in the tab, so the next person signed in there is given none.
+
+The API client carries the token where the module says: a module's request header is read with each call's method and
+path, so a header meant for some routes is left off every other call, and a module may answer a refusal of its own
+(a problem with its own `type`; the problem's `type` and extension members reach the page on `ApiError`) with headers to
+send that call once more with. The second answer stands, whatever it is.
 
 ### More than one tenant
 
