@@ -333,7 +333,7 @@ Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and our
 
 ## License
 
-Copyright (C) 2024 Business IQ (Tahir Riaz)
+Copyright (C) 2019-2026 Business IQ (Tahir Riaz)
 
 SQLFlow is free software: you can redistribute it and/or modify it under the terms of the
 **GNU General Public License** as published by the Free Software Foundation, either version 3 of
