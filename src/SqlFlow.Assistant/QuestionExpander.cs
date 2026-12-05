@@ -88,7 +88,7 @@ public sealed class QuestionExpander : IDisposable
                             + "no boolean operators, no wildcards, and no explanation. Stay in the "
                             + "vocabulary of business metrics and entities; do not invent table or column "
                             + "names.",
-                        Messages = [new MessageParam { Role = "user", Content = question }],
+                        Messages = [new UserMessageParam { Content = question }],
                     },
                     ct).ConfigureAwait(false);
 
