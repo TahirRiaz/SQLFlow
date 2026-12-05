@@ -68,7 +68,7 @@ public sealed class AnthropicGateway : IAssistantGateway, IDisposable
         AssistantRoute route,
         [EnumeratorCancellation] CancellationToken token)
     {
-        var messages = BuildMessages(request.PriorTurns, request.Question, request.ImageDataUris);
+        var messages = BuildMessages(request.PriorTurns, request.Question, request.ImageDataUris, _settings.MaxReplayMessages, _logger);
         var answer = new StringBuilder();
 
         for (var resumes = 0; ; resumes++)
@@ -124,9 +124,8 @@ public sealed class AnthropicGateway : IAssistantGateway, IDisposable
                 // resume must return them byte-faithfully, not rebuilt through typed variants.
                 _logger.LogInformation("Anthropic paused the tool loop for {Key}; resuming ({Resume}/{Max})",
                     request.ConversationKey, resumes + 1, MaxPauseResumes);
-                messages.Add(new BetaMessageParam
+                messages.Add(new BetaAssistantMessageParam
                 {
-                    Role = Role.Assistant,
                     Content = response.Content.Select(block => new BetaContentBlockParam(block.Json)).ToList(),
                 });
                 continue;
@@ -215,15 +214,18 @@ public sealed class AnthropicGateway : IAssistantGateway, IDisposable
     /// The full conversation for one call: the capped transcript, then the new question with its
     /// image attachments. Leading assistant turns are dropped because the Messages API requires
     /// the first message to be a user turn; the last message is always the user question, so the
-    /// no-trailing-assistant-prefill rule holds by construction.
+    /// no-trailing-assistant-prefill rule holds by construction. Internal and static so the messages the API is sent
+    /// can be read in a test without a call.
     /// </summary>
-    private List<BetaMessageParam> BuildMessages(
+    internal static List<BetaMessageParam> BuildMessages(
         IReadOnlyList<ConversationTurn> priorTurns,
         string question,
-        IReadOnlyList<string> imageDataUris)
+        IReadOnlyList<string> imageDataUris,
+        int maxReplayMessages,
+        ILogger logger)
     {
         var messages = new List<BetaMessageParam>();
-        foreach (var turn in priorTurns.TakeLast(_settings.MaxReplayMessages))
+        foreach (var turn in priorTurns.TakeLast(maxReplayMessages))
         {
             if (string.IsNullOrWhiteSpace(turn.Text))
             {
@@ -233,16 +235,14 @@ public sealed class AnthropicGateway : IAssistantGateway, IDisposable
             {
                 continue;
             }
-            messages.Add(new BetaMessageParam
-            {
-                Role = turn.FromAssistant ? Role.Assistant : Role.User,
-                Content = turn.Text,
-            });
+            messages.Add(turn.FromAssistant
+                ? new BetaAssistantMessageParam { Content = turn.Text }
+                : new BetaUserMessageParam { Content = turn.Text });
         }
 
         if (imageDataUris.Count == 0)
         {
-            messages.Add(new BetaMessageParam { Role = Role.User, Content = question });
+            messages.Add(new BetaUserMessageParam { Content = question });
             return messages;
         }
 
@@ -258,10 +258,10 @@ public sealed class AnthropicGateway : IAssistantGateway, IDisposable
             }
             else
             {
-                _logger.LogWarning("Skipping an attachment that is not a base64 image data URI");
+                logger.LogWarning("Skipping an attachment that is not a base64 image data URI");
             }
         }
-        messages.Add(new BetaMessageParam { Role = Role.User, Content = parts });
+        messages.Add(new BetaUserMessageParam { Content = parts });
         return messages;
     }
 

@@ -19,4 +19,9 @@
     <ProjectReference Include="..\SqlFlow.Azure\SqlFlow.Azure.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The tests read the messages the Anthropic gateway builds (AnthropicGateway.BuildMessages). -->
+    <InternalsVisibleTo Include="SqlFlow.SlackBot.Tests" />
+  </ItemGroup>
+
 </Project>

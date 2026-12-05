@@ -11,8 +11,8 @@
          every passwordless "Authentication=Active Directory *" connection fails at open (never at build). Each
          project that references the driver references this too; SqlEntraAuthenticationProviderTests pins it. -->
     <PackageVersion Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="7.1.1" />
-    <!-- Not referenced by any project: the driver asks for 9.0.18, Oracle's for 8.0.1 and MimeKit (under MailKit) for
-         10.0.0, each inside the denial of service advisories CVE-2026-84008 and CVE-2026-70162. Transitive pinning lifts
+    <!-- Not referenced by any project: the driver asks for 9.0.18 and Oracle's for 8.0.1, each inside the denial of
+         service advisories CVE-2026-84008 and CVE-2026-70162 (MailKit 5 no longer asks for it). Transitive pinning lifts
          every project to the patched release of the highest line asked for, on the band the Microsoft.Extensions pins
          keep. Drop it once those packages ask for a patched version themselves. -->
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
@@ -33,7 +33,7 @@
     <PackageVersion Include="Microsoft.ML.AutoML" Version="0.23.1" />
     <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.13" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
-    <PackageVersion Include="Azure.Security.KeyVault.Secrets" Version="4.11.2" />
+    <PackageVersion Include="Azure.Security.KeyVault.Secrets" Version="4.12.0" />
     <PackageVersion Include="Azure.ResourceManager" Version="1.14.0" />
     <PackageVersion Include="Azure.ResourceManager.DataFactory" Version="1.11.1" />
     <PackageVersion Include="Azure.ResourceManager.Automation" Version="1.1.2" />
@@ -51,26 +51,26 @@
     <PackageVersion Include="LibGit2Sharp" Version="0.32.0" />
     <!-- The EF-managed shadow catalog (SqlFlow.Catalog): a read-model of the git/YAML estate + on-disk run logs,
          the backing store for the GUI/API tier. EF lives ONLY here, never in the engine. -->
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="9.0.21" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.21" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="9.0.23" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.23" />
     <!-- The control plane (SqlFlow.ControlPlane): the enterprise API + coordination host over the shadow catalog.
          JWT bearer auth, the built-in .NET 9 OpenAPI document, and EF health-check probe for readiness. -->
-    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.21" />
-    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="9.0.21" />
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.23" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="9.0.23" />
     <!-- Identity for the control plane's user store: PasswordHasher (PBKDF2) for local SQLFlow users, and the
          OpenID Connect protocol stack for validating Microsoft Entra ID tokens on the /auth/exchange endpoint.
          JwtBearer only declares an OpenIdConnect floor (8.0.1); transitive pinning lifts it to the version below,
          so the whole Microsoft.IdentityModel.* stack resolves to that single version. -->
-    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="10.0.13" />
     <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.23.0" />
     <!-- Cronos: standard-cron parsing with correct time-zone / DST handling, for the control-plane scheduler. -->
     <PackageVersion Include="Cronos" Version="0.13.0" />
     <!-- The control plane's notification email channel: MailKit is the maintained, fully-async SMTP client the
          .NET team recommends over the legacy System.Net.Mail.SmtpClient (which lacks implicit TLS and modern
          auth). Only the SMTP provider uses it; the Graph provider is plain HTTP against Microsoft Graph. -->
-    <PackageVersion Include="MailKit" Version="4.18.1" />
+    <PackageVersion Include="MailKit" Version="5.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.21" />
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.23" />
     <!-- The Slack bot (SqlFlow.SlackBot): SlackNet is the Socket Mode + Web API client (no public inbound
          endpoint needed); the Azure AI Foundry agent is driven directly over the OpenAI Responses API
          (System.Net.Http + Azure.Identity for the managed-identity token), the surface current model
@@ -78,17 +78,17 @@
     <PackageVersion Include="SlackNet" Version="0.18.0" />
     <!-- The official Anthropic SDK, for the Slack bot's Anthropic provider mode (Claude Messages API
          with the MCP connector calling the same SQLFlow MCP server). -->
-    <PackageVersion Include="Anthropic" Version="12.58.0" />
+    <PackageVersion Include="Anthropic" Version="13.10.0" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
     <!-- IHostedService, which a worker node starts and stops with it (src/SqlFlow.Cli/Hosting/NodeHostedServices.cs). -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.FileSystemGlobbing" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
-    <PackageVersion Include="System.Diagnostics.DiagnosticSource" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.FileSystemGlobbing" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
+    <PackageVersion Include="System.Diagnostics.DiagnosticSource" Version="10.0.13" />
   </ItemGroup>
 
   <!-- Test stack -->

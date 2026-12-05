@@ -80,7 +80,7 @@ public sealed class QuestionGenerator : IDisposable
                             + "fields, tables, or numbers that are not given. Prefer the visual's own title when "
                             + "it already reads as a question. Write 1 question for a simple visual, up to 3 "
                             + "when the visual is broad enough to answer more than one real framing.",
-                        Messages = [new MessageParam { Role = "user", Content = BuildPrompt(visual) }],
+                        Messages = [new UserMessageParam { Content = BuildPrompt(visual) }],
                     },
                     ct).ConfigureAwait(false);
 
