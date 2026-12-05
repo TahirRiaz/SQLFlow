@@ -19,6 +19,12 @@ Three methods, all ending in the same SQLFlow-issued bearer token:
   sign-in and goes on to the page it was asked for from.
 - Bootstrap secret (break-glass, behind "Advanced" on the login page). Use it once to provision real users.
 
+A module may also ask for a token for an API it reaches with the signed-in person's own rights (src/auth/entraAccess.ts):
+MSAL answers from the tokens the tab holds, then silently in a hidden frame of the GUI's origin, whose page load passes
+Microsoft's answer on to the page waiting on it instead of starting the GUI; when Microsoft wants the person, the module
+offers a button that leaves for Microsoft and comes back to the same page with the session untouched. Signing out
+forgets every Microsoft account the tab holds.
+
 The token lives in memory + sessionStorage: a reload keeps the session, closing the tab ends it.
 
 ## Configuration

@@ -669,6 +669,9 @@
         "src/SqlFlow.Catalog/CatalogEntities.cs",
         "src/SqlFlow.ControlPlane/Security/ExternalTriggerCredential.cs",
         "gui/src/auth/msal.ts",
+        "gui/src/auth/entraAccess.ts",
+        "gui/src/bootstrap.tsx",
+        "gui/src/api/client.ts",
         "gui/src/auth/LoginPage.tsx"
       ]
     },

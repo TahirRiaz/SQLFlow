@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { createQueryClient } from "./api/queryClient";
 import { AuthProvider } from "./auth/AuthContext";
+import { holdEntraAccessAnswer, isRelayedEntraAnswer, readEntraAnswer } from "./auth/entraAccess";
 import { holdEntraSignInAnswer, isEntraSignInResponse } from "./auth/entraSignIn";
 import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
@@ -26,10 +27,28 @@ export function renderApp(modules: readonly GuiModule[] = []): void {
     throw new Error("The page has no #root element to render the GUI into.");
   }
 
-  // Entra answers a sign-in by loading the GUI's origin in the tab that left for it, with the answer in the URL fragment.
-  // The login page finishes the sign-in, so the answer is held for it and the address becomes the login page's before
-  // the router reads it, which also keeps the answer out of the address bar and the tab's history.
-  if (isEntraSignInResponse(window.location.hash)) {
+  // A token asked for silently (or in a popup) is answered by Entra loading the GUI's origin in MSAL's hidden frame, and
+  // MSAL hears that answer only through its relay: this load passes it on to the page waiting on it and starts nothing.
+  const answer = readEntraAnswer(window.location.hash, window.location.search);
+  if (isRelayedEntraAnswer(answer, window.parent !== window)) {
+    void import("@azure/msal-browser/redirect-bridge")
+      .then(({ broadcastResponseToMainFrame }) => broadcastResponseToMainFrame())
+      .catch((error: unknown) => {
+        // The page waiting on it times out and says so; this frame is hidden, so the console is where this is seen.
+        console.error("Microsoft's answer could not be passed to the page that asked for it.", error);
+      });
+    return;
+  }
+
+  // Entra answers a redirect for a token (entraAccess.ts) in the tab that left for it, which goes back to the page it left
+  // from with the session as it was: the answer is held for the session to finish, out of the address bar.
+  if (answer?.inFragment === true && answer.access !== null) {
+    holdEntraAccessAnswer(window.location.hash);
+    window.history.replaceState(null, "", answer.access.returnTo);
+  } else if (isEntraSignInResponse(window.location.hash)) {
+    // Entra answers a sign-in by loading the GUI's origin in the tab that left for it, with the answer in the URL
+    // fragment. The login page finishes the sign-in, so the answer is held for it and the address becomes the login
+    // page's before the router reads it, which also keeps the answer out of the address bar and the tab's history.
     holdEntraSignInAnswer(window.location.hash);
     window.history.replaceState(null, "", "/login");
   }
