@@ -11,8 +11,8 @@
          every passwordless "Authentication=Active Directory *" connection fails at open (never at build). Each
          project that references the driver references this too; SqlEntraAuthenticationProviderTests pins it. -->
     <PackageVersion Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="7.1.1" />
-    <!-- Not referenced by any project: the driver asks for 9.0.18, Oracle's for 8.0.1 and MimeKit (under MailKit) for
-         10.0.0, each inside the denial of service advisories CVE-2026-84008 and CVE-2026-70162. Transitive pinning lifts
+    <!-- Not referenced by any project: the driver asks for 9.0.18 and Oracle's for 8.0.1, each inside the denial of
+         service advisories CVE-2026-84008 and CVE-2026-70162 (MailKit 5 no longer asks for it). Transitive pinning lifts
          every project to the patched release of the highest line asked for, on the band the Microsoft.Extensions pins
          keep. Drop it once those packages ask for a patched version themselves. -->
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
@@ -68,7 +68,7 @@
     <!-- The control plane's notification email channel: MailKit is the maintained, fully-async SMTP client the
          .NET team recommends over the legacy System.Net.Mail.SmtpClient (which lacks implicit TLS and modern
          auth). Only the SMTP provider uses it; the Graph provider is plain HTTP against Microsoft Graph. -->
-    <PackageVersion Include="MailKit" Version="4.18.1" />
+    <PackageVersion Include="MailKit" Version="5.0.0" />
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="9.0.23" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.23" />
     <!-- The Slack bot (SqlFlow.SlackBot): SlackNet is the Socket Mode + Web API client (no public inbound

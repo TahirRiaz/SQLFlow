@@ -1,3 +1,4 @@
+using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Options;
@@ -51,7 +52,7 @@ public sealed class SmtpEmailSender : IEmailSender
                 await client.AuthenticateAsync(username, password, ct).ConfigureAwait(false);
             }
 
-            await client.SendAsync(message, ct).ConfigureAwait(false);
+            await client.SendAsync(new SendRequest(message), ct).ConfigureAwait(false);
             await client.DisconnectAsync(quit: true, ct).ConfigureAwait(false);
         }
         catch (SmtpCommandException ex)
