@@ -1768,12 +1768,32 @@ fn default_validation_path(doc: &sqlflow_lang::FlowDocument) -> String {
         .unwrap_or_else(|_| name.to_string())
 }
 
+/// How long `validate_flow` waits for the loader's check. An assistant's client gives a tool call about 30 s, and the CLI
+/// builds its host once per call, which on a busy machine can take most of that; past this the census's answer is given
+/// with the loader's check named as not answered, rather than the whole call being lost.
+const LOADER_CHECK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// What the loader a run uses says about `text` as the document at `path`: one request to `sqlflow validate --stdio`.
-/// An error is why the check could not run (no CLI, a request it refused), never a problem of the document.
+/// An error is why the check could not run (no CLI, a request it refused, no answer in time), never a problem of the
+/// document. A CLI that answers after the deadline still ends on its own: its input is complete and closed.
 async fn loader_problems(path: &str, text: &str) -> Result<Vec<Value>, String> {
     let request = format!("{}\n", json!({ "id": 1, "path": path, "text": text }));
-    let answer = run_sqlflow_cli_with_input(vec!["validate".to_string(), "--stdio".to_string()], Some(request)).await?;
+    let answer = within_deadline(
+        LOADER_CHECK_DEADLINE,
+        run_sqlflow_cli_with_input(vec!["validate".to_string(), "--stdio".to_string()], Some(request)),
+    )
+    .await?;
     parse_loader_answer(&answer)
+}
+
+/// `work`'s result, or why there is none when it has not finished within `deadline`.
+async fn within_deadline<T>(
+    deadline: std::time::Duration,
+    work: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(deadline, work)
+        .await
+        .unwrap_or_else(|_| Err(format!("the CLI's validate --stdio did not answer within {} s", deadline.as_secs())))
 }
 
 /// The problems in the CLI's answer to one `validate --stdio` request, each marked as the loader's. The answer is one
@@ -4641,8 +4661,16 @@ pub(crate) fn request_surface(query: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod loader_check_tests {
-    use super::{default_validation_path, parse_loader_answer};
+    use super::{default_validation_path, parse_loader_answer, within_deadline};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_check_that_does_not_answer_in_time_says_so_instead_of_holding_the_call() {
+        let late = within_deadline::<()>(std::time::Duration::from_millis(20), std::future::pending()).await;
+        assert!(late.as_ref().is_err_and(|why| why.starts_with("the CLI's validate --stdio did not answer within")), "{late:?}");
+        let on_time = within_deadline(std::time::Duration::from_secs(5), async { Ok::<_, String>(7) }).await;
+        assert_eq!(on_time, Ok(7));
+    }
 
     #[test]
     fn each_problem_the_loader_answers_is_marked_as_its_own() {

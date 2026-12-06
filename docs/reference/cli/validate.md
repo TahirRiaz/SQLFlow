@@ -230,7 +230,8 @@ is always an answer. The process exits 0 when standard input ends. SQLFlow's lan
 it in the initialization options (`{"checker": {"command": "sqlflow", "args": ["validate", "--stdio"]}}`), as the VS Code
 extension does with the command line it carries. The MCP server's `validate_flow` sends it one request per call, through the
 command line beside the server (or `SQLFLOW_CLI`), and answers with its problems beside the key census's, each marked with
-the check that found it.
+the check that found it. It waits up to 20 s for that answer, so an assistant's call, which its client limits to about 30 s,
+still gets the census's answer, saying the loader's check did not answer in time.
 
 ## See also
 
