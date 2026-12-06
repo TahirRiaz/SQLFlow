@@ -136,6 +136,7 @@
         "datetime",
         "flag"
       ],
+      "enumMatch": "exact",
       "description": "The value's type. It decides how a value is written and the type the statement is sent: text is sent as nvarchar (at most 4000 characters), integer as bigint, number as decimal, date as date, datetime as datetime2, and flag (yes or no) as bit.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "Written exactly, in lower case; any other word is a problem."
@@ -308,6 +309,7 @@
         "table",
         "none"
       ],
+      "enumMatch": "exact",
       "description": "How the query's answer is shown on the report's page. Written as a view type alone (show: table), as one mapping with type and the keys that type takes, or as a list of either to show one answer several ways, such as a chart with its table. Left out, the answer's shape decides (auto). none shows nothing: the query only feeds a parameter's choices.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "A list holds at most 6 views and may not be empty. none beside other views is a problem: a query is hidden or shown, not both. matrix cannot be written as a type alone, since it needs across: write it as a mapping with type, by and across. A view type is written exactly, in lower case."
@@ -327,6 +329,7 @@
         "table",
         "none"
       ],
+      "enumMatch": "exact",
       "description": "One view of the answer: a view type alone, or a mapping with type and the keys that type takes. The views are shown in the order listed.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "A view type is written exactly, in lower case. matrix is written as a mapping, since it needs across. none is taken only when it is the one entry. An entry that is empty or a list is a problem."
@@ -347,6 +350,7 @@
         "matrix",
         "none"
       ],
+      "enumMatch": "exact",
       "description": "How the answer is shown. auto chooses from the answer's shape: figures for one row of numbers, a line over dates, bars by one name, otherwise a table. figure shows one large figure for each value of the first row. bar draws horizontal bars, one for each row, in the order the query answers. column draws vertical columns, one for each row, for buckets that have an order. line draws a line over an ordered column, usually a date. share divides one bar into the parts of a whole. table lists the rows as they are. matrix is a grid of one value by two names, rows down and columns across. none shows nothing, for a query that only feeds a parameter's choices.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "Required in the mapping form. Written exactly, in lower case; any other word is a problem. Beside type, title, description and width, each type takes its own keys: figure takes values; bar takes by, values, series, stacked, top and selects; column takes by, values, series, stacked and selects; line takes by, values and series; share takes by, values, top and selects; table takes by, values and selects; matrix takes by, across, values and selects; auto takes none of them; none takes no other key at all. A key the view's type does not take is a problem that names the types the key goes with."
@@ -381,6 +385,7 @@
         "two-thirds",
         "full"
       ],
+      "enumMatch": "exact",
       "description": "How wide the view is on the report's page: a quarter, a third, half, two thirds or the whole of the page's width. Left out, the view takes the width its type has.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "Written exactly, in lower case; any other word is a problem."
@@ -464,6 +469,7 @@
         "matrix",
         "none"
       ],
+      "enumMatch": "exact",
       "description": "How the answer is shown. auto chooses from the answer's shape: figures for one row of numbers, a line over dates, bars by one name, otherwise a table. figure shows one large figure for each value of the first row. bar draws horizontal bars, one for each row, in the order the query answers. column draws vertical columns, one for each row, for buckets that have an order. line draws a line over an ordered column, usually a date. share divides one bar into the parts of a whole. table lists the rows as they are. matrix is a grid of one value by two names, rows down and columns across. none shows nothing, for a query that only feeds a parameter's choices.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "Required in the mapping form. Written exactly, in lower case; any other word is a problem. Beside type, title, description and width, each type takes its own keys: figure takes values; bar takes by, values, series, stacked, top and selects; column takes by, values, series, stacked and selects; line takes by, values and series; share takes by, values, top and selects; table takes by, values and selects; matrix takes by, across, values and selects; auto takes none of them; none takes no other key at all. A key the view's type does not take is a problem that names the types the key goes with."
@@ -498,6 +504,7 @@
         "two-thirds",
         "full"
       ],
+      "enumMatch": "exact",
       "description": "How wide the view is on the report's page: a quarter, a third, half, two thirds or the whole of the page's width. Left out, the view takes the width its type has.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "Written exactly, in lower case; any other word is a problem."
@@ -591,6 +598,7 @@
         "flag",
         "code"
       ],
+      "enumMatch": "exact",
       "description": "One column of the query's answer, named as the statement answers it. The value is a format alone (Size: bytes), or a mapping with label, format, decimals and unit.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "A format is written exactly, in lower case. Nothing after the name is a problem, and so is a list. The statement is not run when the document is read, so a name its answer does not have is not found then."
@@ -621,6 +629,7 @@
         "flag",
         "code"
       ],
+      "enumMatch": "exact",
       "description": "How the column's values are written. text writes them as the query answers. integer is a whole number with digit grouping. number is a number with digit grouping and decimals. percent writes a fraction as a percentage (0.25 reads 25 %). bytes writes a byte count in the largest unit that fits (1536 reads 1.5 KB). duration writes a number of seconds as a duration (3725 reads 1 h 02 min). date is a date without its time. datetime is a date and time to the second. flag reads yes or no. code is text in a fixed-width face: a key, a code, a file name.",
       "definedIn": "src/SqlFlow.Yaml/YamlReportFlowLoader.cs",
       "validation": "Written exactly, in lower case; any other word is a problem."

@@ -5,6 +5,7 @@
   "generatedFrom": "source code: src/SqlFlow.Core/Subscribers/DataSubscriber.cs, src/SqlFlow.Yaml/YamlSubscriberLibraryLoader.cs, src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
   "naming": "The loader builds its YamlDotNet IDeserializer with CamelCaseNamingConvention + IgnoreUnmatchedProperties. A C# PascalCase property binds to the camelCase YAML key. A subscriber library is NOT a flow document: it is selected by the root 'subscribers:' key rather than by a flowType, never becomes a pipeline, and never joins a schedule or an execution wave. The 'connections' block is the shared one every flow document uses and is merged in from keys.shared.json, so there is one definition of it.",
   "keyCount": 13,
+  "sharedBlocks": ["connections"],
   "keys": [
     {
       "path": "subscribers",

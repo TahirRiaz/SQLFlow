@@ -4,7 +4,8 @@
   "flowType": "scm",
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 33,
+  "keyCount": 34,
+  "sharedBlocks": ["connections"],
   "keys": [
     {
       "path": "batch",
@@ -42,7 +43,7 @@
     },
     {
       "path": "connections.<name>.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|mysql|postgres|oracle|sqlserver|postgresql)",
       "required": false,
       "default": "mssql",
       "enumValues": [
@@ -50,7 +51,9 @@
         "azdb",
         "mysql",
         "postgres",
-        "oracle"
+        "oracle",
+        "sqlserver",
+        "postgresql"
       ],
       "appliesWhen": "connections.<name> is authored as a mapping (not left bare and not a plain string)",
       "description": "The declared connection's provider kind, resolved by ParseProvider (src/SqlFlow.Yaml/YamlDocumentParts.cs:97-107) into a SqlFlow.Core.Connections.DataSourceKind. Matched by trimming and lower-casing only, with NO '-'/'_' stripping (unlike the file flow's load.mode/transform.onConvertError, whose NormalizeToken helper is private to YamlFlowLoader.cs and not reused here): 'sqlserver' is accepted as an un-advertised synonym of 'mssql', and 'postgresql' of 'postgres'. Null/blank also resolves to mssql. This value only governs what the connection IS; whether it is ACCEPTABLE for this document is enforced separately and only for the connection actually resolved as source's endpoint - see source.server's RequireSqlServerConnection validation. A connections.<name> entry never referenced by source is left completely unchecked past this parse, since nothing else in an scm document consumes it.",
@@ -332,18 +335,16 @@
     },
     {
       "path": "source.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|sqlserver)",
       "required": false,
       "default": "mssql",
       "enumValues": [
         "mssql",
         "azdb",
-        "mysql",
-        "postgres",
-        "oracle"
+        "sqlserver"
       ],
       "appliesWhen": "source.connection is set (ignored entirely when source.server is used instead - this key is then simply never read)",
-      "description": "The provider of an inline source.connection, parsed by the same ParseProvider used for connections.<name>.provider (see that entry for the exact matching rules and accepted synonyms, e.g. 'sqlserver' for 'mssql'). In practice this must resolve to mssql or azdb: whatever it produces, the connection ends up subject to the same RequireSqlServerConnection guard as source.server, so authoring 'mysql'/'postgres'/'oracle' here parses fine but the flow still fails immediately afterward for not being SQL Server.",
+      "description": "The provider of an inline source.connection, parsed by the same ParseProvider used for connections.<name>.provider (see that entry for the exact matching rules and accepted synonyms, e.g. 'sqlserver' for 'mssql'). In practice this must resolve to mssql or azdb: whatever it produces, the connection ends up subject to the same RequireSqlServerConnection guard as source.server, so authoring 'mysql'/'postgres'/'oracle' here parses fine but the flow still fails immediately afterward for not being SQL Server. Only SQL Server is listed: a source-control flow's source must be SQL Server, so YamlDocumentParts.RequireSqlServerConnection refuses any other provider the parser knows (mysql, postgres, oracle); sqlserver is the parser's alias for mssql.",
       "definedIn": "src/SqlFlow.Yaml/YamlSourceControlFlowLoader.cs:297 (passed to YamlDocumentParts.ResolveEndpointConnection at line 78; consumed only at YamlDocumentParts.cs:151)",
       "validation": "Unrecognized token: FlowValidationException \"{source}: 'source.provider' has unknown provider '<value>'. Allowed: mssql, azdb, mysql, postgres, oracle.\" (src/SqlFlow.Yaml/YamlDocumentParts.cs:105-106, field built as $\"{section}.provider\" with section=\"source\" at YamlDocumentParts.cs:151). See source.server's validation for the SQL-Server-only requirement enforced on the resulting connection afterward."
     },

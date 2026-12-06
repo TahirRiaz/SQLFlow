@@ -106,9 +106,10 @@ pub struct SemanticToken {
 
 /// Whether `flow_type` names a flow kind this editor knows: one of SQLFlow's own, or one a module registered a
 /// census for.
+/// Whether `flow_type` names a kind this editor knows, whatever its letter case, as the document loader matches it.
 fn known_flow_type(flow_type: &str) -> bool {
-    crate::census::BUILT_IN_FLOW_TYPES.contains(&flow_type)
-        || crate::census::registered_flow_types().iter().any(|t| t == flow_type)
+    crate::census::BUILT_IN_FLOW_TYPES.iter().any(|t| t.eq_ignore_ascii_case(flow_type))
+        || crate::census::registered_flow_types().iter().any(|t| t.eq_ignore_ascii_case(flow_type))
 }
 
 /// The flow kinds this editor knows, SQLFlow's own first, for the unknown-flowType diagnostic.
@@ -527,7 +528,7 @@ pub fn diagnostics(doc: &FlowDocument) -> Vec<Diagnostic> {
                     continue;
                 }
                 if let Some(values) = &entry.enum_values {
-                    if !enum_ok(&entry.path, value, values) {
+                    if !enum_ok(entry, value, values) {
                         out.push(Diagnostic {
                             range: loc.value_range,
                             severity: Severity::Warning,
@@ -933,11 +934,6 @@ fn handwritten_watermark(sql: &str) -> Option<String> {
     None
 }
 
-/// Normalise a token for the two carve-out keys that strip separators/case.
-fn normalize_token(value: &str) -> String {
-    value.chars().filter(|c| *c != '-' && *c != '_').collect::<String>().to_lowercase()
-}
-
 /// Whether the loader converts `text` to a value of `expected`. It reads YAML's forms as the loader's YAML library does
 /// (a sign, `_` between digits, `0x`/`0o`/`0b`, `1:30` sexagesimal, `.inf`, `yes`/`no`), so a value it takes is never
 /// flagged; where the census and the loader could disagree, this errs on the side of passing, and the loader's own
@@ -1001,15 +997,9 @@ fn is_yaml_special_number(text: &str) -> bool {
     [".inf", ".nan", "infinity", "nan"].iter().any(|s| s.eq_ignore_ascii_case(body))
 }
 
-fn enum_ok(path: &str, value: &str, allowed: &[String]) -> bool {
-    let carve_out = path == "load.mode" || path == "transform.onConvertError";
-    allowed.iter().any(|a| {
-        if carve_out {
-            normalize_token(a) == normalize_token(value)
-        } else {
-            a.eq_ignore_ascii_case(value)
-        }
-    })
+/// Whether `value` is one of the values `entry` lists, compared as its loader compares it (the entry's `enumMatch`).
+fn enum_ok(entry: &KeyEntry, value: &str, allowed: &[String]) -> bool {
+    allowed.iter().any(|a| entry.enum_match.matches(a, value))
 }
 
 // --- Semantic tokens -------------------------------------------------------
@@ -1050,7 +1040,7 @@ pub fn semantic_tokens(doc: &FlowDocument) -> Vec<SemanticToken> {
                 continue;
             }
             if let Some(values) = &entry.enum_values {
-                let kind = if enum_ok(&entry.path, value, values) {
+                let kind = if enum_ok(entry, value, values) {
                     SemanticTokenKind::EnumMember
                 } else {
                     SemanticTokenKind::InvalidValue
@@ -1983,5 +1973,31 @@ name: w
         assert!(repeated.message.contains("here and on line 8"), "{}", repeated.message);
         // The same key in two different blocks is not repeated.
         assert!(!codes(FILE_FLOW).iter().any(|(_, c)| c == "flow-repeated-key"));
+    }
+
+    #[test]
+    fn an_enum_value_is_compared_as_its_loader_compares_it() {
+        let enum_codes = |src: &str| codes(src).into_iter().filter(|(_, c)| c == "flow-invalid-enum").count();
+        // The acquire loader strips '-' and '_' before matching, so every spelling of date_window loads.
+        let api = "flowType: api\nname: a\nsource:\n  baseUrl: https://x.invalid\n  request:\n    path: /p\n  iterate:\n    - kind: KIND\n      variable: v\nlanding:\n  target: ./raw\n  pathTemplate: '{v}.json'\n";
+        for spelling in ["date_window", "dateWindow", "DATE-WINDOW"] {
+            assert_eq!(enum_codes(&api.replace("KIND", spelling)), 0, "kind: {spelling}");
+        }
+        assert_eq!(enum_codes(&api.replace("KIND", "weekly")), 1);
+        // The report loader compares its words exactly.
+        let rpt = "flowType: rpt\nname: r\nconnection: ${env:DW}\nqueries:\n  q:\n    sql: SELECT 1\n    show: SHOW\n";
+        assert_eq!(enum_codes(&rpt.replace("SHOW", "bar")), 0);
+        assert_eq!(enum_codes(&rpt.replace("SHOW", "Bar")), 1);
+        // A SQL-Server-only endpoint lists only what its loader accepts there.
+        let ing = "flowType: ing\nname: i\nsource:\n  connection: ${env:SRC}\n  object: Db.dbo.T\ntarget:\n  connection: ${env:DW}\n  provider: PROVIDER\n  object: Db.dbo.T\n";
+        assert_eq!(enum_codes(&ing.replace("PROVIDER", "sqlserver")), 0);
+        assert_eq!(enum_codes(&ing.replace("PROVIDER", "postgres")), 1);
+    }
+
+    #[test]
+    fn a_flow_type_in_capitals_is_the_kind_it_names() {
+        let src = "flowType: ING\nname: i\nsource:\n  server: src\n  object: Db.dbo.T\ntarget:\n  server: dw\n  object: Db.arc.T\n  desiredIndexes: CREATE INDEX IX ON arc.T (A)\n";
+        let found = codes(src);
+        assert!(!found.iter().any(|(_, c)| c == "flow-unknown-flowtype" || c == "flow-unknown-key"), "{found:?}");
     }
 }

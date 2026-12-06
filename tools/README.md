@@ -41,6 +41,18 @@ same `keys` format as SQLFlow's own files with the kind it describes at the top 
   `lifecycle`) as the file flow's census does; `includeShared: true` adds the shared blocks (`connections`, the invoke
   hooks, `servicePrincipals`).
 - An entry with `freeForm: true` takes any content below it, such as an object an author writes whole.
+- An entry with `sameAs` takes the keys documented below another path, because the loader reads both with one model:
+  `"sameAs": "source.request"` names a path in the same file, `"sameAs": "keys.hc.json:ml"` one in a SQLFlow file. The
+  keys are copied below the entry when the file is read, so they are written once; a key the file documents itself
+  under the entry wins over the copy, for a place where it means something else (a different default, say).
+- `enumMatch` says how a written value is compared with `enumValues`, as the loader compares it: `ignoreCase` (the
+  default), `ignoreCaseAndSeparators` (a loader that strips `-` and `_` before matching an enum's names), or `exact`.
+
+SQLFlow's own files name, in `sharedBlocks`, the blocks of `keys.shared.json` their kind's loader reads (`connections`,
+`invokes`, `servicePrincipals`, `preProcess`, `postProcess`, `preInvoke`, `postInvoke`); only those are merged in, so a
+block a loader would ignore is reported rather than accepted. `KeyCensusModelTests` holds every file to the YAML model its
+loader reads: each key the model binds is documented, each documented key is bound, `sharedBlocks` names what the model
+binds, and a number or a boolean is typed so.
 
 `sqlflow-lsp` registers every `*.json` file of the directories its client names in the initialization options
 (`{ "censusDirectories": ["..."] }`) and logs what it registered and what it skipped; the WebAssembly engine takes a file

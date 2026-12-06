@@ -5,6 +5,7 @@
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
   "keyCount": 33,
+  "sharedBlocks": ["connections", "invokes", "servicePrincipals", "postInvoke"],
   "keys": [
     {
       "path": "batch",
@@ -31,7 +32,11 @@
         "full",
         "day",
         "month",
-        "key"
+        "key",
+        "f",
+        "d",
+        "m",
+        "k"
       ],
       "description": "Chunk unit read by ExportSegmentPlanner.Plan's switch on the model's stored letter (F/D/M/K): 'full' emits exactly one segment covering the whole source with no date/key predicate; 'day'/'month' bucket rows by export.dateColumn into calendar windows via ChunkRanges.ByDay/ByMonth over [export.fromDate, export.toDate], each window producing one dated file plus one trailing '_NullRows' segment selecting rows where the date column is NULL; 'key' buckets rows by export.keyColumn into inclusive integer ranges from 0 to a probed MAX(keyColumn) via ChunkRanges.ByKey, likewise with a trailing NULL-rows segment (ExportSegmentPlanner.cs:101-168). ParseExportBy matches case-insensitively on '.Trim().ToLowerInvariant()' and also accepts the single-letter shorthands f/d/m/k; unlike load.mode, '-'/'_' are never stripped (confirmed per-case: none of this unit's enum-like values use that helper).",
       "validation": "\"{source}: 'export.by' must be full, day, month, or key; got '<value>'.\" for any other token (YamlExportFlowLoader.cs:193-202, ParseExportBy).",
@@ -173,18 +178,16 @@
     },
     {
       "path": "source.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|sqlserver)",
       "required": false,
       "default": "mssql",
       "enumValues": [
         "mssql",
         "azdb",
-        "mysql",
-        "postgres",
-        "oracle"
+        "sqlserver"
       ],
       "appliesWhen": "source.connection is set (ignored entirely when source.server is used instead)",
-      "description": "The provider of a direct source.connection, parsed case-insensitively (YamlDocumentParts.ParseProvider). Whatever it resolves to, the export's source connection is then hard-required to be SQL Server (mssql or azdb); any other recognized provider parses successfully here but fails one step later with the 'must be SQL Server' error, since the export read is generated T-SQL, not a provider-neutral read.",
+      "description": "The provider of a direct source.connection, parsed case-insensitively (YamlDocumentParts.ParseProvider). Whatever it resolves to, the export's source connection is then hard-required to be SQL Server (mssql or azdb); any other recognized provider parses successfully here but fails one step later with the 'must be SQL Server' error, since the export read is generated T-SQL, not a provider-neutral read. Only SQL Server is listed: an export flow's source must be SQL Server, so YamlDocumentParts.RequireSqlServerConnection refuses any other provider the parser knows (mysql, postgres, oracle); sqlserver is the parser's alias for mssql.",
       "definedIn": "src/SqlFlow.Yaml/ExportYaml.cs:32",
       "validation": "Unrecognized token: \"<source>: 'source.provider' has unknown provider '<value>'. Allowed: mssql, azdb, mysql, postgres, oracle.\" (YamlDocumentParts.cs:130-131). A recognized non-SQL-Server kind fails via source.server's SQL-Server-only check."
     },
@@ -263,7 +266,12 @@
         "utf8bom",
         "utf16",
         "utf32",
-        "ascii"
+        "ascii",
+        "utf-8",
+        "utf-8bom",
+        "unicode",
+        "utf-16",
+        "utf-32"
       ],
       "appliesWhen": "target.fileType is csv (the default); ParquetExportFileWriter never reads this value",
       "description": "Text encoding for a CSV file. ExportFileWriterFactory.ResolveEncoding maps the (trimmed, uppercased) token to a .NET Encoding used by the StreamWriter that writes the header and every row. Matching is case-insensitive but never strips '-'/'_' (unlike load.mode): the loader instead explicitly enumerates both spellings of each synonym as separate switch cases - 'utf-8'/'unicode' alongside 'utf8', 'utf-8bom' alongside 'utf8bom', 'utf-16' alongside 'utf16', 'utf-32' alongside 'utf32'. UTF-16 and UTF-32 carry a byte-order mark by definition; UTF-8 is the only one that has to ask, which is what 'utf8bom' is for. The legacy engine's cloud writer emitted a UTF-8 BOM unconditionally (new StreamWriter(stream, Encoding.UTF8)) and ignored its own trgEncoding column, so an export whose consumer still parses the old files wants 'utf8bom'; a flow mapped from a legacy flw.Export row defaults to it.",
@@ -285,7 +293,8 @@
       "default": "csv",
       "enumValues": [
         "csv",
-        "parquet"
+        "parquet",
+        "prq"
       ],
       "description": "Selects the file format. ExportFileWriterFactory.Create picks CsvExportFileWriter or ParquetExportFileWriter from the (trimmed, lowercased) value, and ExportFlowRunner.ComposePath separately uses the SAME normalized string verbatim as the written file's extension (ExportFileWriters.cs:18-32; ExportFlowRunner.cs:235). 'prq' is accepted as a synonym for 'parquet' and normalized to 'parquet' before either use, so a 'prq'-authored flow writes files named '....parquet', not '....prq'.",
       "validation": "\"{source}: 'target.fileType' must be csv or parquet; got '<value>'.\" for anything else (YamlExportFlowLoader.cs:212-218).",

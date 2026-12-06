@@ -37,7 +37,7 @@
     },
     {
       "path": "connections.<name>.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|mysql|postgres|oracle|sqlserver|postgresql)",
       "required": false,
       "default": "mssql (also the result for a blank/absent value, and for the synonym 'sqlserver')",
       "enumValues": [
@@ -45,7 +45,9 @@
         "azdb",
         "mysql",
         "postgres",
-        "oracle"
+        "oracle",
+        "sqlserver",
+        "postgresql"
       ],
       "description": "The relational kind of a map-form connection, parsed by ParseProvider (src/SqlFlow.Yaml/YamlDocumentParts.cs:122-132) into a DataSourceKind, matched case-insensitively with NO '-'/'_' stripping (unlike load.mode/schema.evolve in the file-flow census - confirmed by reading the switch expression directly, which only lowercases). Two tokens are accepted synonyms for the listed canonical spellings: 'sqlserver' also maps to mssql, and 'postgresql' also maps to postgres. The resolved DataSourceKind matters downstream: RequireSqlServerConnection (YamlDocumentParts.cs:193-202) rejects anything other than MSSQL/AZDB wherever a flowType's endpoint must be SQL Server - and every one of the five relational loaders calls it on its own primary endpoint: every ing target (YamlIngestionFlowLoader.cs:95), every exp source (YamlExportFlowLoader.cs:94), every sp procedure (YamlStoredProcedureFlowLoader.cs:91), every hc target (YamlHealthCheckFlowLoader.cs:87), and every scm source (YamlSourceControlFlowLoader.cs:81). Because ingestion's loader is the only one of the five that never calls RequireSqlServerConnection on its OWN source (only on its target, at YamlIngestionFlowLoader.cs:95), ingestion's source is in practice the ONLY endpoint anywhere in V3 where a MySQL/PostgreSQL/Oracle connection actually survives validation; an export flow's source, despite sharing the word 'source', is exactly as SQL-Server-locked as every target/procedure endpoint.",
       "appliesWhen": "connections.<name> is authored as a map (not a bare/blank/plain-string value)",

@@ -508,6 +508,13 @@ public sealed class YamlAcquireFlowLoader
         Add("relationship", y.Relationship);
         Add("bucket", y.Bucket);
         Add("step", y.Step);
+
+        // A CSV payload's delimiter is one character, a tab among them, so it is kept as written rather than trimmed.
+        if (!string.IsNullOrEmpty(y.Delimiter))
+        {
+            result["delimiter"] = y.Delimiter;
+        }
+
         return result;
     }
 
@@ -757,6 +764,10 @@ internal sealed class AcquireProtectYaml
     public string? Relationship { get; set; }
     public string? Bucket { get; set; }
     public string? Step { get; set; }
+
+    /// <summary>A CSV payload's field delimiter, overriding the detection from its header (<c>; , tab |</c>).</summary>
+    public string? Delimiter { get; set; }
+
     public Dictionary<string, string>? Params { get; set; }
 }
 
