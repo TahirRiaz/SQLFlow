@@ -408,6 +408,11 @@ pub struct ListDocsInput {
 pub struct ValidateFlowInput {
     /// The full `.flow.yaml` document text to validate.
     pub yaml: String,
+    /// Where the document lives, or will: the loader resolves what the document names beside it (a batch's members, a
+    /// module's companion documents) from this file's folder, and reads a schedule library or an AI context file by its
+    /// name. Omitted, a file in the server's working folder named for the document's kind.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1678,14 +1683,43 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// `process` feature) so it never stalls the async stdio transport. A non-zero exit
 /// surfaces the CLI's own stderr; a missing binary surfaces an actionable message.
 async fn run_sqlflow_cli(args: Vec<String>) -> Result<String, String> {
+    run_sqlflow_cli_with_input(args, None).await
+}
+
+/// [`run_sqlflow_cli`] with `input` written to the CLI's standard input and then closed, for a verb that reads its
+/// requests there (`validate --stdio`). The input is written from a thread of its own while the output is read, so a
+/// child that answers before it has read everything cannot block on a full pipe.
+async fn run_sqlflow_cli_with_input(args: Vec<String>, input: Option<String>) -> Result<String, String> {
     let command = sqlflow_cli_command();
     let display = format!("{} {}", command, args.join(" "));
 
     let result = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(&command)
+        let mut child = std::process::Command::new(&command)
             .args(&args)
-            .output()
-            .map_err(|e| (command, e))
+            .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| (command.clone(), e))?;
+        let writer = match (input, child.stdin.take()) {
+            (Some(text), Some(mut stdin)) => Some(std::thread::spawn(move || {
+                use std::io::Write;
+                stdin.write_all(text.as_bytes())
+            })),
+            _ => None,
+        };
+        let output = child.wait_with_output().map_err(|e| (command.clone(), e))?;
+        if let Some(writer) = writer {
+            // A child that exits without reading all of its input closes the pipe under the writer; its own exit
+            // status and stderr say why, so a broken pipe here is not the error to report.
+            match writer.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                Ok(Err(e)) => return Err((command, e)),
+                Err(_) => return Err((command, std::io::Error::other("the thread writing the CLI's input panicked"))),
+            }
+        }
+        Ok(output)
     })
     .await
     .map_err(|e| format!("Failed to run the SQLFlow CLI: {e}"))?;
@@ -1718,6 +1752,60 @@ SQLFLOW_CLI environment variable to the full path of the `sqlflow` executable."
         )),
         Err((_, e)) => Err(format!("Failed to launch the SQLFlow CLI: {e}")),
     }
+}
+
+/// The file a document is validated as when the caller names none: one in the server's working folder, named so the
+/// loader reads it as what it is (a schedule library and an AI context file are recognised by their names).
+fn default_validation_path(doc: &sqlflow_lang::FlowDocument) -> String {
+    let name = match doc.kind {
+        sqlflow_lang::document::DocumentKind::Schedules => "schedules.yaml",
+        sqlflow_lang::document::DocumentKind::AiContext => "ai-context.yaml",
+        sqlflow_lang::document::DocumentKind::Subscribers => "subscribers.yaml",
+        sqlflow_lang::document::DocumentKind::Flow | sqlflow_lang::document::DocumentKind::Document => "document.flow.yaml",
+    };
+    std::env::current_dir()
+        .map(|dir| dir.join(name).to_string_lossy().into_owned())
+        .unwrap_or_else(|_| name.to_string())
+}
+
+/// What the loader a run uses says about `text` as the document at `path`: one request to `sqlflow validate --stdio`.
+/// An error is why the check could not run (no CLI, a request it refused), never a problem of the document.
+async fn loader_problems(path: &str, text: &str) -> Result<Vec<Value>, String> {
+    let request = format!("{}\n", json!({ "id": 1, "path": path, "text": text }));
+    let answer = run_sqlflow_cli_with_input(vec!["validate".to_string(), "--stdio".to_string()], Some(request)).await?;
+    parse_loader_answer(&answer)
+}
+
+/// The problems in the CLI's answer to one `validate --stdio` request, each marked as the loader's. The answer is one
+/// line, `{"id":1,"problems":[{"severity","message","line"?,"column"?}]}`, or `{"id":1,"error":"..."}` when the request
+/// itself could not be answered.
+fn parse_loader_answer(answer: &str) -> Result<Vec<Value>, String> {
+    let line = answer
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('{'))
+        .ok_or_else(|| "the CLI's validate --stdio gave no answer".to_string())?;
+    let parsed: Value =
+        serde_json::from_str(line).map_err(|e| format!("the CLI's validate --stdio answered something that is not JSON ({e})"))?;
+    if let Some(error) = parsed.get("error").and_then(Value::as_str) {
+        return Err(error.to_string());
+    }
+    let problems = parsed
+        .get("problems")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the CLI's validate --stdio answered without a problems list".to_string())?;
+    Ok(problems
+        .iter()
+        .map(|p| {
+            let mut problem = json!({ "source": "loader" });
+            for key in ["severity", "line", "column", "message"] {
+                if let Some(value) = p.get(key).filter(|v| !v.is_null()) {
+                    problem[key] = value.clone();
+                }
+            }
+            problem
+        })
+        .collect())
 }
 
 // --- Tools -----------------------------------------------------------------
@@ -1814,19 +1902,19 @@ impl SqlFlowMcp {
     // ---- Flow language (offline) -----------------------------------------
 
     #[tool(
-        description = "Validate a `.flow.yaml` document against SQLFlow's key census AND its canonical-pattern \
-lints: parse errors, unknown keys, misplaced keys (with the documented home to move them to), invalid enum \
-values, missing required keys, invented macro tokens (SQLFlow has no macro/parameter expansion in SQL, so \
-an undeclared '@sf_*' variable is an error), and hand-written incremental watermarks that belong in the \
-'incremental' block. MANDATORY before showing or proposing ANY flow YAML you authored or edited: run it \
-and fix every finding first."
+        description = "Validate a `.flow.yaml` document twice, offline. First against SQLFlow's key census and \
+canonical-pattern lints: parse errors, unknown keys, misplaced keys (with the documented home to move them to), invalid \
+enum values, missing required keys, invented macro tokens (SQLFlow has no macro/parameter expansion in SQL, so an \
+undeclared '@sf_*' variable is an error), and hand-written incremental watermarks that belong in the 'incremental' \
+block. Then by the loader a run uses, through the `sqlflow` CLI beside this server (`sqlflow validate --stdio`), which \
+adds every rule that spans keys: two keys that exclude each other, a key another one needs, a value out of range, a \
+module's own document kinds. Each problem names the check that found it (source: editor or loader); `loader` says \
+whether the loader's check ran. Give `path` when the document names files beside it. MANDATORY before showing or \
+proposing ANY flow YAML you authored or edited: run it and fix every finding first."
     )]
     async fn validate_flow(&self, Parameters(input): Parameters<ValidateFlowInput>) -> String {
-        let diags = sqlflow_lang::analyze(&input.yaml);
-        if diags.is_empty() {
-            return "OK: no problems found.".to_string();
-        }
-        let list: Vec<Value> = diags
+        let doc = sqlflow_lang::FlowDocument::parse(&input.yaml);
+        let mut problems: Vec<Value> = sqlflow_lang::features::diagnostics(&doc)
             .iter()
             .map(|d| {
                 let sev = match d.severity {
@@ -1836,6 +1924,7 @@ and fix every finding first."
                     sqlflow_lang::features::Severity::Hint => "hint",
                 };
                 json!({
+                    "source": "editor",
                     "severity": sev,
                     "line": d.range.start.line + 1,
                     "column": d.range.start.character + 1,
@@ -1844,7 +1933,27 @@ and fix every finding first."
                 })
             })
             .collect();
-        json_str(&json!({ "problems": list }))
+        let path = input
+            .path
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| default_validation_path(&doc));
+        let not_run = match loader_problems(&path, &input.yaml).await {
+            Ok(found) => {
+                problems.extend(found);
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+        match (problems.is_empty(), not_run) {
+            (true, None) => "OK: no problems found, by the key census or by the loader.".to_string(),
+            // Clean as far as the census goes; the answer says the loader's word is missing rather than implying it.
+            (true, Some(reason)) => format!("OK: the key census finds no problems. The loader's own check did not run: {reason}"),
+            (false, not_run) => json_str(&json!({
+                "problems": problems,
+                "loader": not_run.map_or_else(|| "checked".to_string(), |reason| format!("not run: {reason}")),
+            })),
+        }
     }
 
     #[tool(
@@ -4528,6 +4637,49 @@ pub(crate) fn request_surface(query: Option<&str>) -> Option<String> {
         let (name, value) = pair.split_once('=')?;
         (name == "surface" && value == crate::control_plane::ASSISTANT_SURFACE).then(|| value.to_string())
     })
+}
+
+#[cfg(test)]
+mod loader_check_tests {
+    use super::{default_validation_path, parse_loader_answer};
+    use serde_json::json;
+
+    #[test]
+    fn each_problem_the_loader_answers_is_marked_as_its_own() {
+        let answer = r#"{"id":1,"problems":[{"severity":"error","message":"'export.size' must be at least 1, got 0.","line":7,"column":3},{"severity":"warning","message":"a warning with no place"}]}"#;
+        let problems = parse_loader_answer(answer).expect("an answer with problems");
+        assert_eq!(
+            problems,
+            vec![
+                json!({ "source": "loader", "severity": "error", "line": 7, "column": 3, "message": "'export.size' must be at least 1, got 0." }),
+                json!({ "source": "loader", "severity": "warning", "message": "a warning with no place" }),
+            ]
+        );
+        assert_eq!(parse_loader_answer(r#"{"id":1,"problems":[]}"#), Ok(vec![]));
+    }
+
+    #[test]
+    fn the_answer_line_is_found_past_the_notes_the_runner_adds_after_it() {
+        let answer = "{\"id\":1,\"problems\":[]}\n\n[cli notes]\nWARN  something on stderr";
+        assert_eq!(parse_loader_answer(answer), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_request_the_loader_could_not_answer_is_why_the_check_did_not_run() {
+        let refused = parse_loader_answer(r#"{"id":1,"error":"a request gives the document's path and its text"}"#);
+        assert_eq!(refused, Err("a request gives the document's path and its text".to_string()));
+        assert!(parse_loader_answer("").is_err(), "no answer is not a clean document");
+        assert!(parse_loader_answer("{not json").is_err());
+        assert!(parse_loader_answer(r#"{"id":1}"#).is_err(), "an answer without problems says nothing");
+    }
+
+    #[test]
+    fn a_document_without_a_path_is_named_for_what_it_is() {
+        let named = |yaml: &str| default_validation_path(&sqlflow_lang::FlowDocument::parse(yaml));
+        assert!(named("schedules:\n  nightly:\n    cron: 0 2 * * *\n").ends_with("schedules.yaml"));
+        assert!(named("aiContext:\n  name: sales\n").ends_with("ai-context.yaml"));
+        assert!(named("flowType: ing\nname: orders\n").ends_with("document.flow.yaml"));
+    }
 }
 
 #[cfg(test)]
