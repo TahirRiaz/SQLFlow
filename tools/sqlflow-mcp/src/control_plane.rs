@@ -36,6 +36,15 @@ pub const SURFACE_HEADER: &str = "X-SqlFlow-Surface";
 /// (`AssistantScope.AssistantValue`, `McpOptions.AssistantSurfaceQuery`).
 pub const ASSISTANT_SURFACE: &str = "assistant";
 
+/// The MCP URL query parameter naming the GUI chat conversation an assistant session answers in
+/// (`McpOptions.ConversationQueryName`): render_diagram stores what it draws there, for the chat to draw where the
+/// answer places it.
+pub const CONVERSATION_QUERY: &str = "conversation";
+
+/// Where render_diagram stores a drawing in a chat conversation (`SaveChatDiagram` in the control plane), with the
+/// conversation's id in place of `{conversation}`.
+pub const CHAT_DIAGRAMS_ROUTE: &str = "/api/v1/chat/conversations/{conversation}/diagrams";
+
 /// Adds the surface header to a control-plane request when the current tool call has one.
 fn with_surface(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     match HTTP_SURFACE.try_with(|surface| surface.clone()) {

@@ -4308,7 +4308,11 @@
         "tools/sqlflow-mcp/src/diagram_view.html",
         "tools/sqlflow-mcp/src/diagram_theme.json",
         "tools/sqlflow-mcp/src/server.rs",
-        "tools/sqlflow-mcp/src/config.rs"
+        "tools/sqlflow-mcp/src/config.rs",
+        "tools/sqlflow-mcp/src/control_plane.rs",
+        "src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs",
+        "src/SqlFlow.Assistant/AssistantSettings.cs",
+        "gui/src/features/chat/DiagramEmbed.tsx"
       ]
     },
     {
@@ -5103,7 +5107,7 @@
       "path": "decisions/diagrams-drawn-from-mermaid.md",
       "title": "A diagram is drawn by the MCP server from Mermaid the model writes",
       "type": "decision",
-      "summary": "Why render_diagram takes Mermaid and answers with SVG drawn by merman, why the SVG reaches a client as an MCP Apps view's content, and what was rejected.",
+      "summary": "Why render_diagram draws Mermaid with merman, how its SVG reaches a client (a view's content, a file, or the chat's stored diagram), and what was rejected.",
       "keywords": [
         "render_diagram",
         "diagram",
@@ -5114,7 +5118,9 @@
         "structuredContent",
         "ui resource",
         "mermaid-rs-renderer",
-        "dark theme"
+        "dark theme",
+        "chat diagram",
+        "diagram block"
       ],
       "related": [
         "wiki-the-mcp-server-is-the-assistants-one-definition"
@@ -5125,7 +5131,9 @@
         "tools/sqlflow-mcp/src/diagram_theme.json",
         "tools/sqlflow-mcp/src/server.rs",
         "tools/sqlflow-mcp/Cargo.toml",
-        "Dockerfile.mcp"
+        "Dockerfile.mcp",
+        "src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs",
+        "gui/src/features/chat/DiagramEmbed.tsx"
       ]
     },
     {

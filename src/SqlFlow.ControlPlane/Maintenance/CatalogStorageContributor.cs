@@ -387,11 +387,11 @@ public sealed class CatalogStorageContributor : IStorageContributor
                 Group = Assistant,
                 Title = "Chat conversations",
                 Verdict = StorageVerdict.Optional,
-                Holds = "Each person's conversations with the assistant and their messages: every question, image and answer, with the model that wrote each answer.",
+                Holds = "Each person's conversations with the assistant and their messages: every question, image and answer, with the model that wrote each answer, and the diagrams drawn in them.",
                 Reason = "They belong to the person who had them, who deletes their own on the Chat page, and go with the user. A limit removes a conversation nobody has written in for that long, so an estate keeps what was asked of a model, and what it answered, only as long as it decides.",
                 Lifecycle = "Each person deletes their own on the Chat page; removed with the user.",
                 Retention = new StorageRetention("A conversation anyone wrote in within the limit keeps every message, its oldest included.", "conversations"),
-                Tables = [T("ChatConversation"), T("ChatMessage")],
+                Tables = [T("ChatConversation"), T("ChatMessage"), T("ChatDiagram")],
                 ManagedAt = "/chat",
             },
             new()

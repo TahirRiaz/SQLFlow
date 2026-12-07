@@ -159,11 +159,42 @@ impl SqlFlowMcp {
         }
     }
 
-    /// Whether a session's client can be shown a diagram render_diagram draws: over stdio always (the server saves it
-    /// as a file on the person's machine, and a client that shows MCP Apps views also shows it), over HTTP only when
-    /// the client shows views. A session that cannot is not offered the tool.
-    fn shows_diagrams(&self, context: &rmcp::service::RequestContext<rmcp::RoleServer>) -> bool {
-        !self.http_mode || diagram::shows_views(context.client_capabilities().as_ref())
+    /// Stores a drawn diagram in the GUI chat conversation `conversation` through the control plane, as the caller, and
+    /// answers with the block the answer places it with. A drawing the control plane does not take is the tool's error,
+    /// so the model answers in words rather than naming a block the chat cannot draw.
+    async fn store_in_chat(&self, drawn: &diagram::Diagram, conversation: &str) -> rmcp::model::CallToolResult {
+        let path = crate::control_plane::CHAT_DIAGRAMS_ROUTE.replace("{conversation}", conversation);
+        let stored = self.cp.post(&path, diagram::chat_body(drawn)).await;
+        match stored.map(|saved| saved["diagramId"].as_str().and_then(diagram::conversation_id)) {
+            Ok(Some(diagram_id)) => diagram::chat_answer(drawn, &diagram_id),
+            Ok(None) => {
+                tracing::error!(path = %path, "the control plane stored a diagram but answered no diagramId");
+                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    "The diagram was drawn, but the control plane answered no id for it, so the chat cannot show it. \
+                     Answer in words.",
+                )])
+            }
+            Err(error) => {
+                tracing::warn!(path = %path, error = %error, "a drawn diagram could not be stored in its chat conversation");
+                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(format!(
+                    "The diagram was drawn, but the chat could not keep it ({error}), so it cannot show it. Answer in words."
+                ))])
+            }
+        }
+    }
+
+    /// How a diagram render_diagram draws in this session reaches the person (`diagram::Reach`): over stdio a saved file,
+    /// and the view when the client shows MCP Apps views; on the assistant surface the GUI chat conversation the address
+    /// names; over HTTP elsewhere the view. None when it would reach nobody, and the session is then not offered the
+    /// tool: the Slack bot's sessions name no conversation, and a provider's own views are not the person's.
+    fn diagram_reach(&self, context: &rmcp::service::RequestContext<rmcp::RoleServer>) -> Option<diagram::Reach> {
+        let query = context.extensions.get::<http::request::Parts>().and_then(|parts| parts.uri.query());
+        diagram::Reach::of(
+            self.http_mode,
+            request_surface(query).is_some(),
+            request_conversation(query),
+            diagram::shows_views(context.client_capabilities().as_ref()),
+        )
     }
 
     /// The same server registered in `mode` for an editor (`--mode`): its session lists that mode's tools and the setup
@@ -1962,8 +1993,11 @@ error names the line: fix it and call again.",
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(input): Parameters<RenderDiagramInput>,
     ) -> rmcp::model::CallToolResult {
-        let shown = diagram::shows_views(context.client_capabilities().as_ref());
-        let files = self.diagrams.clone();
+        // call_tool refuses a session without a reach before it dispatches here, so a session here has one.
+        let Some(reach) = self.diagram_reach(&context) else {
+            return rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(DIAGRAMS_NOT_SHOWN)]);
+        };
+        let files = if reach.file { self.diagrams.clone() } else { None };
         let appearance = input.appearance.unwrap_or_default();
         // Laying out and drawing is CPU work that blocks, and so is saving the file: both run off the async runtime.
         let drawn = tokio::task::spawn_blocking(move || {
@@ -1976,11 +2010,14 @@ error names the line: fix it and call again.",
         .await;
         match drawn {
             Ok(Ok((drawn, saved))) => {
+                if let Some(conversation) = &reach.chat {
+                    return self.store_in_chat(&drawn, conversation).await;
+                }
                 if let Some(Err(why)) = &saved {
                     tracing::warn!(diagram = %drawn.key, reason = %why, "a drawn diagram could not be saved");
                 }
                 let saved = saved.as_ref().map(|s| s.as_ref().map(std::path::PathBuf::as_path).map_err(Clone::clone));
-                diagram::answer(&drawn, shown, saved)
+                diagram::answer(&drawn, reach.view, saved)
             }
             Ok(Err(error)) => {
                 rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error.to_string())])
@@ -4735,6 +4772,16 @@ pub(crate) fn request_surface(query: Option<&str>) -> Option<String> {
     })
 }
 
+/// The GUI chat conversation an inbound HTTP request's MCP URL names (`conversation=<id>`,
+/// `McpOptions.ConversationQueryName`), when it names one as a GUID; anything else names none. The control plane checks
+/// that the conversation is the caller's before it stores a drawing in it.
+pub(crate) fn request_conversation(query: Option<&str>) -> Option<String> {
+    query?.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == crate::control_plane::CONVERSATION_QUERY).then(|| diagram::conversation_id(value)).flatten()
+    })
+}
+
 #[cfg(test)]
 mod loader_check_tests {
     use super::{default_validation_path, parse_loader_answer, within_deadline};
@@ -4997,7 +5044,7 @@ impl ServerHandler for SqlFlowMcp {
             ))])
             .into());
         }
-        if request.name == diagram::RENDER_DIAGRAM && !self.shows_diagrams(&context) {
+        if request.name == diagram::RENDER_DIAGRAM && self.diagram_reach(&context).is_none() {
             return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(DIAGRAMS_NOT_SHOWN)]).into());
         }
         let call = self.dispatch(request, context);
@@ -5013,7 +5060,7 @@ impl ServerHandler for SqlFlowMcp {
     }
 
     /// Every tool the session's mode lists: this server's own, then each module's in registration order. render_diagram
-    /// only where its client can be shown the diagram (`shows_diagrams`).
+    /// only where a drawing reaches the person (`diagram_reach`).
     async fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
@@ -5022,8 +5069,8 @@ impl ServerHandler for SqlFlowMcp {
         let mut tools = self.tool_router.list_all();
         tools.extend(self.modules.list().iter().cloned());
         let listing = self.listing(context.extensions.get::<http::request::Parts>());
-        let shows_diagrams = self.shows_diagrams(&context);
-        tools.retain(|tool| listing.lists(&tool.name) && (shows_diagrams || tool.name != diagram::RENDER_DIAGRAM));
+        let draws = self.diagram_reach(&context).is_some();
+        tools.retain(|tool| listing.lists(&tool.name) && (draws || tool.name != diagram::RENDER_DIAGRAM));
         Ok(rmcp::model::ListToolsResult::with_all_items(tools))
     }
 
@@ -5034,7 +5081,7 @@ impl ServerHandler for SqlFlowMcp {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
-        let resources = if diagram::shows_views(context.client_capabilities().as_ref()) {
+        let resources = if self.diagram_reach(&context).is_some_and(|reach| reach.view) {
             vec![diagram::view_resource()]
         } else {
             Vec::new()
@@ -5161,9 +5208,10 @@ impl SqlFlowMcp {
 /// How SQLFlow's own server introduces itself; a host may replace it (`McpHost::introduced_as`).
 const INTRODUCTION: &str = "SQLFlow MCP server.";
 
-/// The answer to render_diagram in a session not offered it: over HTTP, a client that shows no MCP Apps views.
-const DIAGRAMS_NOT_SHOWN: &str = "render_diagram is not offered in this session: its client shows no MCP Apps views, \
-so a drawn diagram would reach nobody. Answer in words.";
+/// The answer to render_diagram in a session not offered it: over HTTP, one that names no chat conversation and whose
+/// client shows no MCP Apps views.
+const DIAGRAMS_NOT_SHOWN: &str = "render_diagram is not offered in this session: it names no chat conversation and its \
+client shows no MCP Apps views, so a drawn diagram would reach nobody. Answer in words.";
 
 /// The modes and the commands that move between them, first in the instructions of a session that switches (one that
 /// names no mode) while the host has data mode (it offers find_similar_questions). A host without it does not get the

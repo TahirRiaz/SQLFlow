@@ -26,6 +26,10 @@ sourceRefs:
   - tools/sqlflow-mcp/src/diagram_theme.json
   - tools/sqlflow-mcp/src/server.rs
   - tools/sqlflow-mcp/src/config.rs
+  - tools/sqlflow-mcp/src/control_plane.rs
+  - src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs
+  - src/SqlFlow.Assistant/AssistantSettings.cs
+  - gui/src/features/chat/DiagramEmbed.tsx
 ---
 
 # Diagrams from the MCP server
@@ -62,9 +66,10 @@ How it reaches the person depends on the client:
 
 | Client | What happens |
 | --- | --- |
-| Shows MCP Apps views (declares the `io.modelcontextprotocol/ui` extension at `initialize`) | The tool names its view, `ui://sqlflow/diagram`, in `_meta.ui.resourceUri`; the client reads that page (`resources/read`) and shows the SVG in the chat, inline, with full screen where the client offers it. The SVG rides in the result's `structuredContent`, which such a client keeps out of the model's context. |
+| The GUI chat (the assistant surface, `surface=assistant`, with the run's conversation on the address, `conversation=<id>`) | The model's provider runs the tool, so the chat never sees its answer. The server stores the SVG in the conversation through the control plane, as the caller (`POST /api/v1/chat/conversations/{id}/diagrams`), and hands the model a fenced `diagram` block holding the stored id; the answer places the block, and the chat draws the picture there ([the chat assistant](chat-assistant.md#diagrams)). The provider's own MCP Apps support is ignored on this surface: its views are not where the person is. |
+| Shows MCP Apps views, anywhere but the assistant surface (declares the `io.modelcontextprotocol/ui` extension at `initialize`) | The tool names its view, `ui://sqlflow/diagram`, in `_meta.ui.resourceUri`; the client reads that page (`resources/read`) and shows the SVG in the chat, inline, with full screen where the client offers it. The SVG rides in the result's `structuredContent`, which such a client keeps out of the model's context. |
 | Over stdio, without views (a terminal assistant such as Claude Code) | The server runs on the person's machine, so it saves the SVG and the model gives the person the file's path. |
-| Over HTTP, without views (a model provider's MCP connector, as the GUI chat and the Slack bot use) | `render_diagram` is not listed: a drawn diagram would reach nobody. A call made anyway is refused, so the model answers in words. |
+| Over HTTP otherwise (the Slack bot's runs, which name no conversation, and a client without views) | `render_diagram` is not listed: a drawn diagram would reach nobody. A call made anyway is refused, so the model answers in words. |
 
 Over stdio the SVG is always saved, whether or not the client shows views, as `<title or type>-<key>.svg` in
 `~/.sqlflow/<prefix>-diagrams/` (`mcp-diagrams` for SQLFlow's own server). The key comes from the Mermaid and the

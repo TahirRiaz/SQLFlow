@@ -94,6 +94,33 @@ public sealed class AssistantSurfaceTests
     }
 
     [Fact]
+    public void TheAssistantMcpAddress_NamesTheChatConversation_ReplacingAnyTheConfigurationNamed()
+    {
+        var conversation = Guid.Parse("3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41");
+        Assert.Equal(
+            "https://mcp.example/mcp?surface=assistant&mode=estate&conversation=3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41",
+            new McpOptions { ServerUrl = "https://mcp.example/mcp" }
+                .AssistantServerUri(AssistantMode.Estate, conversation).AbsoluteUri);
+        Assert.Equal(
+            "https://mcp.example/mcp?x=1&surface=assistant&conversation=3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41",
+            new McpOptions { ServerUrl = "https://mcp.example/mcp?conversation=other&x=1" }
+                .AssistantServerUri(null, conversation).AbsoluteUri);
+        // Slack's runs name no chat conversation, and neither does an address a configuration named one on.
+        Assert.Equal("https://mcp.example/mcp?x=1&surface=assistant",
+            new McpOptions { ServerUrl = "https://mcp.example/mcp?conversation=other&x=1" }.AssistantServerUri(null).AbsoluteUri);
+    }
+
+    [Fact]
+    public void TheMcpServerReadsTheConversationThisControlPlaneNames_AndStoresItsDiagramsWhereThisOneServes()
+    {
+        var source = File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "tools", "sqlflow-mcp", "src", "control_plane.rs"));
+        Assert.Contains($"pub const CONVERSATION_QUERY: &str = \"{McpOptions.ConversationQueryName}\";", source,
+            StringComparison.Ordinal);
+        Assert.Contains("\"/api/v1/chat/conversations/{conversation}/diagrams\"", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheMcpServerReadsTheModesThisControlPlaneNames()
     {
         // The MCP server defines the modes; this control plane only names one on the address, so the two spellings are

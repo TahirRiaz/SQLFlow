@@ -145,6 +145,8 @@ public sealed class CatalogDbContext : DbContext
 
     public DbSet<CatalogChatMessage> ChatMessages => Set<CatalogChatMessage>();
 
+    public DbSet<CatalogChatDiagram> ChatDiagrams => Set<CatalogChatDiagram>();
+
     public DbSet<CatalogNotificationSubscription> NotificationSubscriptions => Set<CatalogNotificationSubscription>();
 
     public DbSet<CatalogNotificationDelivery> NotificationDeliveries => Set<CatalogNotificationDelivery>();
@@ -1127,6 +1129,20 @@ public sealed class CatalogDbContext : DbContext
             // A transcript reads one conversation in emission order; unique because the appender
             // computes the next ordinal inside the save, so a duplicate is a bug surfaced early.
             entity.HasIndex(m => new { m.ConversationId, m.Ordinal }).IsUnique();
+        });
+
+        modelBuilder.Entity<CatalogChatDiagram>(entity =>
+        {
+            entity.ToTable("ChatDiagram");
+            entity.HasKey(d => d.Id);
+            entity.Property(d => d.Title).HasMaxLength(CatalogChatDiagram.MaxTitleLength);
+            entity.Property(d => d.Kind).HasMaxLength(CatalogChatDiagram.MaxKindLength).IsRequired();
+            // nvarchar(max): a drawing's markup has no useful column bound; the endpoint caps what it accepts.
+            entity.Property(d => d.Svg).IsRequired();
+            // The chat reads a diagram by the id its answer names.
+            entity.HasIndex(d => d.DiagramId).IsUnique();
+            // A conversation's diagrams go with it: deleting one, a person's whole history, a user, or the retention.
+            entity.HasIndex(d => d.ConversationId);
         });
 
         modelBuilder.Entity<CatalogAccessToken>(entity =>

@@ -157,8 +157,9 @@ Two more areas take a limit, so an estate keeps what was asked of a model, what 
 returned only as long as it decides. Both are **optional** and, like every area, nothing goes until an admin sets a
 limit.
 
-- **Chat conversations** (`sqlflow.chats`: `catalog.ChatConversation`, `catalog.ChatMessage`): a conversation nobody has
-  written in since the cut-off goes with every message in it, images and answers included (`ChatRetention`). A
+- **Chat conversations** (`sqlflow.chats`: `catalog.ChatConversation`, `catalog.ChatMessage`, `catalog.ChatDiagram`): a
+  conversation nobody has written in since the cut-off goes with every message in it, images, answers and the diagrams
+  drawn in it included (`ChatRetention`). A
   conversation anyone wrote in within the limit keeps every message, its oldest included. Each person still deletes
   their own on the Chat page, and a user's go with the user.
 - **Compute tasks** (`sqlflow.compute-tasks`: `catalog.ComputeTask`): a finished task (succeeded, failed or cancelled)
@@ -190,7 +191,7 @@ limit.
 | Sent notifications | `NotificationDelivery` | Safe to remove | `Notifications:DeliveryRetentionDays` (90) |
 | Digests | `NotificationDigest` | Safe to remove | `Notifications:DigestRetentionDays` (365) |
 | Subscriptions | `NotificationSubscription`, `NotificationWatermark` | Keep | Each person manages their own |
-| Chat conversations | `ChatConversation`, `ChatMessage` | Optional | Each person deletes their own; the limit an admin sets (above) |
+| Chat conversations | `ChatConversation`, `ChatMessage`, `ChatDiagram` | Optional | Each person deletes their own; the limit an admin sets (above) |
 | AI contexts and saved answers | `AiContext`, `ColumnPolicy`, `SemanticObject`, `SemanticRelationship`, `SemanticMeasure`, `SemanticLayerSettings`, `SemanticReportSpec`, `SemanticExample` | Keep | Removed by an admin, or with the repository |
 | Users and access tokens | `User`, `Role`, `AccessToken` | Keep | Managed on the Users page |
 | External triggers | `ExternalTrigger` | Keep | Managed on the External triggers page; a configured one is written at every start |

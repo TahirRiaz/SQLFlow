@@ -170,18 +170,26 @@ public sealed class McpOptions
     /// MCP server lists only that mode's tools. Mirrored by <c>requested</c> in the MCP server's <c>modes.rs</c>.</summary>
     public const string ModeQueryName = "mode";
 
+    /// <summary>The query parameter naming the GUI chat conversation a session answers in (<c>conversation=&lt;id&gt;</c>).
+    /// The MCP server stores a diagram <c>render_diagram</c> draws there, for the chat to draw where the answer places
+    /// it, and offers the tool only to a session that names one. Mirrored by <c>request_conversation</c> in the MCP
+    /// server's <c>server.rs</c>.</summary>
+    public const string ConversationQueryName = "conversation";
+
     /// <summary>
-    /// <see cref="ServerUrl"/> with <see cref="AssistantSurfaceQuery"/> added (once, keeping any existing query), and the
-    /// session's <paramref name="mode"/> when one is given: the address every assistant gateway gives its MCP connector,
-    /// so no provider reaches the MCP server without the assistant marker, and each run's session lists the tools of the
-    /// conversation's mode. Any mode the configured address named is replaced, never doubled.
+    /// <see cref="ServerUrl"/> with <see cref="AssistantSurfaceQuery"/> added (once, keeping any existing query), the
+    /// session's <paramref name="mode"/> when one is given, and the GUI chat conversation it answers in when it answers in
+    /// one: the address every assistant gateway gives its MCP connector, so no provider reaches the MCP server without the
+    /// assistant marker, and each run's session lists the tools of the conversation's mode. Any mode or conversation the
+    /// configured address named is replaced, never doubled.
     /// </summary>
-    public Uri AssistantServerUri(AssistantMode? mode)
+    public Uri AssistantServerUri(AssistantMode? mode, Guid? chatConversation = null)
     {
         var builder = new UriBuilder(ServerUrl);
         var pairs = builder.Query.TrimStart('?')
             .Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(pair => !pair.StartsWith(ModeQueryName + "=", StringComparison.Ordinal))
+            .Where(pair => !pair.StartsWith(ModeQueryName + "=", StringComparison.Ordinal)
+                && !pair.StartsWith(ConversationQueryName + "=", StringComparison.Ordinal))
             .ToList();
         if (!pairs.Contains(AssistantSurfaceQuery, StringComparer.Ordinal))
         {
@@ -190,6 +198,10 @@ public sealed class McpOptions
         if (mode is { } named)
         {
             pairs.Add($"{ModeQueryName}={(named == AssistantMode.Data ? "data" : "estate")}");
+        }
+        if (chatConversation is { } conversation)
+        {
+            pairs.Add($"{ConversationQueryName}={conversation:D}");
         }
         builder.Query = string.Join('&', pairs);
         return builder.Uri;

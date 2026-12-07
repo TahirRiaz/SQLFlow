@@ -301,6 +301,69 @@ fn key_of(source: &str, appearance: Appearance) -> String {
     format!("{hash:016x}")
 }
 
+/// How a diagram a session draws reaches the person. A session it would reach no way is not offered the tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    /// The GUI chat conversation the session answers in: the drawing is stored there through the control plane and the
+    /// answer places it with a `diagram` block. The model's provider runs the tool, so its own MCP Apps support says
+    /// nothing about what the person sees, and a session on the assistant surface reaches the person this way or not
+    /// at all.
+    pub chat: Option<String>,
+    /// The client shows MCP Apps views, and the view gets the SVG.
+    pub view: bool,
+    /// The server runs on the person's machine (stdio) and saves the SVG as a file.
+    pub file: bool,
+}
+
+impl Reach {
+    /// Decides the reach of a session: over stdio (`http` false) a file, and the view when the client shows views;
+    /// over HTTP on the assistant surface the chat conversation its address names, if any; over HTTP elsewhere the view
+    /// when the client shows views.
+    pub fn of(http: bool, assistant_surface: bool, conversation: Option<String>, shows_views: bool) -> Option<Reach> {
+        let reach = match (http, assistant_surface) {
+            (false, _) => Reach { chat: None, view: shows_views, file: true },
+            (true, true) => Reach { chat: conversation, view: false, file: false },
+            (true, false) => Reach { chat: None, view: shows_views, file: false },
+        };
+        (reach.chat.is_some() || reach.view || reach.file).then_some(reach)
+    }
+}
+
+/// `value` as a chat conversation id, when it is one: a GUID in its 36-character form, as the control plane names it.
+/// Anything else names no conversation, so it never reaches a control-plane path.
+pub fn conversation_id(value: &str) -> Option<String> {
+    let groups: Vec<&str> = value.split('-').collect();
+    let shaped = value.len() == 36
+        && groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_hexdigit()));
+    shaped.then(|| value.to_ascii_lowercase())
+}
+
+/// What render_diagram stores in a chat conversation (`SaveChatDiagramRequest` in the control plane).
+pub fn chat_body(diagram: &Diagram) -> Value {
+    json!({ "svg": diagram.svg, "title": diagram.title, "kind": diagram.kind })
+}
+
+/// The tool's answer when the drawing was stored in the chat conversation as `diagram_id`: the block the answer places
+/// it with, which the chat draws. The model is never handed the SVG.
+pub fn chat_answer(diagram: &Diagram, diagram_id: &str) -> CallToolResult {
+    let what = match &diagram.title {
+        Some(title) => format!("the {} \"{title}\"", diagram.kind),
+        None => format!("the {}", diagram.kind),
+    };
+    let colours = if diagram.sets_colours {
+        "\nThe Mermaid sets colours of its own (classDef, style or fill), which can hide text on the theme: next time \
+         leave colour out and let the theme colour the diagram."
+    } else {
+        ""
+    };
+    CallToolResult::success(vec![ContentBlock::text(format!(
+        "Drew {what}. The chat shows the picture where your answer has this block, on lines of its own, exactly as \
+         written here:\n```diagram\n{diagram_id}\n```\nPut it after the sentence that introduces the diagram. Do not \
+         repeat the Mermaid or describe the picture unless asked.{colours}"
+    ))])
+}
+
 /// Whether a client with `capabilities` shows MCP Apps views: it declares the extension, with this view's MIME type
 /// among the ones it names (an extension declared with no MIME types takes the extension's own, which this is).
 pub fn shows_views(capabilities: Option<&ClientCapabilities>) -> bool {
@@ -664,6 +727,49 @@ mod tests {
         let count = std::fs::read_dir(&folder).expect("listed").count();
         assert_eq!(count, KEPT_FILES, "the folder keeps the newest {KEPT_FILES}");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_drawing_reaches_the_person_by_the_chat_a_view_or_a_file_and_otherwise_is_not_offered() {
+        let conversation = Some("3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41".to_string());
+        // Over stdio: always the file, and the view when the client shows views.
+        assert_eq!(Reach::of(false, false, None, false), Some(Reach { chat: None, view: false, file: true }));
+        assert_eq!(Reach::of(false, false, None, true), Some(Reach { chat: None, view: true, file: true }));
+        // On the assistant surface the provider's views are not the person's: only the chat conversation counts.
+        assert_eq!(
+            Reach::of(true, true, conversation.clone(), true),
+            Some(Reach { chat: conversation.clone(), view: false, file: false })
+        );
+        assert_eq!(Reach::of(true, true, None, true), None, "the Slack bot's sessions name no conversation");
+        // Over HTTP elsewhere, the view or nothing.
+        assert_eq!(Reach::of(true, false, None, true), Some(Reach { chat: None, view: true, file: false }));
+        assert_eq!(Reach::of(true, false, conversation, false), None);
+    }
+
+    #[test]
+    fn only_a_guid_names_a_chat_conversation() {
+        assert_eq!(
+            conversation_id("3F1C1B0E-8A53-4C1E-9D5E-6F0B7A2C9E41").as_deref(),
+            Some("3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41")
+        );
+        for not_one in ["", "3f1c1b0e8a534c1e9d5e6f0b7a2c9e41", "../../runs", "3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e4g", "3f1c1b0e-8a53-4c1e-9d5e6-f0b7a2c9e41"] {
+            assert_eq!(conversation_id(not_one), None, "{not_one}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_stored_for_the_chat_is_answered_with_the_block_that_places_it() {
+        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark).expect("drawn");
+        let body = chat_body(&diagram);
+        assert_eq!((body["kind"].clone(), body["title"].clone()), (json!("flowchart"), json!("Delivery path")));
+        assert_eq!(body["svg"].as_str(), Some(diagram.svg.as_str()));
+
+        let answered = chat_answer(&diagram, "7d2e0c55-1a1b-4c0e-8f43-2b5d6c7e8f90");
+        assert_ne!(answered.is_error, Some(true));
+        assert!(answered.structured_content.is_none());
+        let text = text_of(&answered);
+        assert!(text.contains("\n```diagram\n7d2e0c55-1a1b-4c0e-8f43-2b5d6c7e8f90\n```\n"), "{text}");
+        assert!(!text.contains("<svg"), "{text}");
     }
 
     #[test]

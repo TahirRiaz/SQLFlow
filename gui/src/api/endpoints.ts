@@ -5,7 +5,7 @@ import { del, get, getAnonymous, getText, post, postAnonymous, postBinary, put, 
 import type {
   RunExplained, RunParameterValues, RunValue, ScheduleParameters,
   AccessToken, AllSearchResult, Attention, AuthProviders,
-  ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatMessage, ChatTranscription,
+  ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatDiagram, ChatMessage, ChatTranscription,
   ColumnHit, ComputeTask, ComputeTaskAccepted, ComputeTaskRequest,
   DataStream, DataStreams, DispatchSnapshot, EstateEnvironments, FlowActivity, FlowFires,
   ComputeTaskSummary, CreateAccessTokenRequest, CreateNotificationSubscriptionRequest, CreateScheduleRequest, CreatedAccessToken,
@@ -857,6 +857,8 @@ export const chatApi = {
   /** Deletes every conversation of the signed-in user and returns how much was removed. */
   deleteAllConversations: () => del<ChatConversationsPurged>("/api/v1/chat/conversations"),
   messages: (id: string) => get<ChatMessage[]>(`/api/v1/chat/conversations/${id}/messages`),
+  /** A diagram the assistant drew in one of the signed-in user's conversations, by the id its answer's `diagram` block names. */
+  diagram: (diagramId: string) => get<ChatDiagram>(`/api/v1/chat/diagrams/${encodeURIComponent(diagramId)}`),
   /** One question, answered as SSE: a `conversation` frame, then `tool`/`delta` frames, then `done` (or `error`). */
   ask: (request: ChatAskRequest, onFrame: (frame: SseFrame) => void, signal: AbortSignal, onOpen?: () => void) =>
     streamSse("/api/v1/chat/ask", undefined, onFrame, signal, onOpen, { method: "POST", body: request }),

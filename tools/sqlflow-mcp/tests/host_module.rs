@@ -92,6 +92,12 @@ fn probe_host() -> McpHost {
 
 // ---- A control plane that answers the routes the tests call ------------------------------------------
 
+/// The GUI chat conversation a test session's address names, and the route the fake control plane stores its drawings at.
+const CHAT_CONVERSATION: &str = "3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41";
+const CHAT_DIAGRAMS: &str = "/api/v1/chat/conversations/3f1c1b0e-8a53-4c1e-9d5e-6f0b7a2c9e41/diagrams";
+/// The id the fake control plane gives a drawing it stores.
+const CHAT_DIAGRAM: &str = "7d2e0c55-1a1b-4c0e-8f43-2b5d6c7e8f90";
+
 async fn answer(req: hyper::Request<Incoming>) -> Result<hyper::Response<Full<Bytes>>, Infallible> {
     let authorization = req
         .headers()
@@ -105,10 +111,33 @@ async fn answer(req: hyper::Request<Incoming>) -> Result<hyper::Response<Full<By
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
+    let surface = req
+        .headers()
+        .get(sqlflow_mcp::control_plane::SURFACE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let sent = req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
     let body = match (method.as_str(), path.as_str()) {
+        // A drawing render_diagram stores in the chat conversation a session's address names, as the caller on the
+        // assistant surface: a drawing gets its id, and anything else is refused, as the real control plane refuses it.
+        ("POST", CHAT_DIAGRAMS) => {
+            let posted: Value = serde_json::from_slice(&sent).unwrap_or(Value::Null);
+            let drawing = posted["svg"].as_str().is_some_and(|svg| svg.starts_with("<svg"))
+                && posted["kind"] == json!("flowchart")
+                && posted["title"] == json!("Where files go")
+                && surface == sqlflow_mcp::control_plane::ASSISTANT_SURFACE
+                && authorization.starts_with("Bearer ");
+            if !drawing {
+                return Ok(hyper::Response::builder()
+                    .status(400)
+                    .body(Full::new(Bytes::from(format!("not a drawing: {posted}"))))
+                    .expect("a refusal"));
+            }
+            json!({ "diagramId": CHAT_DIAGRAM })
+        }
         // The HTTP edge verifies every inbound bearer here before a tool runs; this control plane accepts any bearer
         // and refuses a request without one, as the real one refuses a missing or invalid token.
         ("GET", "/api/v1/me") if authorization.starts_with("Bearer ") => json!({ "subject": "probe-user" }),
@@ -630,6 +659,57 @@ async fn over_http_a_diagram_is_offered_only_to_a_client_that_shows_views() {
     assert_eq!(resources["result"]["resources"], json!([]), "{resources}");
     let (refused, is_error) = plain.call_checked(diagram::RENDER_DIAGRAM, json!({ "mermaid": mermaid })).await;
     assert!(is_error && refused.contains("not offered in this session"), "{refused}");
+}
+
+/// The GUI chat's sessions run through a model provider's MCP connector, on the assistant surface. The chat names its
+/// conversation on the address, and a drawing is stored there through the control plane, as the caller; the answer gives
+/// the model the block the chat draws, never the SVG. A provider's own MCP Apps views are not the person's: a session on
+/// the surface that names no conversation (the Slack bot's) is not offered the tool, whatever the provider declares.
+#[tokio::test(flavor = "multi_thread")]
+async fn on_the_assistant_surface_a_diagram_is_stored_in_the_chat_conversation_the_address_names() {
+    let estate = start_control_plane().await;
+    let server = probe_host()
+        .server(control_plane(&estate, None), "", true)
+        .expect("the probe host composes");
+    let (url, _stop) = start_http(server).await;
+    let views = json!({ "extensions": { diagram::UI_EXTENSION: { "mimeTypes": [diagram::VIEW_MIME_TYPE] } } });
+
+    let (mut slack, _) =
+        HttpSession::open_with(&format!("{url}?surface=assistant"), "caller-a", "2025-06-18", views.clone()).await;
+    let names = tool_names(&slack.request("tools/list", json!({})).await);
+    assert!(!names.contains(&diagram::RENDER_DIAGRAM.to_string()), "{names:?}");
+    let (refused, is_error) = slack.call_checked(diagram::RENDER_DIAGRAM, json!({ "mermaid": "flowchart LR\n  A --> B\n" })).await;
+    assert!(is_error && refused.contains("names no chat conversation"), "{refused}");
+
+    let chat_url = format!("{url}?surface=assistant&mode=estate&conversation={CHAT_CONVERSATION}");
+    let (mut chat, _) = HttpSession::open_with(&chat_url, "caller-a", "2025-06-18", views.clone()).await;
+    let names = tool_names(&chat.request("tools/list", json!({})).await);
+    assert!(names.contains(&diagram::RENDER_DIAGRAM.to_string()), "{names:?}");
+    let resources = chat.request("resources/list", json!({})).await;
+    assert_eq!(resources["result"]["resources"], json!([]), "the provider's view is not the person's: {resources}");
+
+    let mermaid = "flowchart LR\n  src[Source files] --> pre[Pre flow] --> wh[(Warehouse)]\n";
+    let drawn = chat
+        .request(
+            "tools/call",
+            json!({ "name": diagram::RENDER_DIAGRAM, "arguments": { "mermaid": mermaid, "title": "Where files go" } }),
+        )
+        .await;
+    let result = &drawn["result"];
+    assert_ne!(result["isError"], json!(true), "{drawn}");
+    assert!(result.get("structuredContent").is_none(), "{drawn}");
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.starts_with("Drew the flowchart \"Where files go\"."), "{text}");
+    assert!(text.contains(&format!("\n```diagram\n{CHAT_DIAGRAM}\n```\n")), "{text}");
+    assert!(!text.contains("<svg"), "the model is never handed the SVG: {text}");
+
+    // A conversation the control plane does not take is the tool's error, never a block the chat cannot draw.
+    let other_url = format!("{url}?surface=assistant&conversation=00000000-0000-4000-8000-000000000000");
+    let (mut other, _) = HttpSession::open_with(&other_url, "caller-a", "2025-06-18", json!({})).await;
+    let (why, is_error) = other
+        .call_checked(diagram::RENDER_DIAGRAM, json!({ "mermaid": mermaid, "title": "Where files go" }))
+        .await;
+    assert!(is_error && why.contains("could not keep it") && why.contains("Answer in words"), "{why}");
 }
 
 /// A session a test calls tools through, whichever transport carries it: a tool's text answer, and whether the server

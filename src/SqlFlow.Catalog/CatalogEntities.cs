@@ -3655,6 +3655,45 @@ public class CatalogChatConversation
     public DateTime UpdatedUtc { get; set; }
 }
 
+/// <summary>
+/// A diagram the assistant drew in a chat conversation: the SVG the MCP server's <c>render_diagram</c> drew from the
+/// Mermaid the model wrote. The model's provider runs the tool, so the chat never sees the tool's answer; the server
+/// stores the drawing here instead, and the answer places it with a <c>diagram</c> fenced block holding
+/// <see cref="DiagramId"/>, which the chat draws from this row. It goes with its conversation.
+/// </summary>
+public class CatalogChatDiagram
+{
+    /// <summary>The longest title kept: the one line shown above the diagram.</summary>
+    public const int MaxTitleLength = 200;
+
+    /// <summary>The longest diagram type kept (<c>flowchart</c>, <c>sequence</c>, ...).</summary>
+    public const int MaxKindLength = 64;
+
+    /// <summary>The largest SVG stored, in characters: far beyond a drawn diagram (a large one is tens of kilobytes),
+    /// small enough that a runaway caller cannot park megabytes per answer.</summary>
+    public const int MaxSvgLength = 4 * 1024 * 1024;
+
+    /// <summary>The clustered, monotonically increasing key (SQL Server IDENTITY).</summary>
+    public long Id { get; set; }
+
+    /// <summary>The id an answer names the diagram by, in its <c>diagram</c> block.</summary>
+    public Guid DiagramId { get; set; }
+
+    /// <summary>The conversation it was drawn in (<see cref="CatalogChatConversation.Id"/>, a soft link).</summary>
+    public Guid ConversationId { get; set; }
+
+    /// <summary>The title the model gave it; null when it gave none.</summary>
+    public string? Title { get; set; }
+
+    /// <summary>The diagram's type, as the renderer names it.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The drawn SVG.</summary>
+    public string Svg { get; set; } = string.Empty;
+
+    public DateTime CreatedUtc { get; set; }
+}
+
 /// <summary>The two author roles a <see cref="CatalogChatMessage"/> can carry, stored as short lowercase strings.</summary>
 public static class ChatMessageRoles
 {

@@ -56,6 +56,7 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
     [InlineData("POST", "/api/v1/auth/device/approve")]
     [InlineData("GET", "/api/v1/chat/conversations")]
     [InlineData("POST", "/api/v1/chat/ask")]
+    [InlineData("GET", "/api/v1/chat/diagrams/" + SomeGuid)]
     [InlineData("GET", "/api/v1/me/notifications/subscriptions")]
     [InlineData("POST", "/api/v1/runs")]
     [InlineData("POST", "/api/v1/runs/" + SomeGuid + "/cancel")]
@@ -84,6 +85,7 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
     [InlineData("POST", "/api/v1/dataops/queries/" + SomeGuid + "/run")]
     [InlineData("POST", "/api/v1/powerai/questions/confirm")]
     [InlineData("POST", "/api/v1/powerai/questions/1/auto-run")]
+    [InlineData("POST", "/api/v1/chat/conversations/" + SomeGuid + "/diagrams")]
     public async Task DelegatedToken_PassesTheFence_OnTheSurfaceTheAssistantToolsUse(string method, string path)
     {
         // Past the fence the endpoint does its own work (and against the placeholder catalog may fail, or refuse

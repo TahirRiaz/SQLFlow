@@ -59,6 +59,19 @@ public sealed record ChatMessageDto(
 /// <summary>What a purge removed: every conversation of the caller and every message in them.</summary>
 public sealed record ChatConversationsPurgedDto(int Conversations, int Messages);
 
+/// <summary>A diagram the MCP server's <c>render_diagram</c> drew in a conversation, to store so the chat can draw it.</summary>
+/// <param name="Svg">The drawn SVG document.</param>
+/// <param name="Title">The title the model gave it, if any.</param>
+/// <param name="Kind">The diagram's type, as the renderer names it.</param>
+public sealed record SaveChatDiagramRequest(string Svg, string? Title, string Kind);
+
+/// <summary>The id an answer names a stored diagram by, in its <c>diagram</c> fenced block.</summary>
+public sealed record ChatDiagramSavedDto(Guid DiagramId);
+
+/// <summary>A stored diagram, as the chat draws it.</summary>
+public sealed record ChatDiagramDto(
+    Guid DiagramId, Guid ConversationId, string? Title, string Kind, string Svg, DateTime CreatedUtc);
+
 /// <summary>A rename request for a conversation.</summary>
 public sealed record RenameChatConversationRequest(string Title);
 
@@ -119,6 +132,10 @@ public static class ChatEndpoints
         chat.MapDelete("/conversations/{id:guid}", DeleteConversationAsync).WithName("DeleteChatConversation");
         chat.MapDelete("/conversations", DeleteAllConversationsAsync).WithName("DeleteAllChatConversations");
         chat.MapGet("/conversations/{id:guid}/messages", ListMessagesAsync).WithName("ListChatMessages");
+        // The MCP server stores what render_diagram drew in the run's conversation, with the run's delegated token.
+        chat.MapPost("/conversations/{id:guid}/diagrams", SaveDiagramAsync).WithName("SaveChatDiagram")
+            .AllowAssistantWrite();
+        chat.MapGet("/diagrams/{diagramId:guid}", GetDiagramAsync).WithName("GetChatDiagram");
         chat.MapPost("/ask", AskAsync).WithName("AskChatAssistant");
         chat.MapPost("/transcribe", TranscribeAsync).WithName("TranscribeChatAudio");
         return group;
@@ -209,6 +226,7 @@ public static class ChatEndpoints
         }
 
         await db.ChatMessages.Where(m => m.ConversationId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.ChatDiagrams.Where(d => d.ConversationId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
         return TypedResults.NoContent();
     }
 
@@ -230,6 +248,9 @@ public static class ChatEndpoints
         // statements can only leave empty conversations behind, never orphaned transcripts.
         var messages = await db.ChatMessages
             .Where(m => db.ChatConversations.Any(c => c.Id == m.ConversationId && c.UserId == userId))
+            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await db.ChatDiagrams
+            .Where(d => db.ChatConversations.Any(c => c.Id == d.ConversationId && c.UserId == userId))
             .ExecuteDeleteAsync(ct).ConfigureAwait(false);
         var conversations = await db.ChatConversations
             .Where(c => c.UserId == userId)
@@ -259,6 +280,92 @@ public static class ChatEndpoints
         IReadOnlyList<ChatMessageDto> messages = rows.Select(ToDto).ToList();
         return TypedResults.Ok(messages);
     }
+
+    /// <summary>
+    /// Stores a diagram the MCP server's <c>render_diagram</c> drew in conversation <paramref name="id"/>, and answers
+    /// the id the answer names it by. The model's provider runs the tool, so the chat never sees the tool's answer:
+    /// the server stores the drawing here with the run's delegated token, and the answer places it with a
+    /// <c>diagram</c> block the chat draws from <see cref="GetDiagramAsync"/>. Only the conversation's owner stores
+    /// into it.
+    /// </summary>
+    private static async Task<Results<Created<ChatDiagramSavedDto>, ProblemHttpResult>> SaveDiagramAsync(
+        Guid id, SaveChatDiagramRequest? request, CatalogDbContext db, HttpContext http, TimeProvider clock,
+        CancellationToken ct)
+    {
+        if (!TryGetUserId(http, out var userId, out var noUser))
+        {
+            return noUser;
+        }
+        if (request is null)
+        {
+            return BadDiagram("The body must be a diagram: svg, kind and an optional title.");
+        }
+        if (request.Svg is not { Length: > 0 } svg || !svg.TrimStart().StartsWith("<svg", StringComparison.Ordinal))
+        {
+            return BadDiagram("svg must be an SVG document, starting with <svg.");
+        }
+        if (svg.Length > CatalogChatDiagram.MaxSvgLength)
+        {
+            return TypedResults.Problem(statusCode: StatusCodes.Status413PayloadTooLarge, title: "Diagram too large",
+                detail: $"A diagram's svg may be at most {CatalogChatDiagram.MaxSvgLength} characters; this one is {svg.Length}.");
+        }
+        var kind = request.Kind?.Trim() ?? string.Empty;
+        if (kind.Length is 0 or > CatalogChatDiagram.MaxKindLength)
+        {
+            return BadDiagram($"kind must name the diagram's type in 1 to {CatalogChatDiagram.MaxKindLength} characters.");
+        }
+        var title = string.IsNullOrWhiteSpace(request.Title) ? null : request.Title.Trim();
+        if (title is { Length: > CatalogChatDiagram.MaxTitleLength })
+        {
+            return BadDiagram($"title may be at most {CatalogChatDiagram.MaxTitleLength} characters.");
+        }
+
+        var owned = await db.ChatConversations.AsNoTracking()
+            .AnyAsync(c => c.Id == id && c.UserId == userId, ct).ConfigureAwait(false);
+        if (!owned)
+        {
+            return NotFoundConversation();
+        }
+
+        var diagram = new CatalogChatDiagram
+        {
+            DiagramId = Guid.NewGuid(),
+            ConversationId = id,
+            Title = title,
+            Kind = kind,
+            Svg = svg,
+            CreatedUtc = clock.GetUtcNow().UtcDateTime,
+        };
+        db.ChatDiagrams.Add(diagram);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return TypedResults.Created(
+            $"/api/v1/chat/diagrams/{diagram.DiagramId}", new ChatDiagramSavedDto(diagram.DiagramId));
+    }
+
+    /// <summary>A stored diagram, to the owner of the conversation it was drawn in. Served as JSON, never as
+    /// <c>image/svg+xml</c>, so a browser never renders the markup straight from the API; the chat draws it as an
+    /// image.</summary>
+    private static async Task<Results<Ok<ChatDiagramDto>, ProblemHttpResult>> GetDiagramAsync(
+        Guid diagramId, CatalogDbContext db, HttpContext http, CancellationToken ct)
+    {
+        if (!TryGetUserId(http, out var userId, out var noUser))
+        {
+            return noUser;
+        }
+
+        var diagram = await db.ChatDiagrams.AsNoTracking()
+            .Where(d => d.DiagramId == diagramId
+                && db.ChatConversations.Any(c => c.Id == d.ConversationId && c.UserId == userId))
+            .Select(d => new ChatDiagramDto(d.DiagramId, d.ConversationId, d.Title, d.Kind, d.Svg, d.CreatedUtc))
+            .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        return diagram is null
+            ? TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Not found",
+                detail: "No diagram with that id was drawn in a conversation of yours; it goes when its conversation does.")
+            : TypedResults.Ok(diagram);
+    }
+
+    private static ProblemHttpResult BadDiagram(string detail)
+        => TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Not a diagram", detail: detail);
 
     /// <summary>
     /// One question, answered as Server-Sent Events: a <c>conversation</c> event first (which
@@ -399,6 +506,7 @@ public static class ChatEndpoints
             var assistantRequest = new AssistantRequest
             {
                 ConversationKey = conversation.Id.ToString("N"),
+                ChatConversationId = conversation.Id,
                 PriorTurns = priorTurns,
                 Question = question,
                 ImageDataUris = images,

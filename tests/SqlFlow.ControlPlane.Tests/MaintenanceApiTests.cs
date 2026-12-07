@@ -158,6 +158,7 @@ public sealed class MaintenanceApiTests
             {
                 db.ChatMessages.Add(new CatalogChatMessage { ConversationId = conversation.Id, Ordinal = 1, Role = ChatMessageRoles.User, Text = "a question", CreatedUtc = day });
                 db.ChatMessages.Add(new CatalogChatMessage { ConversationId = conversation.Id, Ordinal = 2, Role = ChatMessageRoles.Assistant, Text = "an answer", ModelProvider = "OpenAI", Model = "gpt-5-mini", CreatedUtc = day });
+                db.ChatDiagrams.Add(new CatalogChatDiagram { DiagramId = Guid.NewGuid(), ConversationId = conversation.Id, Kind = "flowchart", Svg = "<svg/>", CreatedUtc = day });
             }
 
             db.ComputeTasks.AddRange(tasks);
@@ -182,6 +183,10 @@ public sealed class MaintenanceApiTests
                 .Where(m => conversations.Contains(m.ConversationId)).OrderBy(m => m.Ordinal)
                 .Select(m => new { m.ConversationId, m.Ordinal }).ToListAsync();
             Assert.Equal([(active.Id, 1), (active.Id, 2)], messages.Select(m => (m.ConversationId, m.Ordinal)));
+            // The diagrams drawn in a conversation go with it.
+            Assert.Equal(
+                [active.Id],
+                await db.ChatDiagrams.AsNoTracking().Where(d => conversations.Contains(d.ConversationId)).Select(d => d.ConversationId).ToListAsync());
             var kept = await db.ComputeTasks.AsNoTracking().Where(t => taskIds.Contains(t.TaskId)).Select(t => t.TaskId).ToListAsync();
             Assert.Equal(new HashSet<Guid> { tasks[3].TaskId, tasks[4].TaskId, tasks[5].TaskId }, kept.ToHashSet());
 
@@ -197,6 +202,7 @@ public sealed class MaintenanceApiTests
         finally
         {
             await db.ChatMessages.Where(m => conversations.Contains(m.ConversationId)).ExecuteDeleteAsync();
+            await db.ChatDiagrams.Where(d => conversations.Contains(d.ConversationId)).ExecuteDeleteAsync();
             await db.ChatConversations.Where(c => conversations.Contains(c.Id)).ExecuteDeleteAsync();
             await db.ComputeTasks.Where(t => taskIds.Contains(t.TaskId)).ExecuteDeleteAsync();
         }

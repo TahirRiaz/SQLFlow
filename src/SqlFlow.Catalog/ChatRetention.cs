@@ -4,7 +4,7 @@ namespace SqlFlow.Catalog;
 
 /// <summary>
 /// The retention an admin may set on the assistant's conversations: a conversation nobody has written in since the
-/// cut-off goes, with every message in it, images included. Nothing is removed until an admin sets a limit on the
+/// cut-off goes, with every message in it, images and the diagrams drawn in it included. Nothing is removed until an admin sets a limit on the
 /// Maintenance page, and a conversation anyone wrote in within the limit keeps every message, its oldest included.
 /// </summary>
 public static class ChatRetention
@@ -50,6 +50,9 @@ public static class ChatRetention
                 await using var transaction = await catalog.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
                 await catalog.ChatMessages
                     .Where(m => idle.Select(c => c.Id).Contains(m.ConversationId))
+                    .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+                await catalog.ChatDiagrams
+                    .Where(d => idle.Select(c => c.Id).Contains(d.ConversationId))
                     .ExecuteDeleteAsync(ct).ConfigureAwait(false);
                 var conversations = await idle.ExecuteDeleteAsync(ct).ConfigureAwait(false);
                 await transaction.CommitAsync(ct).ConfigureAwait(false);

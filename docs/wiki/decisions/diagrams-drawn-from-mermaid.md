@@ -2,7 +2,7 @@
 id: wiki-diagrams-drawn-from-mermaid
 title: "A diagram is drawn by the MCP server from Mermaid the model writes"
 type: decision
-summary: "Why render_diagram takes Mermaid and answers with SVG drawn by merman, why the SVG reaches a client as an MCP Apps view's content, and what was rejected."
+summary: "Why render_diagram draws Mermaid with merman, how its SVG reaches a client (a view's content, a file, or the chat's stored diagram), and what was rejected."
 keywords:
   - render_diagram
   - diagram
@@ -14,6 +14,8 @@ keywords:
   - ui resource
   - mermaid-rs-renderer
   - dark theme
+  - chat diagram
+  - diagram block
 sourceRefs:
   - tools/sqlflow-mcp/src/diagram.rs
   - tools/sqlflow-mcp/src/diagram_view.html
@@ -21,11 +23,14 @@ sourceRefs:
   - tools/sqlflow-mcp/src/server.rs
   - tools/sqlflow-mcp/Cargo.toml
   - Dockerfile.mcp
+  - src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs
+  - gui/src/features/chat/DiagramEmbed.tsx
 referenceRefs:
   - guide-mcp-diagrams
+  - guide-chat-assistant
 related:
   - wiki-the-mcp-server-is-the-assistants-one-definition
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # A diagram is drawn by the MCP server from Mermaid the model writes
@@ -67,9 +72,25 @@ The model is told only what it drew.
 A client without views gets something else, decided per session from what it declared at `initialize`:
 
 - Over stdio the server runs on the person's machine, so it saves the SVG as a file and the model gives the path.
-- Over HTTP nothing would reach the person (the GUI chat and the Slack bot run the tools through a model provider's
-  connector, whose results the gateways do not surface), so the tool is not listed there and a call is refused.
-  Showing a diagram in those surfaces is work of its own, not done here.
+- Over HTTP without views nothing would reach the person, so the tool is not listed there and a call is refused.
+
+## Why the GUI chat stores the drawing
+
+The GUI chat and the Slack bot run the tools through a model provider's MCP connector (Anthropic's, or Azure AI
+Foundry's Responses API), on the assistant surface. The provider runs the tool and feeds its answer to the model; the
+control plane never sees it. The first version decided reach from the client's declared capabilities alone, and
+Foundry's connector declares MCP Apps: the server answered "the person sees it in the chat", handed the SVG to the
+provider, and the chat showed nothing. On the assistant surface the provider's views are not where the person is, so
+they now count for nothing there.
+
+Two ways back to the chat were weighed. Putting the SVG in the tool's text, for the control plane to lift out of the
+provider's stream, makes the model carry it: a diagram is tens of kilobytes of markup, roughly 15,000 to 25,000 tokens,
+and the transcript replays it on every later turn. Storing it costs a table: each chat run names its conversation on
+the MCP address (`conversation=<id>`), the server stores the drawing there with the run's delegated token, and the tool
+hands the model a `diagram` block holding the stored id, the way a query's result reaches the chat as a `query-result`
+block. The chat draws the stored SVG as an image. A diagram belongs to its conversation and goes with it, through every
+path a conversation is deleted by. The Slack bot's runs name no conversation, and Slack draws no SVG, so it is not
+offered the tool.
 
 A PNG for the model to look at was weighed and left out: rasterizing needs fonts compiled in (a probe binary with PNG
 and bundled fonts was 36 MB), and the person, not the model, is who the picture is for.

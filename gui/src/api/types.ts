@@ -3858,6 +3858,17 @@ export interface ChatConversationsPurged {
   messages: number;
 }
 
+/** A diagram the assistant drew in a conversation: the SVG the MCP server's render_diagram drew, which an answer
+ * places with a `diagram` block holding its id. */
+export interface ChatDiagram {
+  diagramId: string;
+  conversationId: string;
+  title: string | null;
+  kind: string;
+  svg: string;
+  createdUtc: string;
+}
+
 /** One tool call an answer made (in call order); status is "started" | "completed" | "failed". */
 export interface ChatToolCall {
   name: string;
