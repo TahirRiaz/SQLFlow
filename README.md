@@ -27,6 +27,98 @@ database and no setup. The platform is the upgrade, not the entry fee.
 > metadata database) is preserved at the [`v2`](https://github.com/TahirRiaz/SQLFlow/tree/v2) tag;
 > see [SQLFlow v2](#sqlflow-v2) below.
 
+## Onboarding
+
+Seven videos on SQLFlow v3, in the order to watch them: what a flow is and which kind to choose,
+how a load takes only what changed, how a table grows and why its key changes with care, and how
+the control plane runs flows after a merge and spreads them over workers. They come from
+[OSDU Delivery](https://github.com/TahirRiaz/osdu-delivery), a product built on SQLFlow, so their
+examples carry well logs to the OSDU data platform; what they teach is SQLFlow itself. Every video
+is on the [osdu-delivery YouTube channel](https://www.youtube.com/@osdu-delivery).
+
+<table>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=mKiH-NVASZs"><img src="https://img.youtube.com/vi/mKiH-NVASZs/maxresdefault.jpg" width="100%" alt="The code doesn't change: AI-driven data pipelines with SQLFlow"></a></td>
+<td width="62%" valign="top">
+<h3>01 <a href="https://www.youtube.com/watch?v=mKiH-NVASZs">The code doesn't change</a> (8:09)</h3>
+<p>A pipeline is a short YAML file, not a program: the engine reads the source and the live target
+and writes the SQL itself. So an agent writes configuration, checked by the key census and the
+loader, that reaches git only as a pull request a person reviews and merges, and it never sees a
+secret's value.</p>
+</td>
+</tr>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=iOKVHiBvuiY"><img src="https://img.youtube.com/vi/iOKVHiBvuiY/maxresdefault.jpg" width="100%" alt="SQLFlow's 14 flow types explained: choosing the right data pipeline"></a></td>
+<td width="62%" valign="top">
+<h3>02 <a href="https://www.youtube.com/watch?v=iOKVHiBvuiY">SQLFlow's 14 flow types</a> (6:34)</h3>
+<p>A flow is one YAML file, and its <code>flowType</code> says which kind it is. Two questions
+choose one, where the data is now and where it must go: API, SFTP and Copy move data, File and
+Ingestion load tables, Export and Translate deliver it, and Batch runs flows in lineage order.
+Lineage descriptions (<code>lin</code>) and reports (<code>rpt</code>) came after the video;
+<a href="#what-a-flow-can-do">What a flow can do</a> lists all sixteen.</p>
+</td>
+</tr>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=-zZ92xhjo2Q"><img src="https://img.youtube.com/vi/-zZ92xhjo2Q/maxresdefault.jpg" width="100%" alt="How SQLFlow knows what changed: incremental loading and backfills"></a></td>
+<td width="62%" valign="top">
+<h3>03 <a href="https://www.youtube.com/watch?v=-zZ92xhjo2Q">How SQLFlow knows what changed</a> (7:12)</h3>
+<p>The source sends everything and almost nothing changed: the table itself remembers how far a
+flow got, a file is new when its date is, a row has changed when the hash of its data has, and a
+backfill is a run with a window, not an edit to the YAML.</p>
+</td>
+</tr>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=QLyOcJC1p78"><img src="https://img.youtube.com/vi/QLyOcJC1p78/maxresdefault.jpg" width="100%" alt="Schema evolution without breaking data pipelines"></a></td>
+<td width="62%" valign="top">
+<h3>04 <a href="https://www.youtube.com/watch?v=QLyOcJC1p78">Schema evolution without breaking pipelines</a> (9:43)</h3>
+<p>A new source column travels down the chain on its own: the file flow adds it to the landing
+table, the typed view is rebuilt on every run, and each ingestion flow after it adds the column
+with one guarded statement. Columns are added and widened, never dropped, narrowed or tightened,
+and a widening that would rewrite a table waits until <code>schema.allowTableRewrite</code> allows
+it.</p>
+</td>
+</tr>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=_vX8CG6cexI"><img src="https://img.youtube.com/vi/_vX8CG6cexI/maxresdefault.jpg" width="100%" alt="Why changing a SQLFlow key breaks your load, and how to fix it"></a></td>
+<td width="62%" valign="top">
+<h3>05 <a href="https://www.youtube.com/watch?v=_vX8CG6cexI">Why changing a key breaks your load</a> (7:19)</h3>
+<p>A key lives in two places: the flow, read on every run, and the unique index the table was
+built with. Change the flow alone and inserts fail; the rule is the table first, then the flow,
+with a key type SQL Server can index, or a hash key when the source has none.</p>
+</td>
+</tr>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=gdtSVMXTKO4"><img src="https://img.youtube.com/vi/gdtSVMXTKO4/maxresdefault.jpg" width="100%" alt="External triggers: merge, run, get the result"></a></td>
+<td width="62%" valign="top">
+<h3>06 <a href="https://www.youtube.com/watch?v=gdtSVMXTKO4">Merge, run, get the result</a> (3:38)</h3>
+<p>A merge in GitHub runs its schedules without waiting for the clock: the workflow signs in with
+OpenID Connect and no stored secret, the control plane runs the commit just merged, a repeated
+request runs once, and the result comes back to the job
+(<a href="docs/reference/concepts/external-triggers.md">external triggers</a>).</p>
+</td>
+</tr>
+<tr>
+<td width="38%" valign="top"><a href="https://www.youtube.com/watch?v=dWWn6n5LVeo"><img src="https://img.youtube.com/vi/dWWn6n5LVeo/maxresdefault.jpg" width="100%" alt="Scaling: why 5,000 records ran on one worker"></a></td>
+<td width="62%" valign="top">
+<h3>07 <a href="https://www.youtube.com/watch?v=dWWn6n5LVeo">Why 5,000 records ran on one worker</a> (9:52)</h3>
+<p>Workers ask for their work and the control plane decides. The pool counts runs, not rows: it
+grows only when every run slot is taken, shrinks when a worker sits idle, never below its floor,
+and never cuts off a running run. A run that fans out over member runs can give each one a whole
+worker.</p>
+</td>
+</tr>
+</table>
+
+OSDU Delivery's [onboarding](https://github.com/TahirRiaz/osdu-delivery/blob/main/ONBOARDING.md)
+has all 29 of its videos, these seven among them, with a
+[codebase walkthrough](https://www.youtube.com/watch?v=e8JjaGrbglE) (12:58) of the line between
+SQLFlow and a module built on it.
+
+OSDU Delivery is developed at
+[TahirRiaz/osdu-delivery](https://github.com/TahirRiaz/osdu-delivery). A fork of it,
+`equinor/osdu-delivery`, exists in Equinor's GitHub organization, but Equinor has not adopted
+OSDU Delivery in its integration with OSDU.
+
 ## Talks and demos
 
 Recorded at the annual **BouvetOne** developer conference, in Norwegian. These present the v2
