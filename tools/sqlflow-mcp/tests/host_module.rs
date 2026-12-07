@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlflow_mcp::config::{StateStore, TokenCache};
 use sqlflow_mcp::control_plane::ControlPlane;
+use sqlflow_mcp::diagram;
 use sqlflow_mcp::rmcp::handler::server::wrapper::Parameters;
 use sqlflow_mcp::rmcp::{self, schemars, tool, tool_router, ServiceExt};
 use sqlflow_mcp::modes::{self, Mode};
@@ -226,6 +227,11 @@ impl HttpSession {
     /// A session initialized naming `protocol`. From 2025-06-18 a client names the version it negotiated on every
     /// request after `initialize` (`MCP-Protocol-Version`), so the session does too.
     async fn open_at(url: &str, bearer: &str, protocol: &str) -> (HttpSession, Value) {
+        HttpSession::open_with(url, bearer, protocol, json!({})).await
+    }
+
+    /// A session whose client declares `capabilities` at `initialize`.
+    async fn open_with(url: &str, bearer: &str, protocol: &str, capabilities: Value) -> (HttpSession, Value) {
         let mut session = HttpSession {
             http: reqwest::Client::new(),
             url: url.to_string(),
@@ -239,7 +245,7 @@ impl HttpSession {
                 "initialize",
                 json!({
                     "protocolVersion": protocol,
-                    "capabilities": {},
+                    "capabilities": capabilities,
                     "clientInfo": { "name": "host-module-test", "version": "0" },
                 }),
             )
@@ -544,6 +550,88 @@ async fn a_tool_the_host_leaves_out_is_neither_listed_nor_callable() {
     assert!(instructions.contains("prepare_query, run_query"), "{instructions}");
 }
 
+/// Over stdio the server runs on the person's machine and saves what it draws there, so render_diagram is offered to
+/// every client, one that shows no views included; the view itself is listed only to a client that shows views.
+#[tokio::test(flavor = "multi_thread")]
+async fn over_stdio_a_diagram_is_offered_to_every_client() {
+    let estate = start_control_plane().await;
+    let server = probe_host()
+        .server(control_plane(&estate, Some("stored-sign-in")), "", false)
+        .expect("the probe host composes");
+    let (mut session, _) = open_stdio(server).await;
+    let names = tool_names(&session.request("tools/list", json!({})).await);
+    assert!(names.contains(&diagram::RENDER_DIAGRAM.to_string()), "{names:?}");
+    let resources = session.request("resources/list", json!({})).await;
+    assert_eq!(resources["result"]["resources"], json!([]), "{resources}");
+}
+
+/// A client that shows MCP Apps views is offered render_diagram: the tool names the view, the view is listed and read,
+/// and a drawn diagram's SVG reaches the client in `structuredContent` while the model is told only what was drawn. A
+/// client that shows none is not offered it over HTTP, where a drawn diagram would reach nobody, and a call is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn over_http_a_diagram_is_offered_only_to_a_client_that_shows_views() {
+    let estate = start_control_plane().await;
+    let server = probe_host()
+        .server(control_plane(&estate, None), "", true)
+        .expect("the probe host composes");
+    let (url, _stop) = start_http(server).await;
+
+    let views = json!({ "extensions": { diagram::UI_EXTENSION: { "mimeTypes": [diagram::VIEW_MIME_TYPE] } } });
+    let (mut showing, initialized) = HttpSession::open_with(&url, "caller-a", "2025-06-18", views).await;
+    assert!(initialized["result"]["capabilities"]["resources"].is_object(), "{initialized}");
+
+    let listed = showing.request("tools/list", json!({})).await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .expect("a tool list")
+        .iter()
+        .find(|tool| tool["name"] == json!(diagram::RENDER_DIAGRAM))
+        .unwrap_or_else(|| panic!("render_diagram is listed for a client that shows views: {listed}"))
+        .clone();
+    assert_eq!(tool["_meta"]["ui"]["resourceUri"], json!(diagram::VIEW_URI));
+    assert_eq!(tool["inputSchema"]["required"], json!(["mermaid"]));
+
+    let resources = showing.request("resources/list", json!({})).await;
+    assert_eq!(resources["result"]["resources"][0]["uri"], json!(diagram::VIEW_URI), "{resources}");
+    let read = showing.request("resources/read", json!({ "uri": diagram::VIEW_URI })).await;
+    let page = &read["result"]["contents"][0];
+    assert_eq!(page["mimeType"], json!(diagram::VIEW_MIME_TYPE), "{read}");
+    assert!(page["text"].as_str().unwrap_or_default().contains("ui/initialize"), "{read}");
+    let unknown = showing.request("resources/read", json!({ "uri": "ui://sqlflow/nothing" })).await;
+    assert!(unknown["error"]["message"].as_str().unwrap_or_default().contains("serves only"), "{unknown}");
+
+    let mermaid = "flowchart LR\n  src[Source files] --> pre[Pre flow] --> wh[(Warehouse)]\n";
+    let drawn = showing
+        .request(
+            "tools/call",
+            json!({ "name": diagram::RENDER_DIAGRAM, "arguments": { "mermaid": mermaid, "title": "Where files go" } }),
+        )
+        .await;
+    let result = &drawn["result"];
+    assert_ne!(result["isError"], json!(true), "{drawn}");
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.starts_with("Drew the flowchart \"Where files go\". The person sees it in the chat."), "{text}");
+    assert!(!text.contains("saved as") && !text.contains("<svg"), "no file over HTTP, and no SVG for the model: {text}");
+    let svg = result["structuredContent"]["svg"].as_str().unwrap_or_default();
+    assert!(svg.starts_with("<svg") && svg.contains("Pre flow") && svg.contains("#111A28"), "{}", &svg[..svg.len().min(200)]);
+
+    let broken = showing
+        .request("tools/call", json!({ "name": diagram::RENDER_DIAGRAM, "arguments": { "mermaid": "flowchart LR\n  A[open --> B\n" } }))
+        .await;
+    assert_eq!(broken["result"]["isError"], json!(true), "{broken}");
+    let why = broken["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(why.contains("At line 2, column 4:") && why.contains("call render_diagram again"), "{why}");
+
+    // A client that shows no views is neither offered the tool nor the view, and a call it makes anyway is refused.
+    let (mut plain, _) = HttpSession::open_at(&url, "caller-b", "2025-06-18").await;
+    let names = tool_names(&plain.request("tools/list", json!({})).await);
+    assert!(!names.contains(&diagram::RENDER_DIAGRAM.to_string()), "{names:?}");
+    let resources = plain.request("resources/list", json!({})).await;
+    assert_eq!(resources["result"]["resources"], json!([]), "{resources}");
+    let (refused, is_error) = plain.call_checked(diagram::RENDER_DIAGRAM, json!({ "mermaid": mermaid })).await;
+    assert!(is_error && refused.contains("not offered in this session"), "{refused}");
+}
+
 /// A session a test calls tools through, whichever transport carries it: a tool's text answer, and whether the server
 /// marked it an error.
 trait Caller {
@@ -580,12 +668,14 @@ async fn mode_of(session: &mut impl Caller) -> Value {
 const SIGN_IN_TOOLS: &[&str] = &["login", "check_auth_status", "set_access_token", "logout", "set_control_plane_url"];
 
 /// SQLFlow's tools an HTTP session lists, the host leaving out `withheld`: one its client opened in `mode`, or one that
-/// names none (every tool).
+/// names none (every tool). These sessions' clients show no MCP Apps views, so render_diagram, whose diagram would
+/// reach nobody, is not among them.
 fn listed_over_http(mode: Option<Mode>, withheld: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = SqlFlowMcp::tool_names()
         .into_iter()
         .filter(|name| mode.is_none_or(|mode| modes::named_lists(mode, name)))
         .filter(|name| !SIGN_IN_TOOLS.contains(&name.as_str()) && !withheld.contains(&name.as_str()))
+        .filter(|name| name != diagram::RENDER_DIAGRAM)
         .collect();
     names.sort();
     names

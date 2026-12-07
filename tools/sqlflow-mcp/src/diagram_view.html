@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagram</title>
+<style>
+  /* The diagram paints its own canvas, so the page around it stays out of the way in either host theme. */
+  :root { color-scheme: light dark; --muted: #8b9db3; --rule: rgba(139, 157, 179, 0.35); }
+  html, body { margin: 0; padding: 0; background: transparent; }
+  body { font: 13px/1.45 "Inter Variable", Inter, "Segoe UI", system-ui, sans-serif; color: var(--muted); }
+  figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+  figcaption { font-weight: 600; font-size: 13px; padding: 2px 2px 0; }
+  figcaption:empty { display: none; }
+  #frame { border-radius: 8px; overflow: hidden; line-height: 0; }
+  #frame.zoomable { cursor: zoom-in; }
+  #frame:focus-visible { outline: 2px solid #4d9dff; outline-offset: 2px; }
+  img { display: block; width: 100%; height: auto; }
+  body.fullscreen img { max-height: calc(100vh - 40px); width: auto; max-width: 100%; margin: 0 auto; }
+  body.fullscreen #frame { cursor: zoom-out; }
+  #status { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; white-space: pre-wrap; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<figure>
+  <figcaption id="caption"></figcaption>
+  <div id="frame" role="img" aria-label="Diagram"></div>
+</figure>
+<div id="status">Drawing the diagram</div>
+<script>
+(function () {
+  "use strict";
+
+  var PROTOCOL_VERSION = "2026-01-26";
+  var pending = {};
+  var nextId = 1;
+  var displayModes = ["inline"];
+  var displayMode = "inline";
+  var frame = document.getElementById("frame");
+  var caption = document.getElementById("caption");
+  var status = document.getElementById("status");
+
+  function post(message) {
+    window.parent.postMessage(message, "*");
+  }
+
+  function request(method, params) {
+    var id = nextId++;
+    post({ jsonrpc: "2.0", id: id, method: method, params: params });
+    return new Promise(function (resolve, reject) {
+      pending[id] = { resolve: resolve, reject: reject };
+    });
+  }
+
+  function notify(method, params) {
+    post({ jsonrpc: "2.0", method: method, params: params || {} });
+  }
+
+  function answer(id, result) {
+    post({ jsonrpc: "2.0", id: id, result: result });
+  }
+
+  var lastSize = "";
+  function reportSize() {
+    var root = document.documentElement;
+    var size = { width: Math.ceil(root.scrollWidth), height: Math.ceil(root.scrollHeight) };
+    var key = size.width + "x" + size.height;
+    if (key !== lastSize) {
+      lastSize = key;
+      notify("ui/notifications/size-changed", size);
+    }
+  }
+
+  function showStatus(text) {
+    status.textContent = text;
+    reportSize();
+  }
+
+  function firstText(result) {
+    var content = (result && result.content) || [];
+    for (var i = 0; i < content.length; i++) {
+      if (content[i] && content[i].type === "text" && typeof content[i].text === "string") {
+        return content[i].text;
+      }
+    }
+    return "";
+  }
+
+  function showResult(result) {
+    var shown = result && !result.isError && result.structuredContent;
+    if (!shown || typeof shown.svg !== "string" || shown.svg.indexOf("<svg") === -1) {
+      frame.textContent = "";
+      showStatus(firstText(result) || "The diagram could not be drawn.");
+      return;
+    }
+    var title = typeof shown.title === "string" ? shown.title : "";
+    caption.textContent = title;
+    frame.setAttribute("aria-label", title || "Diagram");
+    var image = new Image();
+    image.alt = title || "Diagram";
+    image.addEventListener("load", function () { status.textContent = ""; reportSize(); });
+    image.addEventListener("error", function () { showStatus("This client could not display the diagram's SVG."); });
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(shown.svg);
+    frame.textContent = "";
+    frame.appendChild(image);
+  }
+
+  function setDisplayMode(mode) {
+    displayMode = mode;
+    document.body.classList.toggle("fullscreen", mode === "fullscreen");
+    reportSize();
+  }
+
+  function toggleFullscreen() {
+    if (displayModes.indexOf("fullscreen") === -1) {
+      return;
+    }
+    var wanted = displayMode === "fullscreen" ? "inline" : "fullscreen";
+    request("ui/request-display-mode", { mode: wanted }).then(function (result) {
+      setDisplayMode((result && result.mode) || wanted);
+    }, function () { /* The host declined; the diagram stays where it is. */ });
+  }
+
+  frame.addEventListener("click", toggleFullscreen);
+  frame.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      toggleFullscreen();
+    }
+  });
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) {
+      return;
+    }
+    var message = event.data;
+    if (!message || message.jsonrpc !== "2.0") {
+      return;
+    }
+    if (message.method === undefined && message.id !== undefined && pending[message.id]) {
+      var waiting = pending[message.id];
+      delete pending[message.id];
+      if (message.error) {
+        waiting.reject(new Error(message.error.message || "the host refused"));
+      } else {
+        waiting.resolve(message.result);
+      }
+      return;
+    }
+    switch (message.method) {
+      case "ui/notifications/tool-result":
+        showResult(message.params);
+        break;
+      case "ui/notifications/tool-cancelled":
+        showStatus("The diagram was cancelled before it was drawn.");
+        break;
+      case "ui/notifications/host-context-changed":
+        if (message.params && message.params.displayMode) {
+          setDisplayMode(message.params.displayMode);
+        }
+        break;
+      case "ui/resource-teardown":
+      case "ping":
+        if (message.id !== undefined) {
+          answer(message.id, {});
+        }
+        break;
+      default:
+        if (message.id !== undefined) {
+          post({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found: " + message.method } });
+        }
+    }
+  });
+
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(reportSize).observe(document.documentElement);
+  }
+
+  request("ui/initialize", {
+    appInfo: { name: "diagram", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+    protocolVersion: PROTOCOL_VERSION
+  }).then(function (result) {
+    var context = (result && result.hostContext) || {};
+    if (Array.isArray(context.availableDisplayModes)) {
+      displayModes = context.availableDisplayModes;
+    }
+    if (displayModes.indexOf("fullscreen") !== -1) {
+      frame.classList.add("zoomable");
+      frame.tabIndex = 0;
+      frame.title = "Show full size";
+    }
+    if (context.displayMode) {
+      setDisplayMode(context.displayMode);
+    }
+    notify("ui/notifications/initialized");
+    reportSize();
+  }, function (error) {
+    showStatus("The diagram view could not start: " + error.message);
+  });
+})();
+</script>
+</body>
+</html>

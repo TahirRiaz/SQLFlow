@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::control_plane::{ControlPlane, PollOutcome, WhoAmI};
+use crate::diagram::{self, DiagramFiles};
 use crate::docs::DocsIndex;
 use crate::links::GuiLinks;
 use crate::modes::{self, Mode};
@@ -59,6 +60,9 @@ pub struct SqlFlowMcp {
     /// The mode an editor registered this stdio server in (`--mode`), which every session of it lists and stays in;
     /// none for a server started without one, and always none over HTTP, where the address names the mode.
     registered: Option<Mode>,
+    /// Where a stdio server saves the diagrams render_diagram draws, on the person's own machine (`crate::diagram`);
+    /// none over HTTP, where a file on the server's host reaches nobody, and none without a home folder.
+    diagrams: Option<DiagramFiles>,
 }
 
 /// Which tools a session lists, and so which instructions it is given.
@@ -139,6 +143,7 @@ impl SqlFlowMcp {
                 tool_router.disable_route(name);
             }
         }
+        let diagrams = if http_mode { None } else { cp.identity().state().diagrams_folder().map(DiagramFiles::new) };
         SqlFlowMcp {
             docs,
             ctx: McpContext::new(cp.clone(), links.clone(), http_mode),
@@ -150,7 +155,15 @@ impl SqlFlowMcp {
             mode: Arc::new(std::sync::Mutex::new(None)),
             has_data_mode,
             registered: None,
+            diagrams,
         }
+    }
+
+    /// Whether a session's client can be shown a diagram render_diagram draws: over stdio always (the server saves it
+    /// as a file on the person's machine, and a client that shows MCP Apps views also shows it), over HTTP only when
+    /// the client shows views. A session that cannot is not offered the tool.
+    fn shows_diagrams(&self, context: &rmcp::service::RequestContext<rmcp::RoleServer>) -> bool {
+        !self.http_mode || diagram::shows_views(context.client_capabilities().as_ref())
     }
 
     /// The same server registered in `mode` for an editor (`--mode`): its session lists that mode's tools and the setup
@@ -413,6 +426,19 @@ pub struct ValidateFlowInput {
     /// name. Omitted, a file in the server's working folder named for the document's kind.
     #[serde(default)]
     pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RenderDiagramInput {
+    /// The whole diagram in Mermaid, its type on the first line (`flowchart LR`, `sequenceDiagram`, `erDiagram`, ...).
+    /// At most 50,000 characters.
+    pub mermaid: String,
+    /// A short title the person sees above the diagram, which also names its saved file. Optional.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// `dark`, the default, or `light` when the person asks for a light diagram.
+    #[serde(default)]
+    pub appearance: Option<diagram::Appearance>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1917,6 +1943,56 @@ impl SqlFlowMcp {
             .map(|m| json!({ "id": m.id, "type": m.doc_type, "title": m.title }))
             .collect();
         json_str(&json!({ "count": list.len(), "docs": list }))
+    }
+
+    // ---- Diagrams (offline) -----------------------------------------------
+
+    #[tool(
+        description = "Draw a diagram for the person. Write it in Mermaid and pass the whole script: the server draws \
+it as SVG in the GUI's palette and the person sees the picture, never the Mermaid. Use it whenever the person asks for a \
+diagram, chart or picture, and when a flow's path, lineage, a sequence of calls, a record's states or a data model reads \
+better drawn. Never draw a diagram in text, ASCII art or SVG of your own. Types: flowchart, sequenceDiagram, \
+classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, C4Context, architecture-beta and more. Leave \
+colour to the theme (no classDef, style or theme directive); keep labels short and quote any with punctuation. A parse \
+error names the line: fix it and call again.",
+        meta = diagram::tool_meta()
+    )]
+    async fn render_diagram(
+        &self,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(input): Parameters<RenderDiagramInput>,
+    ) -> rmcp::model::CallToolResult {
+        let shown = diagram::shows_views(context.client_capabilities().as_ref());
+        let files = self.diagrams.clone();
+        let appearance = input.appearance.unwrap_or_default();
+        // Laying out and drawing is CPU work that blocks, and so is saving the file: both run off the async runtime.
+        let drawn = tokio::task::spawn_blocking(move || {
+            let drawn = diagram::render(&input.mermaid, input.title.as_deref(), appearance)?;
+            let saved = files.map(|files| {
+                files.save(&drawn).map_err(|e| format!("writing it in {} failed: {e}", files.folder().display()))
+            });
+            Ok::<_, diagram::DiagramError>((drawn, saved))
+        })
+        .await;
+        match drawn {
+            Ok(Ok((drawn, saved))) => {
+                if let Some(Err(why)) = &saved {
+                    tracing::warn!(diagram = %drawn.key, reason = %why, "a drawn diagram could not be saved");
+                }
+                let saved = saved.as_ref().map(|s| s.as_ref().map(std::path::PathBuf::as_path).map_err(Clone::clone));
+                diagram::answer(&drawn, shown, saved)
+            }
+            Ok(Err(error)) => {
+                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error.to_string())])
+            }
+            Err(stopped) => {
+                tracing::error!(error = %stopped, "the diagram renderer's thread stopped before it answered");
+                rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(format!(
+                    "The diagram could not be drawn: the renderer stopped ({stopped}). Call render_diagram again; if \
+                     it stops again, answer in words."
+                ))])
+            }
+        }
     }
 
     // ---- Flow language (offline) -----------------------------------------
@@ -4921,6 +4997,9 @@ impl ServerHandler for SqlFlowMcp {
             ))])
             .into());
         }
+        if request.name == diagram::RENDER_DIAGRAM && !self.shows_diagrams(&context) {
+            return Ok(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(DIAGRAMS_NOT_SHOWN)]).into());
+        }
         let call = self.dispatch(request, context);
         match (bearer, surface) {
             (Some(token), Some(surface)) => {
@@ -4933,7 +5012,8 @@ impl ServerHandler for SqlFlowMcp {
         }
     }
 
-    /// Every tool the session's mode lists: this server's own, then each module's in registration order.
+    /// Every tool the session's mode lists: this server's own, then each module's in registration order. render_diagram
+    /// only where its client can be shown the diagram (`shows_diagrams`).
     async fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
@@ -4942,8 +5022,41 @@ impl ServerHandler for SqlFlowMcp {
         let mut tools = self.tool_router.list_all();
         tools.extend(self.modules.list().iter().cloned());
         let listing = self.listing(context.extensions.get::<http::request::Parts>());
-        tools.retain(|tool| listing.lists(&tool.name));
+        let shows_diagrams = self.shows_diagrams(&context);
+        tools.retain(|tool| listing.lists(&tool.name) && (shows_diagrams || tool.name != diagram::RENDER_DIAGRAM));
         Ok(rmcp::model::ListToolsResult::with_all_items(tools))
+    }
+
+    /// The diagram view, to a client that shows MCP Apps views; a client that shows none is offered no resource, so it
+    /// never lists a page it cannot show.
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let resources = if diagram::shows_views(context.client_capabilities().as_ref()) {
+            vec![diagram::view_resource()]
+        } else {
+            Vec::new()
+        };
+        Ok(rmcp::model::ListResourcesResult::with_all_items(resources))
+    }
+
+    /// The diagram view's page, the one resource this server serves; a host reads it by the URI render_diagram's
+    /// `_meta` names.
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        if request.uri == diagram::VIEW_URI {
+            Ok(diagram::read_view().into())
+        } else {
+            Err(rmcp::ErrorData::resource_not_found(
+                format!("no resource '{}': this server serves only {}", request.uri, diagram::VIEW_URI),
+                None,
+            ))
+        }
     }
 
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
@@ -4984,7 +5097,8 @@ impl SqlFlowMcp {
     /// The server's answer to `initialize` for a session of `listing`. It names the newest version that opens with
     /// `initialize`, the one a client is answered with when it asks for a version the server does not negotiate.
     fn info_for(&self, listing: Listing) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        // Resources: the one page render_diagram's result is shown in, by a client that shows MCP Apps views.
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
             .with_server_info(rmcp::model::Implementation::new(
                 self.cp.identity().name().to_string(),
@@ -5046,6 +5160,10 @@ impl SqlFlowMcp {
 
 /// How SQLFlow's own server introduces itself; a host may replace it (`McpHost::introduced_as`).
 const INTRODUCTION: &str = "SQLFlow MCP server.";
+
+/// The answer to render_diagram in a session not offered it: over HTTP, a client that shows no MCP Apps views.
+const DIAGRAMS_NOT_SHOWN: &str = "render_diagram is not offered in this session: its client shows no MCP Apps views, \
+so a drawn diagram would reach nobody. Answer in words.";
 
 /// The modes and the commands that move between them, first in the instructions of a session that switches (one that
 /// names no mode) while the host has data mode (it offers find_similar_questions). A host without it does not get the
@@ -5921,5 +6039,101 @@ mod tests {
             }
             assert!(!follow_up.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod render_diagram_tests {
+    use super::*;
+    use crate::config::StateStore;
+    use crate::control_plane::ClientIdentity;
+    use rmcp::ServiceExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// A stdio server whose state, the diagrams it saves included, is in `folder` rather than the person's own.
+    fn stdio_server(folder: &std::path::Path) -> SqlFlowMcp {
+        let identity = ClientIdentity::new("probe-mcp", "1.0.0", StateStore::in_folder("probe", folder.to_path_buf()));
+        SqlFlowMcp::new(Arc::new(DocsIndex::load()), Arc::new(ControlPlane::new(&identity, "http://127.0.0.1:9", None, false)))
+    }
+
+    /// Serves `server` over an in-memory stdio pair, initializes a session whose client declares `capabilities`, and
+    /// answers the result of render_diagram called with `arguments`.
+    async fn draw(server: SqlFlowMcp, capabilities: Value, arguments: Value) -> Value {
+        let (client, served) = tokio::io::duplex(1 << 22);
+        let (served_read, served_write) = tokio::io::split(served);
+        tokio::spawn(async move {
+            let running = server.serve((served_read, served_write)).await.expect("the session starts");
+            let _ = running.waiting().await;
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": capabilities,
+            "clientInfo": { "name": "render-diagram-test", "version": "0" } } });
+        write.write_all(format!("{initialize}\n").as_bytes()).await.expect("sent");
+        answer(&mut lines, 1).await;
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": diagram::RENDER_DIAGRAM, "arguments": arguments } });
+        write.write_all(format!("{initialized}\n{call}\n").as_bytes()).await.expect("sent");
+        answer(&mut lines, 2).await["result"].clone()
+    }
+
+    /// The server's answer to request `id`, skipping whatever it sends before it.
+    async fn answer<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>, id: u64) -> Value {
+        loop {
+            let line = lines.next_line().await.expect("the server writes").expect("the session stays open");
+            let message: Value = serde_json::from_str(&line).expect("a JSON-RPC line");
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+    }
+
+    fn temp_folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("sqlflow-mcp-render-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    }
+
+    const MERMAID: &str = "sequenceDiagram\n  A->>B: ask\n  B-->>A: answer\n";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_stdio_a_client_that_shows_views_is_shown_the_diagram_and_it_is_saved() {
+        let folder = temp_folder("views");
+        let views = json!({ "extensions": { diagram::UI_EXTENSION: { "mimeTypes": [diagram::VIEW_MIME_TYPE] } } });
+        let result = draw(stdio_server(&folder), views, json!({ "mermaid": MERMAID, "title": "Ask and answer" })).await;
+        assert_ne!(result["isError"], json!(true), "{result}");
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("The person sees it in the chat, and it is saved as "), "{text}");
+        let file = result["structuredContent"]["file"].as_str().expect("the saved file").to_string();
+        assert!(std::path::Path::new(&file).starts_with(folder.join("probe-diagrams")), "{file}");
+        assert!(file.contains("ask-and-answer-"), "{file}");
+        let saved = std::fs::read_to_string(&file).expect("the file is there");
+        assert_eq!(result["structuredContent"]["svg"].as_str(), Some(saved.as_str()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_stdio_a_client_that_shows_no_views_is_given_the_saved_file() {
+        let folder = temp_folder("plain");
+        let result = draw(stdio_server(&folder), json!({}), json!({ "mermaid": MERMAID, "appearance": "light" })).await;
+        assert_ne!(result["isError"], json!(true), "{result}");
+        assert!(result.get("structuredContent").is_none(), "no SVG for a client that would hand it to the model: {result}");
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("Drew the sequence and saved it as ") && text.contains("give the person that path"), "{text}");
+        let saved: Vec<_> = std::fs::read_dir(folder.join("probe-diagrams")).expect("the folder").collect();
+        assert_eq!(saved.len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mermaid_that_does_not_parse_is_answered_with_where_and_saves_nothing() {
+        let folder = temp_folder("broken");
+        let result = draw(stdio_server(&folder), json!({}), json!({ "mermaid": "sequenceDiagram\n  A->>>B: hi\n" })).await;
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("The Mermaid did not parse.") && text.contains("At line 2"), "{text}");
+        assert!(!folder.join("probe-diagrams").exists(), "nothing is saved for a diagram that was not drawn");
     }
 }

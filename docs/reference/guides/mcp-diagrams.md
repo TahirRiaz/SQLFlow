@@ -1,0 +1,95 @@
+---
+id: guide-mcp-diagrams
+title: "Diagrams from the MCP server: render_diagram draws the Mermaid a model writes"
+type: guide
+summary: render_diagram, the MCP tool a model draws with. It writes Mermaid, merman draws it as SVG in the GUI's palette, and the client shows the picture.
+keywords:
+  - diagram
+  - render_diagram
+  - mermaid
+  - merman
+  - svg
+  - flowchart
+  - sequence diagram
+  - mcp apps
+  - ui resource
+  - view
+  - picture
+  - chart
+  - dark theme
+related:
+  - guide-chat-assistant
+  - guide-slack-assistant
+sourceRefs:
+  - tools/sqlflow-mcp/src/diagram.rs
+  - tools/sqlflow-mcp/src/diagram_view.html
+  - tools/sqlflow-mcp/src/diagram_theme.json
+  - tools/sqlflow-mcp/src/server.rs
+  - tools/sqlflow-mcp/src/config.rs
+---
+
+# Diagrams from the MCP server
+
+Ask an assistant connected to the SQLFlow MCP server for a diagram ("draw how this flow's files reach the warehouse",
+"show the run's steps as a sequence diagram") and it answers with a picture. The model does not draw the picture
+itself: it writes the diagram in [Mermaid](https://mermaid.js.org/), calls `render_diagram` with it, and the server
+draws it as SVG with [merman](https://github.com/Latias94/merman), a headless Rust implementation of Mermaid checked
+against Mermaid's own output. The Mermaid is the model's working form only; the person sees the drawing.
+
+## The tool
+
+| Argument | Meaning |
+| --- | --- |
+| `mermaid` | The whole diagram, its type on the first line (`flowchart LR`, `sequenceDiagram`, `erDiagram`, ...). At most 50,000 characters, Mermaid's own limit. Required. |
+| `title` | A short title shown above the diagram, which also names its saved file. One line, at most 120 characters. |
+| `appearance` | `dark` (the default) or `light`. |
+
+Every Mermaid diagram type merman draws is accepted: flowchart, sequence, class, state, entity relationship, Gantt,
+pie, mindmap, timeline, user journey, git graph, C4, architecture, block, quadrant, XY chart, Sankey, requirement,
+packet, radar, treemap, kanban and the rest. The Dagre and Cytoscape layouts are built in; Mermaid's ELK layout is
+not, and a diagram that asks for it (`layout: elk`) is drawn with the built-in ones.
+
+The tool reads nothing: no control plane, no catalog, no data. A diagram of the estate is drawn from what the other
+tools answered.
+
+## What the person sees
+
+The SVG is the portable kind: labels are SVG text (no HTML inside the SVG), it carries no script or animation, links
+use only safe schemes, and its canvas is painted in, so it reads the same in a browser, an editor or an image viewer.
+Its element ids are its own (`diagram-<key>`), so two diagrams on one page never restyle each other.
+
+How it reaches the person depends on the client:
+
+| Client | What happens |
+| --- | --- |
+| Shows MCP Apps views (declares the `io.modelcontextprotocol/ui` extension at `initialize`) | The tool names its view, `ui://sqlflow/diagram`, in `_meta.ui.resourceUri`; the client reads that page (`resources/read`) and shows the SVG in the chat, inline, with full screen where the client offers it. The SVG rides in the result's `structuredContent`, which such a client keeps out of the model's context. |
+| Over stdio, without views (a terminal assistant such as Claude Code) | The server runs on the person's machine, so it saves the SVG and the model gives the person the file's path. |
+| Over HTTP, without views (a model provider's MCP connector, as the GUI chat and the Slack bot use) | `render_diagram` is not listed: a drawn diagram would reach nobody. A call made anyway is refused, so the model answers in words. |
+
+Over stdio the SVG is always saved, whether or not the client shows views, as `<title or type>-<key>.svg` in
+`~/.sqlflow/<prefix>-diagrams/` (`mcp-diagrams` for SQLFlow's own server). The key comes from the Mermaid and the
+appearance, so drawing the same diagram again writes the same file. The folder keeps the newest 100 diagrams.
+
+The model is told what it drew and where, never handed the SVG, and is asked not to repeat the Mermaid in its answer.
+
+## Colours
+
+Every diagram is drawn in the GUI's own palette (`diagram_theme.json`: the surfaces, text and chart colours of
+`gui/src/index.css`), dark unless `appearance` is `light`. A `%%{init: {"theme": ...}}%%` directive in the Mermaid
+does not override it. A `classDef`, `style` or `fill:` written in the Mermaid does, and a light fill on the dark
+canvas can leave a label unreadable, so the tool's description asks the model to leave colour to the theme, and the
+answer to a diagram that sets colours repeats it.
+
+## When the Mermaid is wrong
+
+A diagram that does not parse is not drawn. The tool answers the model with merman's message, the line and column it
+points at and that line's text, so the model fixes the line and calls again:
+
+```text
+The Mermaid did not parse. Diagram parse error (flowchart-v2): Unterminated node label (missing `]`).
+At line 2, column 4:   A[Start --> B
+Fix it and call render_diagram again with the whole diagram.
+```
+
+A first line that names no diagram type is answered with the types that do. Drawing is bounded: a diagram larger than
+the renderer's limits, or one that takes longer than 20 seconds, is stopped and the model is asked to split it.

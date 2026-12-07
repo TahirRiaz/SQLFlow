@@ -1,0 +1,675 @@
+//! Diagrams drawn for the person: the model writes Mermaid, this module renders it as SVG, and the client shows the SVG.
+//!
+//! A model that draws a diagram itself, in text or by hand-written SVG, draws it poorly. So `render_diagram` takes the
+//! diagram as Mermaid, the one form a model writes well, and merman (a headless Rust implementation of Mermaid, checked
+//! against Mermaid's own output) lays it out and draws it. The Mermaid is the model's working form only: what reaches the
+//! person is the picture.
+//!
+//! The SVG reaches the client two ways. A client that shows MCP Apps views (the `io.modelcontextprotocol/ui` extension)
+//! gets it in the result's `structuredContent`, which it hands to this server's view ([`VIEW_URI`]) and keeps out of the
+//! model's context; the model is told only what was drawn. Over stdio the server runs on the person's own machine, so it
+//! also saves the SVG as a file ([`DiagramFiles`]) and names the path, which is how a client without views (a terminal)
+//! shows it. A session over HTTP whose client shows no views has neither, so the tool is not listed for it.
+//!
+//! Every diagram is drawn in SQLFlow's own palette (`diagram_theme.json`, the GUI's surfaces, text and chart colours),
+//! dark unless the caller asks for light, with its canvas painted in so it reads the same in any viewer. The SVG is the
+//! portable kind: labels as SVG text, no HTML inside it, no script and no animation.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use merman::svg::SvgPipeline;
+use merman::theme::{Appearance as ThemeAppearance, ThemeDocument, ThemeSelection};
+use merman::{OperationControl, RenderError, Renderer, TerminalDiagnosticClass};
+use rmcp::model::{
+    CallToolResult, ClientCapabilities, ContentBlock, MetaObject, ReadResourceResult, Resource, ResourceContents,
+};
+use rmcp::schemars::{self, JsonSchema};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// The tool's name.
+pub const RENDER_DIAGRAM: &str = "render_diagram";
+
+/// The view a client that shows MCP Apps views draws a diagram in.
+pub const VIEW_URI: &str = "ui://sqlflow/diagram";
+
+/// The MIME type of an MCP Apps view, as the extension names it.
+pub const VIEW_MIME_TYPE: &str = "text/html;profile=mcp-app";
+
+/// The MCP Apps extension's identifier, under which a client declares that it shows views.
+pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
+
+/// The longest Mermaid the tool takes, in characters: Mermaid's own `maxTextSize`.
+pub const MAX_SOURCE_CHARS: usize = 50_000;
+
+/// The longest title the tool keeps, in characters; a longer one is cut at a word.
+const MAX_TITLE_CHARS: usize = 120;
+
+/// How long one diagram may take to draw before it is stopped.
+const RENDER_DEADLINE: Duration = Duration::from_secs(20);
+
+/// How many saved diagrams a folder keeps: the newest, so the folder stays bounded however long the server runs.
+pub const KEPT_FILES: usize = 100;
+
+const VIEW_HTML: &str = include_str!("diagram_view.html");
+const THEME_DOCUMENT: &str = include_str!("diagram_theme.json");
+
+/// Which of the palette's two appearances a diagram is drawn in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Light text on the GUI's dark surfaces; the default.
+    #[default]
+    Dark,
+    /// Dark text on the GUI's light surfaces.
+    Light,
+}
+
+impl Appearance {
+    /// The appearance's name, as the tool's argument spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        }
+    }
+
+    fn theme(self) -> ThemeAppearance {
+        match self {
+            Appearance::Dark => ThemeAppearance::Dark,
+            Appearance::Light => ThemeAppearance::Light,
+        }
+    }
+}
+
+/// A drawn diagram.
+#[derive(Clone, Debug)]
+pub struct Diagram {
+    /// The SVG document.
+    pub svg: String,
+    /// The diagram's type as merman names it on the SVG (`flowchart`, `sequence`, `er`, ...).
+    pub kind: String,
+    /// The title the caller gave, trimmed; none when it gave none.
+    pub title: Option<String>,
+    pub appearance: Appearance,
+    /// A key of the Mermaid and the appearance: the same diagram drawn twice has the same key, a different one another.
+    /// It names the SVG's ids and its saved file.
+    pub key: String,
+    /// Whether the Mermaid sets colours of its own (`classDef`, `style`, `fill:`), which can hide text on the theme.
+    pub sets_colours: bool,
+}
+
+/// Why a diagram was not drawn, worded for the model that wrote the Mermaid, so it can fix it and call again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagramError {
+    /// The Mermaid is empty.
+    Empty,
+    /// The Mermaid is longer than [`MAX_SOURCE_CHARS`].
+    TooLong { chars: usize },
+    /// No diagram type was found on the first line.
+    NoDiagram,
+    /// The Mermaid does not parse; `at` is its line, column and the line's text when merman points at one.
+    Parse { message: String, at: Option<(usize, usize, String)> },
+    /// The diagram is larger than the renderer's bounds.
+    TooLarge { message: String },
+    /// Drawing took longer than the deadline and was stopped.
+    TimedOut,
+    /// The renderer failed on a diagram it parsed, or this server could not set it up.
+    Failed { message: String },
+}
+
+impl fmt::Display for DiagramError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DiagramError::Empty => write!(f, "The mermaid argument is empty: pass the whole diagram, starting with its type."),
+            DiagramError::TooLong { chars } => write!(
+                f,
+                "The Mermaid is {chars} characters, and a diagram takes at most {MAX_SOURCE_CHARS}. Split it into \
+                 smaller diagrams and draw each with its own call."
+            ),
+            DiagramError::NoDiagram => write!(
+                f,
+                "No Mermaid diagram was found. The first line names the diagram's type: flowchart LR (or TD), \
+                 sequenceDiagram, classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, \
+                 journey, gitGraph, C4Context, architecture-beta, block-beta, quadrantChart, xychart-beta, sankey-beta."
+            ),
+            DiagramError::Parse { message, at } => {
+                write!(f, "The Mermaid did not parse. {message}.")?;
+                if let Some((line, column, text)) = at {
+                    write!(f, "\nAt line {line}, column {column}: {text}")?;
+                }
+                write!(f, "\nFix it and call render_diagram again with the whole diagram.")
+            }
+            DiagramError::TooLarge { message } => write!(
+                f,
+                "The diagram is larger than the renderer draws ({message}). Split it into smaller diagrams and draw \
+                 each with its own call."
+            ),
+            DiagramError::TimedOut => write!(
+                f,
+                "Drawing the diagram took longer than {} seconds and was stopped. Draw fewer nodes, or split it into \
+                 smaller diagrams.",
+                RENDER_DEADLINE.as_secs()
+            ),
+            DiagramError::Failed { message } => write!(f, "The diagram could not be drawn: {message}"),
+        }
+    }
+}
+
+/// The two renderers, one per appearance, set up once: the theme document is read and checked the first time a
+/// diagram is drawn, not at every call.
+struct Renderers {
+    dark: Renderer,
+    light: Renderer,
+}
+
+impl Renderers {
+    fn build() -> Result<Self, String> {
+        let document: ThemeDocument = serde_json::from_str(THEME_DOCUMENT)
+            .map_err(|e| format!("the diagram theme (diagram_theme.json) is not a theme document: {e}"))?;
+        let renderer = |appearance: Appearance| -> Result<Renderer, String> {
+            let theme = ThemeSelection::document(document.clone(), Some(appearance.theme()))
+                .map_err(|e| format!("the diagram theme's {} appearance: {e}", appearance.name()))?;
+            Renderer::builder()
+                .with_native_theme(theme)
+                .with_svg_pipeline(SvgPipeline::resvg_safe())
+                .build()
+                .map_err(|e| format!("the {} diagram renderer: {e}", appearance.name()))
+        };
+        Ok(Renderers { dark: renderer(Appearance::Dark)?, light: renderer(Appearance::Light)? })
+    }
+
+    fn get(&self, appearance: Appearance) -> &Renderer {
+        match appearance {
+            Appearance::Dark => &self.dark,
+            Appearance::Light => &self.light,
+        }
+    }
+}
+
+fn renderers() -> Result<&'static Renderers, DiagramError> {
+    static RENDERERS: OnceLock<Result<Renderers, String>> = OnceLock::new();
+    RENDERERS
+        .get_or_init(Renderers::build)
+        .as_ref()
+        .map_err(|message| DiagramError::Failed { message: message.clone() })
+}
+
+/// Draws `source` as SVG in `appearance`. It blocks while merman lays out and draws, so an async caller runs it on a
+/// blocking thread.
+pub fn render(source: &str, title: Option<&str>, appearance: Appearance) -> Result<Diagram, DiagramError> {
+    if source.trim().is_empty() {
+        return Err(DiagramError::Empty);
+    }
+    let chars = source.chars().count();
+    if chars > MAX_SOURCE_CHARS {
+        return Err(DiagramError::TooLong { chars });
+    }
+    let renderer = renderers()?.get(appearance);
+    let key = key_of(source, appearance);
+    let mut request = renderer.default_svg_request();
+    // Ids of their own, so two diagrams on one page never style each other's elements.
+    request.options.diagram_id = Some(format!("diagram-{key}"));
+    let control = OperationControl::new().with_deadline(RENDER_DEADLINE);
+    let output = renderer.render_svg_with(source, request, control).map_err(|e| error_of(source, e))?;
+    let svg = output.svg().to_string();
+    Ok(Diagram {
+        kind: kind_of(&svg),
+        svg,
+        title: title.map(clean_title).filter(|t| !t.is_empty()),
+        appearance,
+        key,
+        sets_colours: sets_colours(source),
+    })
+}
+
+/// The model's reading of a render error.
+fn error_of(source: &str, error: RenderError) -> DiagramError {
+    match error {
+        RenderError::NoDiagram => DiagramError::NoDiagram,
+        RenderError::Parse(diagnostic) => {
+            let message = diagnostic.terminal_safe_message();
+            match diagnostic.class() {
+                TerminalDiagnosticClass::Cancelled => DiagramError::TimedOut,
+                TerminalDiagnosticClass::ResourceLimit => DiagramError::TooLarge { message },
+                TerminalDiagnosticClass::Parse => {
+                    let at = diagnostic.terminal_diagnostic_details().span.map(|span| position(source, span.start));
+                    DiagramError::Parse { message: message.trim_end_matches('.').to_string(), at }
+                }
+                _ => DiagramError::Failed { message },
+            }
+        }
+        other => DiagramError::Failed { message: other.to_string() },
+    }
+}
+
+/// The 1-based line and column of byte `offset` in `source`, and that line's text.
+fn position(source: &str, offset: usize) -> (usize, usize, String) {
+    let mut at = offset.min(source.len());
+    while !source.is_char_boundary(at) {
+        at -= 1;
+    }
+    let before = &source[..at];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line_end = source[at..].find('\n').map_or(source.len(), |i| at + i);
+    let line = before.matches('\n').count() + 1;
+    let column = source[line_start..at].chars().count() + 1;
+    (line, column, source[line_start..line_end].trim_end_matches('\r').to_string())
+}
+
+/// The diagram's type, as merman writes it on the SVG's root (`aria-roledescription`), without a `-v2` suffix.
+fn kind_of(svg: &str) -> String {
+    let root = svg.find('>').map_or(svg, |end| &svg[..end]);
+    root.split("aria-roledescription=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(|kind| kind.trim_end_matches("-v2").to_string())
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or_else(|| "diagram".to_string())
+}
+
+/// Whether the Mermaid colours elements itself, which on the theme's canvas can leave text unreadable.
+fn sets_colours(source: &str) -> bool {
+    source.lines().map(str::trim_start).any(|line| {
+        line.starts_with("classDef ") || line.starts_with("style ") || line.starts_with("linkStyle ") || line.contains("fill:")
+    })
+}
+
+/// A title on one line, at most [`MAX_TITLE_CHARS`] characters, cut at a word when longer.
+fn clean_title(title: &str) -> String {
+    let one_line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= MAX_TITLE_CHARS {
+        return one_line;
+    }
+    let cut: String = one_line.chars().take(MAX_TITLE_CHARS).collect();
+    match cut.rfind(' ') {
+        Some(space) if space > MAX_TITLE_CHARS / 2 => cut[..space].to_string(),
+        _ => cut,
+    }
+}
+
+/// A stable key of `source` in `appearance`: 64-bit FNV-1a, as 16 hex digits.
+fn key_of(source: &str, appearance: Appearance) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in appearance.name().bytes().chain(std::iter::once(b'\n')).chain(source.bytes()) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Whether a client with `capabilities` shows MCP Apps views: it declares the extension, with this view's MIME type
+/// among the ones it names (an extension declared with no MIME types takes the extension's own, which this is).
+pub fn shows_views(capabilities: Option<&ClientCapabilities>) -> bool {
+    let Some(settings) = capabilities.and_then(|c| c.extensions.as_ref()).and_then(|e| e.get(UI_EXTENSION)) else {
+        return false;
+    };
+    match settings.get("mimeTypes") {
+        None => true,
+        Some(types) => types
+            .as_array()
+            .is_some_and(|types| types.iter().any(|t| t.as_str() == Some(VIEW_MIME_TYPE))),
+    }
+}
+
+/// The tool's `_meta`: the view a client that shows views draws its result in.
+pub fn tool_meta() -> MetaObject {
+    let mut meta = MetaObject::new();
+    meta.0.insert("ui".into(), json!({ "resourceUri": VIEW_URI }));
+    meta
+}
+
+/// The view, as `resources/list` names it.
+pub fn view_resource() -> Resource {
+    Resource::new(VIEW_URI, "diagram")
+        .with_title("Diagram")
+        .with_description("Shows a diagram render_diagram drew, in the chat.")
+        .with_mime_type(VIEW_MIME_TYPE)
+}
+
+/// The view's page, as `resources/read` answers it. It loads nothing from anywhere, so it asks for no domains, and the
+/// diagram paints its own canvas, so it asks for no border.
+pub fn read_view() -> ReadResourceResult {
+    let mut meta = MetaObject::new();
+    meta.0.insert("ui".into(), json!({ "prefersBorder": false }));
+    ReadResourceResult::new(vec![ResourceContents::TextResourceContents {
+        uri: VIEW_URI.to_string(),
+        mime_type: Some(VIEW_MIME_TYPE.to_string()),
+        text: VIEW_HTML.to_string(),
+        meta: Some(meta),
+    }])
+}
+
+/// The tool's answer for a drawn `diagram`. `shown` is whether the client shows views: only then does the SVG ride in
+/// `structuredContent`, which such a client keeps out of the model's context (another client could hand it to the
+/// model as text). `saved` is where a stdio server saved it, or why it could not.
+pub fn answer(diagram: &Diagram, shown: bool, saved: Option<Result<&Path, String>>) -> CallToolResult {
+    let what = match &diagram.title {
+        Some(title) => format!("the {} \"{title}\"", diagram.kind),
+        None => format!("the {}", diagram.kind),
+    };
+    let colours = if diagram.sets_colours {
+        " The Mermaid sets colours of its own (classDef, style or fill), which can hide text on the theme: next time \
+         leave colour out and let the theme colour the diagram."
+    } else {
+        ""
+    };
+    const QUIET: &str = "Do not repeat the Mermaid or describe the picture unless asked; refer to it in a sentence.";
+    let (text, failed) = match (shown, &saved) {
+        (true, Some(Ok(path))) => (
+            format!("Drew {what}. The person sees it in the chat, and it is saved as {}. {QUIET}", path.display()),
+            false,
+        ),
+        (true, Some(Err(why))) => {
+            (format!("Drew {what}. The person sees it in the chat; it could not be saved as a file ({why}). {QUIET}"), false)
+        }
+        (true, None) => (format!("Drew {what}. The person sees it in the chat. {QUIET}"), false),
+        (false, Some(Ok(path))) => (
+            format!(
+                "Drew {what} and saved it as {}. This client shows no diagrams in the chat, so give the person that \
+                 path to open (any browser shows an SVG). Do not paste the Mermaid in its place.",
+                path.display()
+            ),
+            false,
+        ),
+        (false, Some(Err(why))) => (
+            format!("Drew {what}, but this client shows no diagrams in the chat and the file could not be saved: {why}"),
+            true,
+        ),
+        (false, None) => (
+            format!("Drew {what}, but this client shows no diagrams in the chat and this server saves no files for it."),
+            true,
+        ),
+    };
+    let mut result = if failed {
+        CallToolResult::error(vec![ContentBlock::text(text)])
+    } else {
+        CallToolResult::success(vec![ContentBlock::text(format!("{text}{colours}"))])
+    };
+    if shown && !failed {
+        let mut content = json!({
+            "svg": diagram.svg,
+            "kind": diagram.kind,
+            "appearance": diagram.appearance.name(),
+        });
+        if let Some(title) = &diagram.title {
+            content["title"] = Value::String(title.clone());
+        }
+        if let Some(Ok(path)) = saved {
+            content["file"] = Value::String(path.display().to_string());
+        }
+        result.structured_content = Some(content);
+    }
+    result
+}
+
+/// The folder a stdio server saves its diagrams in, holding the newest [`KEPT_FILES`].
+#[derive(Clone, Debug)]
+pub struct DiagramFiles {
+    folder: PathBuf,
+}
+
+impl DiagramFiles {
+    pub fn new(folder: PathBuf) -> Self {
+        DiagramFiles { folder }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Saves `diagram` as `<title or kind>-<key>.svg` and removes the oldest files past [`KEPT_FILES`]. The same
+    /// diagram saved twice is one file. A file that cannot be removed is left and logged: the diagram is saved either way.
+    pub fn save(&self, diagram: &Diagram) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.folder)?;
+        let stem = slug(diagram.title.as_deref().unwrap_or(&diagram.kind));
+        let path = self.folder.join(format!("{stem}-{}.svg", diagram.key));
+        std::fs::write(&path, &diagram.svg)?;
+        self.prune(&path);
+        Ok(path)
+    }
+
+    fn prune(&self, just_saved: &Path) {
+        let entries = match std::fs::read_dir(&self.folder) {
+            Ok(entries) => entries,
+            Err(e) => {
+                tracing::warn!(folder = %self.folder.display(), error = %e, "could not list the saved diagrams to prune them");
+                return;
+            }
+        };
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "svg") && path != just_saved)
+            .filter_map(|path| Some((std::fs::metadata(&path).and_then(|m| m.modified()).ok()?, path)))
+            .collect();
+        // The one just saved is the newest and stays; of the others, the newest KEPT_FILES - 1 stay.
+        files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+        for (_, path) in files.into_iter().skip(KEPT_FILES.saturating_sub(1)) {
+            if let Err(e) = std::fs::remove_file(&path) {
+                tracing::warn!(file = %path.display(), error = %e, "could not remove an old saved diagram");
+            }
+        }
+    }
+}
+
+/// A file-name stem: lowercase letters and digits joined by single hyphens, at most 48 characters.
+fn slug(text: &str) -> String {
+    let mut slug = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-').to_string();
+    if slug.is_empty() {
+        "diagram".to_string()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLOW: &str = "flowchart LR\n  src[Source files] --> pre[Pre flow]\n  pre --> out[(Warehouse)]\n";
+
+    fn temp_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("sqlflow-mcp-diagram-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    }
+
+    #[test]
+    fn a_flowchart_is_drawn_as_portable_svg_in_the_dark_palette_by_default() {
+        let diagram = render(FLOW, Some("  Where the  files go "), Appearance::default()).expect("drawn");
+        assert!(diagram.svg.starts_with("<svg"), "{}", &diagram.svg[..80]);
+        assert!(!diagram.svg.contains("<foreignObject"), "portable SVG carries no HTML");
+        assert!(!diagram.svg.contains("<script"), "portable SVG carries no script");
+        assert!(diagram.svg.contains("#111A28"), "the dark canvas is painted in");
+        assert!(diagram.svg.contains(&format!("id=\"diagram-{}\"", diagram.key)), "the SVG's ids are its own");
+        assert!(diagram.svg.contains("Pre flow") && diagram.svg.contains("Warehouse"));
+        assert_eq!(diagram.kind, "flowchart");
+        assert_eq!(diagram.title.as_deref(), Some("Where the files go"));
+        assert!(!diagram.sets_colours);
+    }
+
+    #[test]
+    fn light_is_drawn_on_the_light_canvas_under_a_key_of_its_own() {
+        let dark = render(FLOW, None, Appearance::Dark).expect("dark");
+        let light = render(FLOW, None, Appearance::Light).expect("light");
+        assert!(light.svg.contains("#F6F8FB") && !light.svg.contains("#111A28"));
+        assert_ne!(dark.key, light.key);
+        assert_eq!(dark.key, render(FLOW, None, Appearance::Dark).expect("again").key, "the same diagram, the same key");
+    }
+
+    #[test]
+    fn a_theme_directive_in_the_mermaid_does_not_override_the_palette() {
+        let source = "%%{init: {\"theme\": \"forest\"}}%%\nflowchart LR\n  A --> B\n";
+        let diagram = render(source, None, Appearance::Dark).expect("drawn");
+        assert!(diagram.svg.contains("#111A28"), "the dark canvas, whatever theme the Mermaid names");
+    }
+
+    #[test]
+    fn a_diagram_that_asks_for_the_elk_layout_the_build_leaves_out_is_still_drawn() {
+        let source = "---\nconfig:\n  layout: elk\n---\nflowchart LR\n  A --> B\n";
+        let diagram = render(source, None, Appearance::Dark).expect("drawn with a built-in layout");
+        assert!(diagram.svg.starts_with("<svg") && diagram.kind == "flowchart", "{}", diagram.kind);
+    }
+
+    #[test]
+    fn every_common_family_draws() {
+        for source in [
+            "sequenceDiagram\n  A->>B: ask\n  B-->>A: answer\n",
+            "classDiagram\n  Flow <|-- IngFlow\n",
+            "stateDiagram-v2\n  [*] --> Planned\n  Planned --> Done\n",
+            "erDiagram\n  WELL ||--o{ WELLBORE : has\n",
+            "gantt\n  dateFormat YYYY-MM-DD\n  section Load\n  Land :a1, 2026-01-01, 2d\n",
+            "pie title States\n  \"Done\" : 8\n  \"Failed\" : 2\n",
+            "mindmap\n  root((Estate))\n    Flows\n    Runs\n",
+            "architecture-beta\n  service db(database)[Catalog]\n  service api(server)[API]\n  db:L -- R:api\n",
+        ] {
+            let diagram = render(source, None, Appearance::Dark).unwrap_or_else(|e| panic!("{source}\n{e}"));
+            assert!(diagram.svg.starts_with("<svg") && !diagram.svg.contains("<foreignObject"), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_parse_error_names_its_line_and_column() {
+        let error = render("flowchart LR\n  A[Start --> B\n", None, Appearance::Dark).expect_err("unterminated");
+        let DiagramError::Parse { message, at } = &error else { panic!("{error:?}") };
+        assert!(message.contains("Unterminated node label"), "{message}");
+        assert_eq!(at, &Some((2, 4, "  A[Start --> B".to_string())));
+        let text = error.to_string();
+        assert!(text.contains("At line 2, column 4:") && text.contains("call render_diagram again"), "{text}");
+    }
+
+    #[test]
+    fn what_is_not_a_diagram_is_refused_with_what_would_be() {
+        assert_eq!(render("  \n", None, Appearance::Dark).unwrap_err(), DiagramError::Empty);
+        let unknown = render("flowchar LR\n  A --> B\n", None, Appearance::Dark).unwrap_err();
+        assert_eq!(unknown, DiagramError::NoDiagram);
+        assert!(unknown.to_string().contains("sequenceDiagram"));
+        let long = format!("flowchart LR\n{}", "  A --> B\n".repeat(MAX_SOURCE_CHARS / 10 + 1));
+        assert!(matches!(render(&long, None, Appearance::Dark), Err(DiagramError::TooLong { .. })));
+    }
+
+    #[test]
+    fn a_position_counts_characters_and_stays_on_char_boundaries() {
+        let source = "flowchart LR\n  å[Ünïcode --> B\nnext";
+        let offset = source.find("-->").expect("arrow");
+        assert_eq!(position(source, offset), (2, 13, "  å[Ünïcode --> B".to_string()));
+        assert_eq!(position(source, source.len() + 10).0, 3, "an offset past the end is the last line");
+        assert_eq!(position("é", 1), (1, 1, "é".to_string()), "an offset inside a character moves back to its start");
+    }
+
+    #[test]
+    fn colours_written_in_the_mermaid_are_noticed() {
+        assert!(sets_colours("flowchart LR\n  A --> B\n  classDef hot fill:#f00\n"));
+        assert!(sets_colours("flowchart LR\n  A --> B\n  style A stroke:#333\n"));
+        assert!(!sets_colours(FLOW));
+        let diagram = render("flowchart LR\n  A --> B\n  style A fill:#e8f1fb\n", None, Appearance::Dark).expect("drawn");
+        let answered = answer(&diagram, true, None);
+        assert!(text_of(&answered).contains("leave colour out"), "{}", text_of(&answered));
+    }
+
+    #[test]
+    fn titles_are_one_line_and_bounded() {
+        assert_eq!(clean_title(" a\n b\tc "), "a b c");
+        let long = "word ".repeat(40);
+        let cut = clean_title(&long);
+        assert!(cut.chars().count() <= MAX_TITLE_CHARS && !cut.ends_with(' '), "{cut:?}");
+    }
+
+    fn text_of(result: &CallToolResult) -> String {
+        result.content[0].as_text().map(|t| t.text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_client_that_shows_views_gets_the_svg_and_the_model_only_what_was_drawn() {
+        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark).expect("drawn");
+        let shown = answer(&diagram, true, Some(Ok(Path::new("/tmp/delivery-path.svg"))));
+        assert_ne!(shown.is_error, Some(true));
+        let content = shown.structured_content.as_ref().expect("the view's content");
+        assert_eq!(content["svg"].as_str(), Some(diagram.svg.as_str()));
+        assert_eq!(content["title"], json!("Delivery path"));
+        assert_eq!(content["appearance"], json!("dark"));
+        let text = text_of(&shown);
+        assert!(text.starts_with("Drew the flowchart \"Delivery path\". The person sees it"), "{text}");
+        assert!(!text.contains("<svg"), "the model is not handed the SVG");
+
+        let saved_only = answer(&diagram, false, Some(Ok(Path::new("/tmp/delivery-path.svg"))));
+        assert!(saved_only.structured_content.is_none(), "a client without views never gets the SVG as content");
+        assert!(text_of(&saved_only).contains("give the person that path"));
+
+        let nowhere = answer(&diagram, false, None);
+        assert_eq!(nowhere.is_error, Some(true));
+        assert!(nowhere.structured_content.is_none());
+    }
+
+    #[test]
+    fn a_client_shows_views_when_it_declares_the_apps_extension_with_this_views_type() {
+        let declared = |settings: Value| -> ClientCapabilities {
+            serde_json::from_value(json!({ "extensions": { UI_EXTENSION: settings } })).expect("capabilities")
+        };
+        assert!(shows_views(Some(&declared(json!({ "mimeTypes": [VIEW_MIME_TYPE] })))));
+        assert!(shows_views(Some(&declared(json!({})))));
+        assert!(!shows_views(Some(&declared(json!({ "mimeTypes": ["text/uri-list"] })))));
+        assert!(!shows_views(Some(&ClientCapabilities::default())));
+        assert!(!shows_views(None));
+    }
+
+    #[test]
+    fn the_view_is_a_self_contained_mcp_apps_page() {
+        let read = read_view();
+        let ResourceContents::TextResourceContents { uri, mime_type, text, meta } = &read.contents[0] else {
+            panic!("the view is text")
+        };
+        assert_eq!(uri, VIEW_URI);
+        assert_eq!(mime_type.as_deref(), Some(VIEW_MIME_TYPE));
+        assert!(text.starts_with("<!DOCTYPE html>"));
+        for handshake in ["ui/initialize", "ui/notifications/initialized", "ui/notifications/tool-result", "ui/notifications/size-changed"] {
+            assert!(text.contains(handshake), "the view speaks {handshake}");
+        }
+        assert!(!text.contains("http://") && !text.contains("https://"), "the view loads nothing from anywhere");
+        assert_eq!(meta.as_ref().map(|m| m.0["ui"]["prefersBorder"].clone()), Some(json!(false)));
+        assert_eq!(tool_meta().0["ui"]["resourceUri"], json!(VIEW_URI));
+        assert!(VIEW_URI.starts_with("ui://"));
+    }
+
+    #[test]
+    fn saved_diagrams_are_named_by_title_and_key_and_bounded() {
+        let folder = temp_folder("save");
+        let files = DiagramFiles::new(folder.clone());
+        let diagram = render(FLOW, Some("Where the files go!"), Appearance::Dark).expect("drawn");
+        let path = files.save(&diagram).expect("saved");
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(format!("where-the-files-go-{}.svg", diagram.key).as_str()));
+        assert_eq!(std::fs::read_to_string(&path).expect("read back"), diagram.svg);
+        assert_eq!(files.save(&diagram).expect("again"), path, "the same diagram is one file");
+
+        for i in 0..KEPT_FILES + 5 {
+            let mut other = diagram.clone();
+            other.key = format!("{i:016x}");
+            files.save(&other).expect("saved");
+        }
+        let count = std::fs::read_dir(&folder).expect("listed").count();
+        assert_eq!(count, KEPT_FILES, "the folder keeps the newest {KEPT_FILES}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn slugs_are_plain() {
+        assert_eq!(slug("Wells: delivery (v2)"), "wells-delivery-v2");
+        assert_eq!(slug("--"), "diagram");
+        assert!(slug(&"x".repeat(200)).len() <= 48);
+    }
+}

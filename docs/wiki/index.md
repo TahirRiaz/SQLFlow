@@ -127,6 +127,9 @@ to narrow a search to one kind of page.
 - [A Dataverse table is a source type of the file flow](decisions/dataverse-is-a-source-type.md) - why
   Power Apps data is read by a source reader rather than a new flowType, why it lands typed, why deletes are left
   to a full reload instead of change tracking, and why the engine now names the watermark order on every run.
+- [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md) - why
+  `render_diagram` takes Mermaid and draws it with merman, why the SVG reaches a client as an MCP Apps view's content
+  and not an image block, why a session without views over HTTP is not offered it, and which renderers were rejected.
 
 ### Incidents
 

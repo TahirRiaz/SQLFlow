@@ -4278,6 +4278,40 @@
       ]
     },
     {
+      "id": "guide-mcp-diagrams",
+      "corpus": "reference",
+      "path": "guides/mcp-diagrams.md",
+      "title": "Diagrams from the MCP server: render_diagram draws the Mermaid a model writes",
+      "type": "guide",
+      "summary": "render_diagram, the MCP tool a model draws with. It writes Mermaid, merman draws it as SVG in the GUI's palette, and the client shows the picture.",
+      "keywords": [
+        "diagram",
+        "render_diagram",
+        "mermaid",
+        "merman",
+        "svg",
+        "flowchart",
+        "sequence diagram",
+        "mcp apps",
+        "ui resource",
+        "view",
+        "picture",
+        "chart",
+        "dark theme"
+      ],
+      "related": [
+        "guide-chat-assistant",
+        "guide-slack-assistant"
+      ],
+      "sourceRefs": [
+        "tools/sqlflow-mcp/src/diagram.rs",
+        "tools/sqlflow-mcp/src/diagram_view.html",
+        "tools/sqlflow-mcp/src/diagram_theme.json",
+        "tools/sqlflow-mcp/src/server.rs",
+        "tools/sqlflow-mcp/src/config.rs"
+      ]
+    },
+    {
       "id": "guide-notifications",
       "corpus": "reference",
       "path": "guides/notifications.md",
@@ -5061,6 +5095,37 @@
         "src/SqlFlow.ControlPlane/Api/QuestionExampleEndpoints.cs",
         "src/SqlFlow.ControlPlane/Api/SemanticExampleAdminEndpoints.cs",
         "gui/src/features/chat/AnswerConfirmation.tsx"
+      ]
+    },
+    {
+      "id": "wiki-diagrams-drawn-from-mermaid",
+      "corpus": "wiki",
+      "path": "decisions/diagrams-drawn-from-mermaid.md",
+      "title": "A diagram is drawn by the MCP server from Mermaid the model writes",
+      "type": "decision",
+      "summary": "Why render_diagram takes Mermaid and answers with SVG drawn by merman, why the SVG reaches a client as an MCP Apps view's content, and what was rejected.",
+      "keywords": [
+        "render_diagram",
+        "diagram",
+        "mermaid",
+        "merman",
+        "svg",
+        "mcp apps",
+        "structuredContent",
+        "ui resource",
+        "mermaid-rs-renderer",
+        "dark theme"
+      ],
+      "related": [
+        "wiki-the-mcp-server-is-the-assistants-one-definition"
+      ],
+      "sourceRefs": [
+        "tools/sqlflow-mcp/src/diagram.rs",
+        "tools/sqlflow-mcp/src/diagram_view.html",
+        "tools/sqlflow-mcp/src/diagram_theme.json",
+        "tools/sqlflow-mcp/src/server.rs",
+        "tools/sqlflow-mcp/Cargo.toml",
+        "Dockerfile.mcp"
       ]
     },
     {
@@ -6039,7 +6104,8 @@
       "related": [
         "wiki-external-triggers-prove-and-request",
         "wiki-assistant-tool-sets-by-question",
-        "wiki-semantic-layer-is-the-allow-list"
+        "wiki-semantic-layer-is-the-allow-list",
+        "wiki-diagrams-drawn-from-mermaid"
       ],
       "sourceRefs": [
         "tools/sqlflow-mcp/src/modes.rs",

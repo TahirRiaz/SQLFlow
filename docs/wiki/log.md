@@ -449,6 +449,13 @@ the rule that keeps a description out of the listings of pipelines now covers ev
 new name (`PipelineListings.ThatAreFlows`). What was built is documented in `flow-rpt`, `flow-rpt-views`,
 `concept-reports` and `guide-write-a-report`.
 
+## [2026-12-07] ingest | A diagram is drawn by the MCP server from Mermaid the model writes
+
+Added [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+from the new tool (`diagram.rs`, its view page and theme, the listing and resources in `server.rs`), a probe of merman
+0.12.2 against the other Rust renderers, and the MCP Apps extension's specification (2026-01-26). What was built is
+documented in `guide-mcp-diagrams`.
+
 ## [2026-12-10] ingest | A flow keeps its procedures, functions and views in .sql files beside it
 
 Added [A flow keeps its procedures, functions and views in .sql files beside it](decisions/sql-modules-kept-in-the-repository.md):

@@ -50,6 +50,7 @@ related:
   - wiki-external-triggers-prove-and-request
   - wiki-assistant-tool-sets-by-question
   - wiki-semantic-layer-is-the-allow-list
+  - wiki-diagrams-drawn-from-mermaid
 updated: 2026-10-12
 ---
 

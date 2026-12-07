@@ -13,6 +13,7 @@
 
 pub mod config;
 pub mod control_plane;
+pub mod diagram;
 pub mod docs;
 pub mod host;
 pub mod http_server;
