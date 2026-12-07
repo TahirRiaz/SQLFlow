@@ -4,7 +4,8 @@
   "flowType": "ing",
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 123,
+  "keyCount": 138,
+  "sharedBlocks": ["connections", "invokes", "servicePrincipals", "preProcess", "postProcess", "preInvoke", "postInvoke"],
   "keys": [
     {
       "path": "assertions",
@@ -45,9 +46,10 @@
       "default": "auto",
       "enumValues": [
         "auto",
-        "manual"
+        "manual",
+        "disabled"
       ],
-      "description": "When this assertion evaluates. 'auto' (the default) runs it as step 7c of every normal ingestion run; 'manual' reserves it for an on-demand assertions-only run (sqlflow run --assertions-only), which evaluates the flow's whole assertion list, auto and manual alike. Parsed by YamlDocumentParts.ParseExecutionMode into AssertionDefinition.Mode (mapped at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:513), backed by the ExecutionMode enum (Auto=0, Manual=1). The normal load path passes includeManual:false so manual assertions are skipped there (AssertionRunner.cs:51-55, IngestionFlowRunner.cs:596); the assertions-only path passes includeManual:true (IngestionFlowRunner.cs:794).",
+      "description": "When this assertion evaluates. 'auto' (the default) runs it as step 7c of every normal ingestion run; 'manual' reserves it for an on-demand assertions-only run (sqlflow run --assertions-only), which evaluates the flow's whole assertion list, auto and manual alike. Parsed by YamlDocumentParts.ParseExecutionMode into AssertionDefinition.Mode (mapped at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:513), backed by the ExecutionMode enum (Auto=0, Manual=1). The normal load path passes includeManual:false so manual assertions are skipped there (AssertionRunner.cs:51-55, IngestionFlowRunner.cs:596); the assertions-only path passes includeManual:true (IngestionFlowRunner.cs:794). disabled is accepted too and behaves as manual here: AssertionRunner skips every mode but auto on a normal run and evaluates them all on an assertions-only run.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:189 (mapped at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:513; model src/SqlFlow.Core/Ingestion/AssertionDefinition.cs:17, enum src/SqlFlow.Core/Runs/ExecutionMode.cs)"
     },
     {
@@ -83,10 +85,13 @@
         "SHA2_512",
         "SHA2_256",
         "SHA1",
-        "MD5"
+        "MD5",
+        "SHA",
+        "MD2",
+        "MD4"
       ],
       "appliesWhen": "a keyed flow (validated unconditionally then, regardless of change.hashColumns)",
-      "description": "Selects the HASHBYTES algorithm for the upsert's per-row change-detection checksum, and, only when change.hashColumns is non-empty, sizes the injected HashKey_DW column to match. Consumed unconditionally for any keyed flow: IngestionFlowRunner sets 'UpsertOptions.HashAlgorithm = string.IsNullOrWhiteSpace(flow.Change.HashType) ? HashKey.DefaultAlgorithm : flow.Change.HashType' (IngestionFlowRunner.cs:909), and UpsertGenerator.GenerateStatements validates it via 'HashKey.BinaryTypeFor(options.HashAlgorithm)' before generating any statement (UpsertGenerator.cs:167), so an invalid value fails the run even when change.hashColumns is empty. The value is validated case-insensitively (HashKey.BinaryTypeFor upper-cases its own local copy for comparison, HashKey.cs:17) but is embedded into the generated 'HASHBYTES(''<value>'', ...)' call text exactly as authored, with no case normalization applied to the string actually used in the generated SQL (UpsertGenerator.Checksum, UpsertGenerator.cs:657-658). Unlike the sibling file flow's source.options.hashKeyType, this field's matching does NOT strip separators: only Trim + ToUpperInvariant is applied (HashKey.cs:17), so a spelling like 'SHA2-256' (dash instead of underscore) does not match 'SHA2_256' here. Two further accepted legacy synonyms map to the same byte sizes as their canonical counterparts: 'SHA' behaves like SHA1 (20 bytes) and 'MD2'/'MD4' behave like MD5 (16 bytes).",
+      "description": "Selects the HASHBYTES algorithm for the upsert's per-row change-detection checksum, and, only when change.hashColumns is non-empty, sizes the injected HashKey_DW column to match. Consumed unconditionally for any keyed flow: IngestionFlowRunner sets 'UpsertOptions.HashAlgorithm = string.IsNullOrWhiteSpace(flow.Change.HashType) ? HashKey.DefaultAlgorithm : flow.Change.HashType' (IngestionFlowRunner.cs:909), and UpsertGenerator.GenerateStatements validates it via 'HashKey.BinaryTypeFor(options.HashAlgorithm)' before generating any statement (UpsertGenerator.cs:167), so an invalid value fails the run even when change.hashColumns is empty. The value is validated case-insensitively (HashKey.BinaryTypeFor upper-cases its own local copy for comparison, HashKey.cs:17) but is embedded into the generated 'HASHBYTES(''<value>'', ...)' call text exactly as authored, with no case normalization applied to the string actually used in the generated SQL (UpsertGenerator.Checksum, UpsertGenerator.cs:657-658). Unlike the sibling file flow's source.options.hashKeyType, this field's matching does NOT strip separators: only Trim + ToUpperInvariant is applied (HashKey.cs:17), so a spelling like 'SHA2-256' (dash instead of underscore) does not match 'SHA2_256' here. Two further accepted legacy synonyms map to the same byte sizes as their canonical counterparts: 'SHA' behaves like SHA1 (20 bytes) and 'MD2'/'MD4' behave like MD5 (16 bytes). HashKey.BinaryTypeFor also accepts SHA, MD2 and MD4, the deprecated HASHBYTES algorithms.",
       "validation": "\"Unknown hash algorithm '<value>'. Valid values: SHA2_512, SHA2_256, SHA1, MD5 (also MD2, MD4, SHA).\" (HashKey.cs:24-25), raised by HashKey.BinaryTypeFor and reachable from two call sites: IngestionSchemaBuilder.AddHashKey (only when change.hashColumns is non-empty, while building the target schema) and UpsertGenerator.GenerateStatements (always, for any keyed flow, at the very start of generating the upsert).",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:90 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:102)"
     },
@@ -106,6 +111,118 @@
       "default": "null (unset)",
       "description": "Free-text description of the flow, bound to IngestionFlow.Description. A blank or whitespace-only value is normalized to null; YamlIngestionFlowLoader.Map does this with its own inline check (`string.IsNullOrWhiteSpace(y.Description) ? null : y.Description`, YamlIngestionFlowLoader.cs:184) rather than routing through the shared YamlDocumentParts.NullIfBlank helper the way source.dataSetColumn and target.identityColumn do (the two are logically equivalent, NullIfBlank is itself just `string.IsNullOrWhiteSpace(value) ? null : value`, but this field does not literally call that helper). Unlike 'name', the surviving non-blank value is NOT trimmed: there is no `.Trim()` call, in contrast to name's `y.Name.Trim()`. So authored leading/trailing whitespace around real content is preserved verbatim. Purely descriptive metadata: not read anywhere else in YamlIngestionFlowLoader.cs or IngestionFlowRunner.cs beyond being carried on the model.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:13 (mapped: src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:184; model: src/SqlFlow.Core/Ingestion/IngestionFlow.cs:57)"
+    },
+    {
+      "path": "healthCheck",
+      "type": "object",
+      "required": false,
+      "default": "null (no embedded health check)",
+      "description": "An ML health check over this flow's target table, declared inside the flow: the body of a standalone hc document (flowType: hc) without target and connections, which come from the flow (target.server and target.object). It expands into a sibling hc pipeline named healthCheck.name, which runs on demand unless healthCheck.mode says otherwise. Each key below takes what the same key of a standalone hc document takes; an error about one names it with the healthCheck. prefix.",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (IngestionHealthCheckYaml; mapped: src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs MapHealthCheck)",
+      "validation": "A flow without name: \"'healthCheck' requires the flow to declare 'name:' (the derived check is named '<name>_hc').\""
+    },
+    {
+      "path": "healthCheck.name",
+      "type": "string",
+      "required": false,
+      "default": "<the flow's name>_hc",
+      "description": "The derived health check's pipeline name. It must differ from the flow's own name: the check is a sibling pipeline.",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (IngestionHealthCheckYaml.Name)",
+      "validation": "\"'healthCheck.name' must differ from the flow's own name '<name>' (the check is a sibling pipeline).\""
+    },
+    {
+      "path": "healthCheck.description",
+      "type": "string",
+      "required": false,
+      "default": "null",
+      "description": "Free-text description of the flow, bound via YamlDocumentParts.NullIfBlank onto HealthCheckFlow.Description; purely informational, not consumed by any detection logic.",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (IngestionHealthCheckYaml.Description)"
+    },
+    {
+      "path": "healthCheck.mode",
+      "type": "string",
+      "required": false,
+      "default": "manual",
+      "enumValues": ["manual", "auto", "disabled"],
+      "description": "When the derived check runs. manual (the default here, unlike a flow's own mode) runs it only when it is triggered from the GUI, the API or the CLI; auto lets schedules and batch or node group runs execute it like any flow, ordered after the load by lineage; disabled retires it. Parsed by YamlDocumentParts.ParseExecutionMode.",
+      "definedIn": "src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs (MapHealthCheck)"
+    },
+    {
+      "path": "healthCheck.dateColumn",
+      "type": "string",
+      "required": "when healthCheck is declared",
+      "description": "The date/datetime column both generated statements group by: HealthCheckSqlBuilder.SeriesSelect's GROUP BY/ORDER BY column (bracket-escaped, ']' doubled) and the three CASE-based date probes in DataQualitySelect. It is also the date axis every HealthCheckEngine stage operates on (frequency detection, missing-date walk, calendar features), and is echoed verbatim into the run's HealthCheckReport.DateColumn artifact field and the 'run.start' log line. Bound from HealthCheckYaml.DateColumn, trimmed.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:24 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:73)",
+      "validation": "\"'healthCheck.dateColumn' is required (the date column the metrics are grouped by).\""
+    },
+    {
+      "path": "healthCheck.baseValue",
+      "type": "string",
+      "required": false,
+      "description": "Single-metric shorthand declaring one monitored aggregate T-SQL expression. Read from HealthCheckYaml.BaseValue and mapped by YamlHealthCheckFlowLoader.MapMetrics: when non-blank it becomes the flow's single HealthCheckMetric, whose Name is derived by HealthCheckMetric.DefaultName(expression) ('rowCount' for a bare COUNT(*), spaces and case ignored; 'value' otherwise) and whose Expression is the trimmed value verbatim. Mutually exclusive with a non-empty 'metrics' list; the exclusivity check is 'list is { Count: > 0 }', so an empty 'metrics: []' does not count as 'set', and 'baseValue' silently wins if both keys are present but 'metrics' is empty. The expression is inserted unescaped into the generated series SQL as 'CAST(<expression> AS float) AS [<name>]' (HealthCheckSqlBuilder.SeriesSelect); it is a trust boundary like preProcess/postProcess SQL (a real analogous concept: IngestionYaml.PreProcess/PostProcess and IngestionSurrogateKeyYaml.PreProcess/PostProcess elsewhere in the codebase), not a validated SQL grammar.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:27 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:76, as the sole entry of Metrics)",
+      "validation": "Blank/whitespace is treated as absent (YamlDocumentParts.NullIfBlank). Setting both a non-blank 'baseValue' and a non-empty 'metrics' list throws FlowValidationException \"<source>: set either 'baseValue' (one metric) or 'metrics' (a list), not both.\" (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:192-196). Leaving both blank/absent throws \"<source>: a health check needs a metric. Set 'baseValue' (an aggregate like COUNT(*) or SUM(Amount)) or a 'metrics' list of {name, baseValue} entries.\" (YamlHealthCheckFlowLoader.cs:203-208)."
+    },
+    {
+      "path": "healthCheck.filter",
+      "type": "string",
+      "required": false,
+      "default": "null (no filter clause emitted in either generated statement)",
+      "description": "Optional boolean T-SQL expression ANDed into both generated statements and shared by every metric: HealthCheckSqlBuilder.SeriesSelect appends 'AND (<filter>)' after the sentinel/as-of date bounds (only when non-blank; a blank filter emits no dangling AND), and HealthCheckSqlBuilder.DataQualitySelect ANDs the identical clause into its WHERE clause, so the same filtered row set feeds all three COUNT_BIG probes, describing the same monitored slice as the series. Also echoed verbatim into the run's HealthCheckReport.FilterCriteria artifact field. Bound from HealthCheckYaml.Filter, trimmed; inserted unescaped, the same trust boundary as baseValue and metrics[].baseValue.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:32 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:80, as FilterCriteria)"
+    },
+    {
+      "path": "healthCheck.maturityDays",
+      "type": "int",
+      "required": false,
+      "default": "1",
+      "description": "Trailing days, counted back from the run's as-of date, whose data may still be arriving. HealthCheckEngine.MarkImmaturePoints flags every row with Date >= asOfDate - (maturityDays - 1) as IsImmature. Immature rows are still scored and reported but are excluded from TagAnomalies's anomaly counting, from the observed-mature rows fed to PeltDetector.Detect for level shifts, and from ComputeMetrics's fit statistics, so a partially-loaded 'today' cannot page anyone or poison the fit numbers. 'maturityDays: 0' disables the window outright (row.IsImmature is forced false for every row: the guard is 'maturityDays > 0 && ...'), it does not merely shrink the window to zero width. Also echoed into the run's HealthCheckReport.MaturityDays artifact field.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:35 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:99)",
+      "validation": "Outside [0, 30] throws FlowValidationException \"<source>: 'maturityDays' must be between 0 and 30, got <n>.\" (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:128-133)."
+    },
+    {
+      "path": "healthCheck.sentinelDateFloor",
+      "type": "date",
+      "required": false,
+      "default": "1990-01-01",
+      "description": "The lower bound of the calendar window both generated statements operate over: HealthCheckSqlBuilder.SeriesSelect bounds the series scan to [sentinelDateFloor .. asOfDate] (a plain '>=' comparison against the yyyy-MM-dd literal), and HealthCheckSqlBuilder.DataQualitySelect's SentinelDatedRows probe counts rows strictly before it. The floor exists so a warehouse's placeholder dates (commonly 1900-01-01) or any far-past sentinel row cannot become the series' first observed date and stretch HealthCheckEngine.DetectMissingDates's walk across decades of invented gaps; such rows are not dropped silently, they are exactly what SentinelDatedRows counts and reports. Bound from HealthCheckYaml.SentinelDateFloor, a plain YAML string like 2000-01-01, via YamlDocumentParts.ParseDate.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:38 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:103, DateOnly)",
+      "validation": "Blank/absent defaults to DateOnly(1990,1,1) (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:135); a non-blank, unparseable value throws FlowValidationException \"<source>: 'sentinelDateFloor' must be a date like 2024-01-31, got '<value>'.\" (YamlDocumentParts.ParseDate, src/SqlFlow.Yaml/YamlDocumentParts.cs:218-228, DateOnly.TryParse with InvariantCulture)."
+    },
+    {
+      "path": "healthCheck.holidays",
+      "type": "list<date>",
+      "required": false,
+      "default": "[] (empty list)",
+      "description": "Dates the calendar features treat as holidays, feeding HealthCheckEngine.ApplyDateFeatures's IsHoliday SeriesRow feature (1 when the row's calendar date is in the set, else 0). ApplyDateFeatures runs unconditionally on every run, for every metric, before HealthCheckFlowRunner.ResolveModel picks the expectation function (the ApplyDateFeatures call at HealthCheckFlowRunner.cs:258 precedes the ResolveModel call at :267), so every row's IsHoliday always reflects the flow's current holidays list, regardless of which path scores it. IsHoliday is one of the seven calendar columns the AutoML regression trains on (FeatureColumns), and it is also one of the columns the ML.NET PredictionEngine reads at Predict() time on both the fresh-train path (engine.Predict(row) at HealthCheckFlowRunner.cs:535) and the reuse path (engine.Predict(row) at HealthCheckFlowRunner.cs:400): a loaded PredictionEngine evaluates its saved transform pipeline against the row object handed to it, it does not freeze feature values from training time. So editing 'holidays' and rerunning without retraining can still change a reused stored model's scores for the affected dates, to whatever extent that model's already-fitted function is sensitive to IsHoliday; a full retrain is only what lets the model relearn the IsHoliday relationship itself. The one path genuinely blind to 'holidays' is the weekday-median baseline: BaselineModel.Predict(date) (BaselineModel.cs:45-46) keys solely on DayOfWeek and never reads IsHoliday, so a metric scored by the baseline ignores the holidays list completely. Bound from HealthCheckYaml.Holidays (a List<string>, authored as plain YAML date scalars like 2026-01-01) and mapped by YamlHealthCheckFlowLoader.MapHolidays into a deduplicated List<DateOnly>: each entry is parsed with YamlDocumentParts.ParseDate, and a date that repeats (after parsing) is silently dropped, keeping the first occurrence and preserving authored order.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:41 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:120)",
+      "validation": "Per element, in MapHolidays (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:248-270): a blank/whitespace entry throws FlowValidationException \"<source>: 'holidays[<i>]' must not be blank.\"; an entry that does not parse as a date throws \"<source>: 'holidays[<i>]' must be a date like 2024-01-31, got '<value>'.\" (via YamlDocumentParts.ParseDate, src/SqlFlow.Yaml/YamlDocumentParts.cs:218-228, DateOnly.TryParse with InvariantCulture)."
+    },
+    {
+      "path": "healthCheck.holidays[]",
+      "type": "date",
+      "required": true,
+      "description": "One holiday date entry; see 'holidays' for how the list is consumed. Authored as an unquoted or quoted YAML date scalar and bound to a plain C# string list element before YamlDocumentParts.ParseDate converts it to DateOnly. Unlike metrics[].name, an entry has no fallback default: a blank element always throws, the same always-enforced pattern as metrics[].baseValue.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:41",
+      "validation": "Same as 'holidays': blank throws \"<source>: 'holidays[<i>]' must not be blank.\"; unparseable throws \"<source>: 'holidays[<i>]' must be a date like 2024-01-31, got '<value>'.\" (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:259-260)."
+    },
+    {
+      "path": "healthCheck.metrics",
+      "type": "list<object>",
+      "required": false,
+      "sameAs": "keys.hc.json:metrics",
+      "description": "Multi-metric form: every entry is computed in the same single scan of the target (HealthCheckSqlBuilder.SeriesSelect appends one 'CAST(<expr> AS float) AS [<name>]' column per entry to one SELECT, sharing one FROM/WHERE/GROUP BY: the 'one scan for every metric' guarantee). Mapped by YamlHealthCheckFlowLoader.MapMetrics. Mutually exclusive with the top-level 'baseValue' shorthand, but the exclusivity check only fires when this list is non-empty ('list is { Count: > 0 }'), so 'metrics: []' alongside a set 'baseValue' does not error; 'baseValue' silently wins. An absent or empty list, with 'baseValue' also blank/absent, fails to load at all.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:30 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:76)",
+      "validation": "Both 'baseValue' (non-blank) and 'metrics' (non-empty) set: FlowValidationException \"<source>: set either 'baseValue' (one metric) or 'metrics' (a list), not both.\" (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:192-196). Both absent/blank/empty: \"<source>: a health check needs a metric. Set 'baseValue' (an aggregate like COUNT(*) or SUM(Amount)) or a 'metrics' list of {name, baseValue} entries.\" (YamlHealthCheckFlowLoader.cs:203-208). Otherwise each entry is validated per 'metrics[]' below."
+    },
+    {
+      "path": "healthCheck.ml",
+      "type": "object",
+      "required": false,
+      "default": "{ maxExperimentSeconds: 120, anomalyThreshold: 2.0, esdAlpha: 0.025, maxAnomalyFraction: 0.10, training: auto, retrainAfterDays: null }",
+      "sameAs": "keys.hc.json:ml",
+      "description": "Container for the AutoML/detection-tuning knobs below. Bound from HealthCheckYaml.Ml; an absent block is replaced with 'new HealthCheckMlYaml()' before its six sub-keys are read ('var ml = y.Ml ?? new HealthCheckMlYaml();'), so an absent 'ml:' block behaves identically to an explicit 'ml: {}'. Unlike 'load' on the file-flow document, which maps onto a nested LoadPolicy sub-object, 'ml' has no sibling object on the immutable HealthCheckFlow model: each sub-key is validated in YamlHealthCheckFlowLoader.Map and flattened directly onto HealthCheckFlow's own top-level properties (MaxExperimentSeconds, AnomalyThreshold, EsdAlpha, MaxAnomalyFraction, Training, RetrainAfterDays).",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:40"
     },
     {
       "path": "incremental",
@@ -631,7 +748,7 @@
     },
     {
       "path": "source.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|mysql|postgres|oracle|sqlserver|postgresql)",
       "required": false,
       "default": "mssql",
       "enumValues": [
@@ -639,7 +756,9 @@
         "azdb",
         "mysql",
         "postgres",
-        "oracle"
+        "oracle",
+        "sqlserver",
+        "postgresql"
       ],
       "appliesWhen": "source.connection is set (ignored when source.server is used instead, since that connection's kind was already fixed when declared under connections:)",
       "description": "The provider of a direct source.connection, parsed case-insensitively by YamlDocumentParts.ParseProvider (src/SqlFlow.Yaml/YamlDocumentParts.cs:122-132), which also accepts the aliases 'sqlserver' (mssql) and 'postgresql' (postgres). Unlike target.provider, mssql, azdb, mysql, and postgres are accepted and actually usable here, since the source side has no SQL-Server-only restriction. 'oracle' is accepted by the parser (DataSourceKind.Oracle) but has no source read path wired, so it parses yet is not usable as a source end to end.",
@@ -822,6 +941,15 @@
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:47 (shared IngestionEndpointYaml DTO)"
     },
     {
+      "path": "target.desiredIndexes",
+      "type": "string",
+      "required": false,
+      "default": "null (unset)",
+      "appliesWhen": "Only on the run that creates the target table; on a target that already exists the script is not run.",
+      "description": "One or more CREATE INDEX statements for the target table, usually written as a YAML block scalar ('|'). IngestionFlowRunner applies them after the load, on the run that created the target only: the desired-index manager parses the script with ScriptDom (only CREATE INDEX statements count) and runs each on the target connection. A failure, a parse error included, is reported as a failed target.index.desired action and never rolls back the committed load.",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (IngestionEndpointYaml.DesiredIndexes; mapped: src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs; model: src/SqlFlow.Core/Ingestion/IngestionFlow.cs IngestionTarget.DesiredIndexes; consumed: src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs)"
+    },
+    {
       "path": "target.identityColumn",
       "type": "string",
       "required": false,
@@ -840,18 +968,16 @@
     },
     {
       "path": "target.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|sqlserver)",
       "required": false,
       "default": "mssql",
       "enumValues": [
         "mssql",
         "azdb",
-        "mysql",
-        "postgres",
-        "oracle"
+        "sqlserver"
       ],
       "appliesWhen": "target.connection is set (ignored when target.server is used instead)",
-      "description": "The provider of a direct target.connection, parsed case-insensitively by YamlDocumentParts.ParseProvider (src/SqlFlow.Yaml/YamlDocumentParts.cs:122-132), which also accepts the aliases 'sqlserver' (mssql) and 'postgresql' (postgres). Whatever it resolves to, the target connection is then hard-required to be SQL Server (mssql or azdb); any other recognized provider (mysql, postgres, oracle) parses successfully here but fails one step later with the 'must be SQL Server' error.",
+      "description": "The provider of a direct target.connection, parsed case-insensitively by YamlDocumentParts.ParseProvider (src/SqlFlow.Yaml/YamlDocumentParts.cs:122-132), which also accepts the aliases 'sqlserver' (mssql) and 'postgresql' (postgres). Whatever it resolves to, the target connection is then hard-required to be SQL Server (mssql or azdb); any other recognized provider (mysql, postgres, oracle) parses successfully here but fails one step later with the 'must be SQL Server' error. Only SQL Server is listed: an ingestion flow's target must be SQL Server, so YamlDocumentParts.RequireSqlServerConnection refuses any other provider the parser knows (mysql, postgres, oracle); sqlserver is the parser's alias for mssql.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:49 (shared IngestionEndpointYaml DTO)",
       "validation": "Unrecognized token: \"<source>: 'target.provider' has unknown provider '<value>'. Allowed: mssql, azdb, mysql, postgres, oracle.\" A recognized non-SQL-Server kind fails via target.server's SQL-Server-only check."
     },
@@ -887,7 +1013,8 @@
       "type": "object",
       "required": false,
       "default": "{} (no pre-ingestion transform; type inference off, no authored columns, view generated only when columns are present)",
-      "description": "Optional pre-ingestion transform block, the same TransformYaml shape the file flow uses (inference toggle, authored per-column transforms, and the generate-view toggle). Bound from IngestionYaml.Transform and mapped by YamlFlowLoader.MapInference into IngestionFlow.Transform (a TypeInferencePolicy), src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:222. Its sub-keys (inferTypes, threshold, sampleSize, onConvertError, generateView, columns[].*) are identical to, and documented once under, the file-flow census transform.* entries in docs/reference/flow/keys.json; they are not repeated here to avoid two copies drifting apart. See docs/reference/concepts/pre-ingestion-transform.md for the runtime semantics.",
+      "sameAs": "keys.json:transform",
+      "description": "Optional pre-ingestion transform block, the same TransformYaml shape the file flow uses (inference toggle, authored per-column transforms, and the generate-view toggle). Bound from IngestionYaml.Transform and mapped by YamlFlowLoader.MapInference into IngestionFlow.Transform (a TypeInferencePolicy), src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:222. Its sub-keys (inferTypes, threshold, sample, onConvertError, preserveLeadingZeros, generateView, columns[].*) are the file flow's: they are documented once, under transform.* in keys.json, and this entry's sameAs brings them here. See docs/reference/concepts/pre-ingestion-transform.md for the runtime semantics.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:31 (DTO SqlFlow.Yaml.TransformYaml; mapped at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:222; model src/SqlFlow.Core/Ingestion/IngestionFlow.cs:92)"
     },
     {

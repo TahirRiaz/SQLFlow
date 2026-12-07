@@ -4,7 +4,8 @@
   "flowType": "sftp",
   "generatedFrom": "source code: src/SqlFlow.Core/Sftp, src/SqlFlow.Sftp, src/SqlFlow.Yaml/YamlSftpFlowLoader.cs",
   "naming": "The loader builds its YamlDotNet IDeserializer with CamelCaseNamingConvention + IgnoreUnmatchedProperties. A C# PascalCase property binds to the camelCase YAML key. The 'direction' enum is parsed case-insensitively.",
-  "keyCount": 30,
+  "keyCount": 33,
+  "sharedBlocks": [],
   "keys": [
     { "path": "name", "type": "string", "required": true, "default": "none", "description": "The flow's unique identifier; seeds the stable FlowId. A blank value fails: \"'name' is required for an sftp flow.\"", "definedIn": "src/SqlFlow.Core/Sftp/SftpFlow.cs" },
     {
@@ -38,6 +39,7 @@
     { "path": "items[].recursive", "type": "bool", "required": false, "default": "true", "description": "Recurse into subdirectories under this step's root.", "definedIn": "src/SqlFlow.Core/Sftp/SftpFlow.cs" },
     { "path": "items[].modifiedWithinDays", "type": "int", "required": false, "default": "0", "description": "Only transfer files modified within this many days for this step; 0 = all.", "definedIn": "src/SqlFlow.Core/Sftp/SftpFlow.cs" },
     { "path": "overwrite", "type": "bool", "required": false, "default": "true", "description": "Overwrite an existing destination file; when false a collision fails rather than clobbers. Applies to every step.", "definedIn": "src/SqlFlow.Core/Sftp/SftpFlow.cs" },
+    { "path": "preserveStructure", "type": "bool", "required": false, "default": "true", "description": "Keep the source's folder structure under the destination root; when false, files land flat by name. Applies to every step.", "definedIn": "src/SqlFlow.Core/Sftp/SftpFlow.cs" },
     { "path": "skipUnchanged", "type": "bool", "required": false, "default": "true", "description": "On a download, skip writing a lake/local file whose target already holds byte-identical content (compared by content hash), so an unchanged re-download does not bump its modified time and re-trigger downstream ingestion. Set false to write every downloaded file unconditionally. No effect on upload, or when overwrite is false.", "definedIn": "src/SqlFlow.Core/Sftp/SftpFlow.cs" },
     { "path": "output", "type": "object", "required": false, "default": "none", "description": "Optional explicit declaration of a single file set this download produces, for lineage. A download's output is 'local', so when neither output nor outputs is given lineage binds that single folder to the downstream ingestion. Declare an output to bind a specific landed folder/pattern to the ingestion(s) that read it. Applies to download; on upload the remote server is the output. Convenience for the one-folder case; use outputs for several.", "definedIn": "src/SqlFlow.Yaml/FileOutputYaml.cs" },
     { "path": "output.location", "type": "string", "required": true, "default": "none", "description": "The folder, full file path, or Azure/cloud URL this download lands. An Azure storage URI is canonicalized so its shape (abfss:// vs https .dfs) does not affect the lineage node; a local path is normalized against the estate root. Required when an output block is present.", "definedIn": "src/SqlFlow.Yaml/FileOutputYaml.cs" },

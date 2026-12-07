@@ -4,7 +4,8 @@
   "flowType": "sp",
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 11,
+  "keyCount": 19,
+  "sharedBlocks": ["connections", "invokes", "servicePrincipals", "postInvoke"],
   "keys": [
     {
       "path": "batch",
@@ -96,19 +97,73 @@
       "validation": "Blank or absent: \"<source>: 'procedure.object' is required (a three-part name like Database.Schema.Procedure).\" (YamlStoredProcedureFlowLoader.cs:93-95). Fewer than three dotted parts: \"<source>: 'procedure.object': Object name '<name>' must be a three-part [Database].[Schema].[Object] name; found <n> part(s).\" (RelationalObject.cs:32-36, wrapped by YamlDocumentParts.ParseQualifiedObject, YamlDocumentParts.cs:214). Any part empty, e.g. 'DW..usp_X': \"<source>: 'procedure.object': Object name '<name>' has an empty database, schema, or object part.\" (RelationalObject.cs:42-45). Confirmed by tests/SqlFlow.Core.Tests/YamlStoredProcedureFlowLoaderTests.cs:90-91."
     },
     {
+      "path": "procedure.parameters",
+      "type": "map<string,value|object>",
+      "required": false,
+      "default": "{} (the procedure is called with no parameters)",
+      "description": "The procedure's input parameters, by name (a leading @ is optional and ignored). Each value is a literal on its own (MyParam: 42, the short form of { value: 42 }) or a mapping with exactly one of value and selectExp.",
+      "definedIn": "src/SqlFlow.Yaml/YamlStoredProcedureFlowLoader.cs (MapParameters)",
+      "validation": "\"'procedure.parameters' declares '<name>' more than once (the leading '@' is optional and ignored).\""
+    },
+    {
+      "path": "procedure.parameters.<name>",
+      "type": "value|object",
+      "required": false,
+      "description": "One parameter: a literal, or a mapping of value, selectExp, server, prefetch and default. Any other key is refused.",
+      "definedIn": "src/SqlFlow.Core/StoredProcedures/StoredProcedureParameter.cs",
+      "validation": "\"parameter '<name>' has unknown key '<k>'. Supported keys are selectExp, value, server, prefetch, default.\""
+    },
+    {
+      "path": "procedure.parameters.<name>.value",
+      "type": "value",
+      "required": false,
+      "description": "A literal bound to the parameter. Exactly one of value and selectExp.",
+      "definedIn": "src/SqlFlow.Core/StoredProcedures/StoredProcedureParameter.cs (Value)"
+    },
+    {
+      "path": "procedure.parameters.<name>.selectExp",
+      "type": "string",
+      "required": false,
+      "description": "A scalar query evaluated immediately before the procedure runs; its single value is bound to the parameter. Exactly one of value and selectExp.",
+      "definedIn": "src/SqlFlow.Core/StoredProcedures/StoredProcedureParameter.cs (SelectExp)"
+    },
+    {
+      "path": "procedure.parameters.<name>.server",
+      "type": "string",
+      "required": false,
+      "default": "the procedure's own server",
+      "description": "The declared connection selectExp is evaluated on. Only with selectExp.",
+      "definedIn": "src/SqlFlow.Core/StoredProcedures/StoredProcedureParameter.cs (Server)",
+      "validation": "\"parameter '<name>' sets 'server' but has no 'selectExp'; a literal value has nothing to evaluate.\""
+    },
+    {
+      "path": "procedure.parameters.<name>.prefetch",
+      "type": "bool",
+      "required": false,
+      "default": "false",
+      "description": "Resolve this parameter before the others, so later selectExp queries can reference its value as a SQL parameter. Prefetched parameters resolve in declaration order and may not reference each other. Only with selectExp.",
+      "definedIn": "src/SqlFlow.Core/StoredProcedures/StoredProcedureParameter.cs (Prefetch)"
+    },
+    {
+      "path": "procedure.parameters.<name>.default",
+      "type": "value",
+      "required": false,
+      "default": "null (DBNull is bound)",
+      "description": "The value bound when selectExp yields NULL or no row.",
+      "definedIn": "src/SqlFlow.Core/StoredProcedures/StoredProcedureParameter.cs (Default)"
+    },
+    {
       "path": "procedure.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|sqlserver)",
       "required": false,
       "default": "mssql",
       "enumValues": [
         "mssql",
         "azdb",
-        "mysql",
-        "postgres",
-        "oracle"
+        "sqlserver"
       ],
       "appliesWhen": "procedure.connection is set (a direct inline connection); never read when procedure.server is used instead, since that connection's kind was already fixed when it was declared under connections: (out of scope for this census)",
-      "description": "The provider of a direct procedure.connection, parsed case-insensitively by YamlDocumentParts.ParseProvider(provider, \"procedure.provider\", source) inside ResolveEndpointConnection's connection branch (src/SqlFlow.Yaml/YamlDocumentParts.cs:122-132,176, called from src/SqlFlow.Yaml/YamlStoredProcedureFlowLoader.cs:85-87). 'sqlserver' is accepted as a case-insensitive synonym for 'mssql' and 'postgresql' for 'postgres' (unlike load.mode there is no '-'/'_' stripping here); a blank or absent value also resolves to mssql. Regardless of the spelling accepted here, a stored-procedure flow's resolved connection is then hard-required to be SQL Server: YamlDocumentParts.RequireSqlServerConnection (called from YamlStoredProcedureFlowLoader.cs:91) rejects any kind other than MSSQL or AZDB immediately at parse time, so authoring provider: mysql, postgres, postgresql, or oracle on a direct connection: parses successfully here but always fails the document one step later with a 'must be SQL Server' error; only mssql, sqlserver, azdb, or omitting the key can ever succeed for a stored-procedure flow.",
+      "description": "The provider of a direct procedure.connection, parsed case-insensitively by YamlDocumentParts.ParseProvider(provider, \"procedure.provider\", source) inside ResolveEndpointConnection's connection branch (src/SqlFlow.Yaml/YamlDocumentParts.cs:122-132,176, called from src/SqlFlow.Yaml/YamlStoredProcedureFlowLoader.cs:85-87). 'sqlserver' is accepted as a case-insensitive synonym for 'mssql' and 'postgresql' for 'postgres' (unlike load.mode there is no '-'/'_' stripping here); a blank or absent value also resolves to mssql. Regardless of the spelling accepted here, a stored-procedure flow's resolved connection is then hard-required to be SQL Server: YamlDocumentParts.RequireSqlServerConnection (called from YamlStoredProcedureFlowLoader.cs:91) rejects any kind other than MSSQL or AZDB immediately at parse time, so authoring provider: mysql, postgres, postgresql, or oracle on a direct connection: parses successfully here but always fails the document one step later with a 'must be SQL Server' error; only mssql, sqlserver, azdb, or omitting the key can ever succeed for a stored-procedure flow. Only SQL Server is listed: a stored-procedure flow's procedure must be SQL Server, so YamlDocumentParts.RequireSqlServerConnection refuses any other provider the parser knows (mysql, postgres, oracle); sqlserver is the parser's alias for mssql.",
       "definedIn": "src/SqlFlow.Yaml/StoredProcedureYaml.cs:32",
       "validation": "Unknown provider string: \"<source>: 'procedure.provider' has unknown provider '<provider>'. Allowed: mssql, azdb, mysql, postgres, oracle.\" (YamlDocumentParts.cs:130-131). Any recognized-but-non-SQL-Server kind: \"<source>: the procedure connection '<name>' is '<kind>'; a stored-procedure flow's server must be SQL Server (mssql or azdb).\" (YamlDocumentParts.cs:199-201, RequireSqlServerConnection); this exact check, reached via procedure.server rather than procedure.connection, is exercised by tests/SqlFlow.Core.Tests/YamlStoredProcedureFlowLoaderTests.cs:107-124 (ForeignProviderServer_IsRejectedAtParseTime)."
     },

@@ -4,6 +4,7 @@
   "generatedFrom": "source code: src/SqlFlow.Core/Model and src/SqlFlow.Yaml",
   "naming": "Every loader builds its YamlDotNet IDeserializer with `new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build()` (src/SqlFlow.Yaml/YamlFlowLoader.cs:17-20 and identically in all other loaders). Rule: a C# PascalCase DTO property binds to the camelCase YAML key, i.e. the property name with its leading capital(s) lowercased at each word boundary start; example: C# `PreProcess` binds YAML key `preProcess`, `OnConvertError` binds `onConvertError`, `As` binds `as`. Two carve-outs: (1) dictionary KEYS are never renamed by the convention; `source.options` and `schema.overrides` map keys bind verbatim and are re-wrapped case-insensitively by the mapping layer (YamlFlowLoader.cs:59-61, 253). (2) Enum-like VALUES are plain strings parsed case-insensitively; for load.mode and transform.onConvertError, '-' and '_' are stripped first (NormalizeToken, YamlFlowLoader.cs:286-288), so `truncate-load` == `TruncateLoad`; schema.evolve is parsed case-insensitively but without separator stripping. There are no [YamlMember] aliases anywhere; the only key-level 'alias' is that the YAML key `transform` populates the model property FlowDefinition.Inference (hand-mapped, not a converter).",
   "keyCount": 184,
+  "sharedBlocks": ["preProcess", "postProcess"],
   "keys": [
     {
       "path": "batch",
@@ -31,6 +32,7 @@
       "type": "enum(auto|manual|disabled)",
       "required": false,
       "default": "auto",
+      "enumValues": ["auto", "manual", "disabled"],
       "description": "The flow's execution mode, read at the document envelope for EVERY flow kind (file, ing, exp, sp, inv, hc, scm, api, cpy, sftp, cal, trl) by YamlDocumentLoader's probe and projected to CatalogPipeline.ExecutionMode on sync. 'auto' (the default) participates in automatic execution. 'manual' reserves a working flow for direct triggers. 'disabled' deactivates a retired flow (a retired source, a run-once replay) with the same exclusions and a visible 'disabled' badge. Both non-auto modes are excluded from schedule fires and from batch/node group expansion by default; a node-scoped run can opt into includeAll ('find all') to replay them deliberately, and naming any flow directly always runs it (a Node anchor is kept whatever its mode: the direct request IS the manual trigger). A non-auto flow is also exempt from the sync's 'attached to no schedule' warning.",
       "definedIn": "src/SqlFlow.Yaml/YamlDocumentLoader.cs (FlowDocument.Mode, parsed by YamlDocumentParts.ParseExecutionMode); consumed at src/SqlFlow.Catalog/RunScopeExpander.cs and src/SqlFlow.Orchestration/BatchOrchestrator.cs",
       "validation": "Unknown value fails to load: \"<source>: 'mode' has unknown value '<value>'. Allowed: auto, manual, disabled.\" (YamlDocumentParts.ParseExecutionMode, src/SqlFlow.Yaml/YamlDocumentParts.cs)"
@@ -170,6 +172,7 @@
         "append",
         "truncateLoad"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "Selects the load strategy consumed by FlowRunner: truncateLoad runs a 'target.truncate' stage (ILoader.TruncateAsync on the target table) immediately before the bulk load (src/SqlFlow.Core/Engine/FlowRunner.cs:130-133); append (the default) loads without truncating. Authored as a plain string; parsed via NormalizeToken (strips '-' and '_') then case-insensitive Enum.TryParse, so 'truncate-load' (the spelling used in samples, e.g. samples/quickstart/orders.indexed.flow.yaml), 'truncate_load', 'TruncateLoad', and 'truncateload' are all equivalent.",
       "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs:83",
       "validation": "YamlFlowLoader.MapLoad (src/SqlFlow.Yaml/YamlFlowLoader.cs:279) via ParseEnum (YamlFlowLoader.cs:295-310): blank/absent falls back to Append; any value that does not match a LoadMode member after '-'/'_' stripping and case folding throws FlowValidationException \"<source>: 'load.mode' has invalid value '<value>'. Allowed: Append, TruncateLoad.\""
@@ -413,8 +416,14 @@
         "join",
         "count",
         "skip",
-        "explode"
+        "explode",
+        "json",
+        "as_json",
+        "first",
+        "join_comma",
+        "unnest"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "appliesWhen": "source.type in (json,jsonl,ndjson)",
       "description": "How an unconfigured JSON array becomes a column: serialize to JSON text, take the first element, join scalars, emit the element count, drop it, or explode into rows. Matching is case-insensitive with '-'/'_' stripped, and accepts synonyms (as_json/json for to_json, first, join_comma, unnest).",
       "definedIn": "src/SqlFlow.Core/Model/PreIngestionJsn.cs:158",
@@ -592,18 +601,8 @@
       "type": "string",
       "required": false,
       "default": "UTF8",
-      "enumValues": [
-        "UTF8",
-        "UTF-8",
-        "ASCII",
-        "UNICODE",
-        "UTF16",
-        "UTF-16",
-        "UTF32",
-        "UTF-32"
-      ],
       "appliesWhen": "source.type == csv",
-      "description": "Source text encoding, matched case-insensitively; unrecognized or absent values silently fall back to UTF-8 (src/SqlFlow.Sources/CsvSourceReader.cs:241-249). Takes precedence over the srcEncoding alias.",
+      "description": "Source text encoding. UTF8 or UTF-8, ASCII, UNICODE, UTF16 or UTF-16, UTF32 or UTF-32, and LATIN1, LATIN-1, ISO-8859-1 or ISO8859-1 are matched case-insensitively; any other value is resolved as a .NET encoding name or code page number (windows-1252, 1252). An encoding that cannot be resolved fails the read with \"Unknown source encoding\" rather than falling back to UTF-8 (src/SqlFlow.Sources/CsvSourceReader.cs, ResolveEncoding). Takes precedence over the srcEncoding alias.",
       "definedIn": "src/SqlFlow.Core/Model/PreIngestionCsv.cs:285"
     },
     {
@@ -758,8 +757,11 @@
         "SHA2_512",
         "SHA2_256",
         "SHA1",
-        "MD5"
+        "MD5",
+        "SHA256",
+        "SHA512"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "appliesWhen": "source.type in (csv,json,jsonl,ndjson,xml,xls,xlsx,parquet,prq)",
       "description": "Hash algorithm for HashKey_DW. Matching is case-insensitive with '-'/'_' stripped (so sha256 == SHA2_256); any unrecognized value silently falls back to SHA2_512 (src/SqlFlow.Sources/FileSourceReaderBase.cs:574-593). The digest length also sizes the varbinary column (64/32/20/16 bytes).",
       "definedIn": "src/SqlFlow.Core/Model/PreIngestionCsv.cs:310"
@@ -1158,8 +1160,16 @@
         "join",
         "count",
         "skip",
-        "explode"
+        "explode",
+        "xml",
+        "as_xml",
+        "to_json",
+        "first",
+        "last",
+        "join_comma",
+        "unnest"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "appliesWhen": "source.type == xml",
       "description": "How unconfigured repeating XML elements become a column. Matching is case-insensitive with '-'/'_' stripped; synonyms accepted (as_xml/xml/to_json for to_xml, first, last, join_comma, unnest).",
       "definedIn": "src/SqlFlow.Core/Model/PreIngestionXml.cs:168",
@@ -1671,9 +1681,10 @@
         "fail",
         "keepString"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "What to do with values that do not convert to the inferred type: silentNull uses TRY_CONVERT so bad values become NULL, fail uses CONVERT so a bad value halts the load, keepString only converts columns that are 100 percent convertible and otherwise keeps the raw string. Maps to TypeInferencePolicy.OnConvertError (ConvertErrorMode).",
-      "validation": "Value is normalized by stripping '-' and '_' (NormalizeToken, src/SqlFlow.Yaml/YamlFlowLoader.cs:286-288) then Enum.TryParse case-insensitively, so 'silent_null', 'keep-string', 'SilentNull' all bind; an unrecognized value throws FlowValidationException \"<source>: 'transform.onConvertError' has invalid value '<value>'. Allowed: SilentNull, Fail, KeepString.\" (YamlFlowLoader.cs:295-310, called at line 155 with fallback SilentNull)",
-      "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs:35"
+      "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs:35",
+      "validation": "Value is normalized by stripping '-' and '_' (NormalizeToken, src/SqlFlow.Yaml/YamlFlowLoader.cs:286-288) then Enum.TryParse case-insensitively, so 'silent_null', 'keep-string', 'SilentNull' all bind; an unrecognized value throws FlowValidationException \"<source>: 'transform.onConvertError' has invalid value '<value>'. Allowed: SilentNull, Fail, KeepString.\" (YamlFlowLoader.cs:295-310, called at line 155 with fallback SilentNull)"
     },
     {
       "path": "transform.preserveLeadingZeros",

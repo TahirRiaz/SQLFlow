@@ -4,13 +4,19 @@
 //! attribute of every flow document kind, and of the subscriber and schedule
 //! libraries. They are embedded here at compile time (`include_str!`) so the
 //! analysis engine ships as a single binary with no runtime file dependency.
-//! Each flow kind's file is selected by the open document's `flowType`; the
-//! shared file (`keys.shared.json`) is merged into every kind that runs because
-//! its blocks (`connections`, `servicePrincipals`, the invoke hooks) are reused
-//! across kinds, and so are the envelope keys the document loader reads for
-//! every such kind (`schedule`, `mode`). The kinds that are never run as a flow
-//! (`lin`, `rpt`) take neither: each is its own keys. A library is selected by
-//! its root key.
+//! Each flow kind's file is selected by the open document's `flowType`. The
+//! blocks of the shared file (`keys.shared.json`: `connections`,
+//! `servicePrincipals`, the invoke hooks, the pre/post statements) are reused
+//! across kinds, and each kind's file names the ones its loader reads in
+//! `sharedBlocks`; only those are merged in. The envelope keys the document
+//! loader reads for every kind that runs (`schedule`, `mode`) are merged into
+//! each. The kinds that are never run as a flow (`lin`, `rpt`) take neither:
+//! each is its own keys. A library is selected by its root key.
+//!
+//! An entry whose keys are the same as another's, because the loader reads
+//! both with one model (an `items[]` entry's `request` and the top-level
+//! `source.request`), names it in `sameAs` instead of repeating its keys; they
+//! are copied below it when the file is read.
 //!
 //! A census `path` is a dot-path with three segment shapes:
 //!   * a plain key            `source.options.header`
@@ -57,16 +63,56 @@ pub struct KeyEntry {
     /// object an author writes whole, say), so nothing under it is flagged as unknown.
     #[serde(default, rename = "freeForm")]
     pub free_form: bool,
+    /// The documented attribute whose keys this one takes as well, because the loader reads both with the same model:
+    /// `source.request` in the same file, or `keys.hc.json:ml` in another built-in file. Every entry below the named
+    /// path is copied below this one when the census is read, so the keys are documented once ([`expand_same_as`]).
+    #[serde(default, rename = "sameAs")]
+    pub same_as: Option<String>,
+    /// How a written value is compared with [`KeyEntry::enum_values`], as the loader compares it.
+    #[serde(default, rename = "enumMatch")]
+    pub enum_match: EnumMatch,
     /// Parsed structural form of `path`, computed once at load time.
     #[serde(skip)]
     pub segs: Vec<Seg>,
+}
+
+/// How the loader compares a written value with the values an attribute takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum EnumMatch {
+    /// Letter case is ignored (`Daily` is `daily`): what most loaders do.
+    #[default]
+    #[serde(rename = "ignoreCase")]
+    IgnoreCase,
+    /// Letter case, `-` and `_` are all ignored (`date-window` and `DateWindow` are `dateWindow`): a loader that strips
+    /// the separators before it matches the value with an enum's names.
+    #[serde(rename = "ignoreCaseAndSeparators")]
+    IgnoreCaseAndSeparators,
+    /// The value is one of the listed ones exactly, letter case included: a loader that compares ordinally.
+    #[serde(rename = "exact")]
+    Exact,
+}
+
+impl EnumMatch {
+    /// Whether `value` is the listed value `allowed` under this comparison.
+    pub fn matches(self, allowed: &str, value: &str) -> bool {
+        match self {
+            EnumMatch::IgnoreCase => allowed.eq_ignore_ascii_case(value),
+            EnumMatch::IgnoreCaseAndSeparators => without_separators(allowed) == without_separators(value),
+            EnumMatch::Exact => allowed == value,
+        }
+    }
+}
+
+/// A value with `-` and `_` removed and lower-cased, as a loader that ignores both compares it.
+fn without_separators(value: &str) -> String {
+    value.chars().filter(|c| *c != '-' && *c != '_').collect::<String>().to_lowercase()
 }
 
 /// The kind of single value an attribute takes, when its census type names exactly one that the loader converts the
 /// written text to, and refuses the document over when the text is not one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarType {
-    /// A whole number (`int`, `integer`).
+    /// A whole number (`int`, `integer`, `long`).
     Integer,
     /// A number, whole or not (`number`, `double`, `decimal`, `float`).
     Number,
@@ -79,7 +125,7 @@ impl KeyEntry {
     /// (`string|object`), which the census cannot hold a written value against.
     pub fn scalar_type(&self) -> Option<ScalarType> {
         match self.ty.trim() {
-            "int" | "integer" => Some(ScalarType::Integer),
+            "int" | "integer" | "long" => Some(ScalarType::Integer),
             "number" | "double" | "decimal" | "float" => Some(ScalarType::Number),
             "bool" | "boolean" => Some(ScalarType::Boolean),
             _ => None,
@@ -231,18 +277,9 @@ pub enum Resolution<'a> {
 }
 
 impl Census {
-    /// Deserialize a `keys*.json` body, parsing every path into segments.
+    /// Deserialize a `keys*.json` body, parsing every path into segments and expanding every `sameAs` entry.
     pub fn parse(json: &str) -> Result<Vec<KeyEntry>, serde_json::Error> {
-        #[derive(Deserialize)]
-        struct File {
-            #[serde(default)]
-            keys: Vec<KeyEntry>,
-        }
-        let mut file: File = serde_json::from_str(json)?;
-        for e in &mut file.keys {
-            e.segs = parse_path(&e.path);
-        }
-        Ok(file.keys)
+        Ok(expand_same_as(parse_entries(json)?))
     }
 
     /// Build the census for a given `flowType` (None/"" selects the file flow),
@@ -276,26 +313,20 @@ impl Census {
         Some(Census { entries, strict: module.strict })
     }
 
-    /// The subscriber library census: the library's own keys plus the shared `connections` block, which a
-    /// library uses exactly as a flow document does and which is therefore defined once, in keys.shared.json.
-    /// The other shared blocks (the invoke hooks, the service principals) are deliberately left out: they
-    /// belong to a pipeline, and a library declares none.
+    /// The subscriber library census: the library's own keys plus the shared blocks its file names (the `connections`
+    /// block, which a library uses exactly as a flow document does and which is therefore defined once, in
+    /// keys.shared.json). The invoke hooks and the service principals belong to a pipeline, and a library declares none.
     pub fn for_subscribers() -> Census {
         let mut entries = Census::parse(SUBSCRIBERS).unwrap_or_default();
-        entries.extend(
-            Census::parse(SHARED)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|e| e.path == "connections" || e.path.starts_with("connections.")),
-        );
+        merge_shared(&mut entries, &shared_blocks(SUBSCRIBERS));
         Census { entries, strict: false }
     }
 
     pub fn for_flow_type(flow_type: Option<&str>) -> Census {
-        let ft = flow_type.map(str::trim).filter(|s| !s.is_empty());
+        let authored = flow_type.map(str::trim).filter(|s| !s.is_empty());
         // A flow kind a module registered is described by the module's census alone, with SQLFlow's shared
         // blocks when the module says its kind takes them.
-        if let Some(module) = ft.and_then(|t| registered_census(&CensusKind::FlowType(t.to_string()))) {
+        if let Some(module) = authored.and_then(|t| registered_census(&CensusKind::FlowType(t.to_string()))) {
             let mut entries = module.entries;
             if !entries.iter().any(|e| e.path == "flowType") {
                 entries.push(discriminator_entry("flowType", &module.kind));
@@ -313,6 +344,9 @@ impl Census {
             return Census { entries, strict: module.strict };
         }
 
+        // The document loader matches a built-in kind's flowType whatever its letter case (`ING` is `ing`).
+        let lowered = authored.map(str::to_ascii_lowercase);
+        let ft = lowered.as_deref();
         let primary = match ft {
             None => FILE_FLOW,
             Some("ing") => ING,
@@ -360,15 +394,10 @@ impl Census {
         if ft.is_some_and(|t| NEVER_RUN_FLOW_TYPES.contains(&t)) {
             return Census { entries, strict: true };
         }
-        // Merge shared blocks that the primary file does not already define.
-        let shared = Census::parse(SHARED).unwrap_or_default();
-        let have: std::collections::HashSet<&str> =
-            entries.iter().map(|e| e.path.as_str()).collect::<std::collections::HashSet<_>>();
-        let extra: Vec<KeyEntry> = shared
-            .into_iter()
-            .filter(|e| !have.contains(e.path.as_str()))
-            .collect();
-        entries.extend(extra);
+        // Merge the shared blocks the kind's loader reads, as its file names them in `sharedBlocks`, where the
+        // primary file does not define the same path itself. A block a kind's loader never reads is left out, so
+        // the editor says it would be ignored rather than accept it silently.
+        merge_shared(&mut entries, &shared_blocks(primary));
         // The document loader reads `schedule:` and `mode:` from the envelope of every built-in document, whatever
         // its kind (YamlDocumentLoader's probe), so they are documented once, in the file-flow census, and merged
         // into every built-in kind that does not carry its own entries. A batch is the exception: it projects no
@@ -600,6 +629,7 @@ pub fn register(json: &str) -> Result<CensusKind, String> {
             return Err(format!("the census for {kind} has an entry with an empty path"));
         }
     }
+    let entries = expand_same_as(entries);
 
     let census = ModuleCensus {
         kind: kind.clone(),
@@ -647,8 +677,22 @@ pub fn registered_document_types() -> Vec<String> {
         .collect()
 }
 
+/// The census registered for `kind`, found whatever the letter case of its name, as the document loader finds a
+/// module's kind.
 fn registered_census(kind: &CensusKind) -> Option<ModuleCensus> {
-    registry().read().ok()?.get(kind).cloned()
+    let registry = registry().read().ok()?;
+    if let Some(census) = registry.get(kind) {
+        return Some(census.clone());
+    }
+    registry
+        .iter()
+        .find(|(registered, _)| match (registered, kind) {
+            (CensusKind::FlowType(a), CensusKind::FlowType(b)) | (CensusKind::DocumentType(a), CensusKind::DocumentType(b)) => {
+                a.eq_ignore_ascii_case(b)
+            }
+            _ => false,
+        })
+        .map(|(_, census)| census.clone())
 }
 
 /// The entry documenting a discriminator (`flowType`, `documentType`) a module's census leaves undocumented.
@@ -667,8 +711,121 @@ fn discriminator_entry(path: &str, kind: &CensusKind) -> KeyEntry {
         defined_in: None,
         validation: None,
         free_form: false,
+        same_as: None,
+        enum_match: EnumMatch::IgnoreCase,
         segs: parse_path(path),
     }
+}
+
+/// The entries of a `keys*.json` body as written, each path parsed into segments, with no `sameAs` expanded.
+fn parse_entries(json: &str) -> Result<Vec<KeyEntry>, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(default)]
+        keys: Vec<KeyEntry>,
+    }
+    let mut file: File = serde_json::from_str(json)?;
+    for e in &mut file.keys {
+        e.segs = parse_path(&e.path);
+    }
+    Ok(file.keys)
+}
+
+/// How many times a `sameAs` may lead on to another: a copied subtree can itself hold a reference (an iteration's
+/// `idRequest` is a request), and each pass expands one more step. No census nests deeper than two.
+const MAX_SAME_AS_PASSES: usize = 8;
+
+/// Expands every `sameAs` entry: each entry below the path it names (in the same file, or `keys.x.json:path` in a
+/// built-in one) is copied below the referring entry, with that prefix rewritten. An entry the file documents itself
+/// wins over a copy, so a key whose meaning differs in the second place keeps its own text there. A reference naming a
+/// file that is not built in, or a path with nothing below it, adds nothing; the tests hold every built-in reference
+/// to resolving.
+fn expand_same_as(mut entries: Vec<KeyEntry>) -> Vec<KeyEntry> {
+    for _ in 0..MAX_SAME_AS_PASSES {
+        let mut have: std::collections::HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
+        let mut added = Vec::new();
+        for entry in entries.iter().filter(|e| e.same_as.is_some()) {
+            let reference = entry.same_as.as_deref().unwrap_or_default().trim();
+            let (file, root) = match reference.split_once(':') {
+                Some((file, root)) => (Some(file.trim()), root.trim()),
+                None => (None, reference),
+            };
+            let referenced = match file {
+                Some(name) => built_in_file(name).and_then(|json| parse_entries(json).ok()).unwrap_or_default(),
+                None => entries.clone(),
+            };
+            for source in &referenced {
+                let Some(rest) = source.path.strip_prefix(root).filter(|r| r.starts_with('.') || r.starts_with('[')) else {
+                    continue;
+                };
+                let path = format!("{}{rest}", entry.path);
+                if !have.insert(path.clone()) {
+                    continue;
+                }
+                let mut copy = source.clone();
+                // A reference the copy carries is relative to the file it came from; keep it pointing there.
+                if let (Some(name), Some(onward)) = (file, copy.same_as.as_deref()) {
+                    if !onward.contains(':') {
+                        copy.same_as = Some(format!("{name}:{onward}"));
+                    }
+                }
+                copy.segs = parse_path(&path);
+                copy.path = path;
+                added.push(copy);
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        entries.extend(added);
+    }
+    entries
+}
+
+/// The body of a built-in census file, by its file name, for a `sameAs` naming another file.
+fn built_in_file(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "keys.json" => FILE_FLOW,
+        "keys.ing.json" => ING,
+        "keys.exp.json" => EXP,
+        "keys.sp.json" => SP,
+        "keys.inv.json" => INV,
+        "keys.hc.json" => HC,
+        "keys.scm.json" => SCM,
+        "keys.sch.json" => SCH,
+        "keys.batch.json" => BATCH,
+        "keys.api.json" => API,
+        "keys.cpy.json" => CPY,
+        "keys.sftp.json" => SFTP,
+        "keys.cal.json" => CAL,
+        "keys.trl.json" => TRL,
+        "keys.lin.json" => LIN,
+        "keys.rpt.json" => RPT,
+        "keys.shared.json" => SHARED,
+        "keys.subscribers.json" => SUBSCRIBERS,
+        "keys.schedules.json" => SCHEDULES,
+        "keys.ai-context.json" => AI_CONTEXT,
+        _ => return None,
+    })
+}
+
+/// The top-level blocks of keys.shared.json a built-in kind's loader reads, as its file names them in `sharedBlocks`.
+/// A file naming none takes none.
+fn shared_blocks(json: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct File {
+        #[serde(default, rename = "sharedBlocks")]
+        shared_blocks: Vec<String>,
+    }
+    serde_json::from_str::<File>(json).map(|f| f.shared_blocks).unwrap_or_default()
+}
+
+/// Adds the shared entries under the named top-level `blocks` to `entries`, except a path `entries` documents itself.
+fn merge_shared(entries: &mut Vec<KeyEntry>, blocks: &[String]) {
+    let have: std::collections::HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
+    entries.extend(Census::parse(SHARED).unwrap_or_default().into_iter().filter(|e| {
+        !have.contains(&e.path) && matches!(e.segs.first(), Some(Seg::Key(k)) if blocks.iter().any(|b| b == k))
+    }));
 }
 
 // --- Embedded census files -------------------------------------------------
@@ -722,11 +879,13 @@ mod tests {
         assert!(matches!(c.resolve(&ak(&["source", "type"])), Resolution::Exact(_) | Resolution::Container));
         // A container resolves as a container or exact.
         assert!(!matches!(c.resolve(&ak(&["transform"])), Resolution::Unknown));
-        // An open-dict member (arbitrary connection name) is accepted.
+        // An open-dict member (arbitrary connection name) is accepted where the kind's loader reads connections.
         assert!(matches!(
-            c.resolve(&ak(&["connections", "myConn", "provider"])),
+            Census::for_flow_type(Some("ing")).resolve(&ak(&["connections", "myConn", "provider"])),
             Resolution::Exact(_)
         ));
+        // A file flow's loader reads no connections block, so the editor says it would be ignored.
+        assert!(matches!(c.resolve(&ak(&["connections"])), Resolution::Unknown));
         // Gibberish at the root is unknown.
         assert!(matches!(c.resolve(&ak(&["totallyBogusRootKey"])), Resolution::Unknown));
     }
@@ -1143,5 +1302,180 @@ mod tests {
             c.resolve(&[AuthoredSeg::Key("invokes".into()), AuthoredSeg::Key("pull".into()), AuthoredSeg::Key("outputs".into()), AuthoredSeg::List, AuthoredSeg::Key("srcFile".into())]),
             Resolution::Exact(_)
         ));
+    }
+
+    /// Every built-in census file by name, as a `sameAs` names it.
+    const BUILT_IN_FILES: &[&str] = &[
+        "keys.json", "keys.ing.json", "keys.exp.json", "keys.sp.json", "keys.inv.json", "keys.hc.json", "keys.scm.json",
+        "keys.sch.json", "keys.batch.json", "keys.api.json", "keys.cpy.json", "keys.sftp.json", "keys.cal.json",
+        "keys.trl.json", "keys.lin.json", "keys.rpt.json", "keys.shared.json", "keys.subscribers.json",
+        "keys.schedules.json", "keys.ai-context.json",
+    ];
+
+    /// The built-in kinds that run, each with the file its census comes from.
+    const RUNNING_KIND_FILES: &[&str] = &[
+        "keys.json", "keys.ing.json", "keys.exp.json", "keys.sp.json", "keys.inv.json", "keys.hc.json", "keys.scm.json",
+        "keys.sch.json", "keys.batch.json", "keys.api.json", "keys.cpy.json", "keys.sftp.json", "keys.cal.json",
+        "keys.trl.json",
+    ];
+
+    fn header(name: &str) -> serde_json::Value {
+        serde_json::from_str(built_in_file(name).expect("a built-in file")).expect("a census file is JSON")
+    }
+
+    fn path(parts: &[&str]) -> Vec<AuthoredSeg> {
+        parts
+            .iter()
+            .map(|p| if *p == "[]" { AuthoredSeg::List } else { AuthoredSeg::Key(p.to_string()) })
+            .collect()
+    }
+
+    #[test]
+    fn every_built_in_census_file_loads_and_counts_its_keys() {
+        for name in BUILT_IN_FILES {
+            let json = built_in_file(name).expect("every name maps to its file");
+            // A shape mismatch empties a kind's census silently where it is read, so fail on it here.
+            let entries = parse_entries(json).unwrap_or_else(|e| panic!("{name} does not parse: {e}"));
+            assert!(!entries.is_empty(), "{name} documents no key");
+            if let Some(count) = header(name).get("keyCount").and_then(serde_json::Value::as_u64) {
+                assert_eq!(count as usize, entries.len(), "{name}: keyCount says {count}, the file holds {}", entries.len());
+            }
+        }
+    }
+
+    #[test]
+    fn every_same_as_names_a_documented_subtree() {
+        for name in BUILT_IN_FILES {
+            let own = parse_entries(built_in_file(name).unwrap()).unwrap();
+            for entry in own.iter().filter(|e| e.same_as.is_some()) {
+                let reference = entry.same_as.as_deref().unwrap();
+                let (file, root) = reference.split_once(':').map_or((*name, reference), |(f, r)| (f, r));
+                let referenced = parse_entries(built_in_file(file).unwrap_or_else(|| panic!("{name}: {} names {file}, which is not built in", entry.path)))
+                    .unwrap();
+                assert!(
+                    referenced.iter().any(|e| e.path.strip_prefix(root).is_some_and(|r| r.starts_with('.') || r.starts_with('['))),
+                    "{name}: {} takes the keys of {reference}, which documents nothing below it",
+                    entry.path
+                );
+                assert!(
+                    !(file == *name && (entry.path.starts_with(&format!("{root}.")) || entry.path.starts_with(&format!("{root}[")))),
+                    "{name}: {} takes the keys of its own ancestor {root}",
+                    entry.path
+                );
+            }
+            // The expansion settles: a second pass over the expanded entries adds nothing.
+            let expanded = Census::parse(built_in_file(name).unwrap()).unwrap();
+            assert_eq!(expand_same_as(expanded.clone()).len(), expanded.len(), "{name}: the sameAs expansion does not settle");
+        }
+    }
+
+    #[test]
+    fn every_running_kind_names_the_shared_blocks_it_takes() {
+        let shared_tops: std::collections::HashSet<String> = parse_entries(SHARED)
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e.segs.first() {
+                Some(Seg::Key(k)) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        for name in RUNNING_KIND_FILES.iter().chain(["keys.subscribers.json"].iter()) {
+            let blocks = header(name)
+                .get("sharedBlocks")
+                .and_then(serde_json::Value::as_array)
+                .unwrap_or_else(|| panic!("{name} does not say which shared blocks its loader reads (sharedBlocks)"))
+                .iter()
+                .map(|b| b.as_str().expect("a block is named by text").to_string())
+                .collect::<Vec<_>>();
+            for block in blocks {
+                assert!(shared_tops.contains(&block), "{name}: '{block}' is not a block of keys.shared.json");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_takes_only_the_shared_blocks_its_loader_reads() {
+        let api = Census::for_flow_type(Some("api"));
+        for block in ["preProcess", "postProcess", "preInvoke", "connections", "servicePrincipals"] {
+            assert!(matches!(api.resolve(&ak(&[block])), Resolution::Unknown), "an api flow's loader reads no {block}");
+        }
+        let ing = Census::for_flow_type(Some("ing"));
+        for block in ["preProcess", "postProcess", "preInvoke", "postInvoke"] {
+            assert!(matches!(ing.resolve(&ak(&[block])), Resolution::Exact(_)), "an ingestion flow's loader reads {block}");
+        }
+        assert!(matches!(ing.resolve(&ak(&["servicePrincipals", "sp", "tenantId"])), Resolution::Exact(_)));
+        // A kind that documents connections itself still takes the shared entries below it.
+        assert!(matches!(Census::for_flow_type(Some("trl")).resolve(&ak(&["connections", "dwh"])), Resolution::Exact(_) | Resolution::OpenDictMember));
+        let file = Census::for_flow_type(None);
+        assert!(matches!(file.resolve(&ak(&["preProcess"])), Resolution::Exact(_)));
+        assert!(matches!(file.resolve(&ak(&["invokes"])), Resolution::Unknown));
+    }
+
+    #[test]
+    fn an_ingestion_flow_documents_every_key_its_loader_reads() {
+        let c = Census::for_flow_type(Some("ing"));
+        for key in [
+            &["target", "desiredIndexes"][..],
+            &["transform", "inferTypes"],
+            &["transform", "columns", "[]", "expr"],
+            &["healthCheck", "mode"],
+            &["healthCheck", "dateColumn"],
+            &["healthCheck", "metrics", "[]", "name"],
+            &["healthCheck", "ml", "esdAlpha"],
+        ] {
+            assert!(matches!(c.resolve(&path(key)), Resolution::Exact(_)), "ing should document {}", key.join("."));
+        }
+        // The endpoints share one model, but a target-only key is not read on the source.
+        assert!(matches!(c.resolve(&ak(&["source", "desiredIndexes"])), Resolution::Unknown));
+    }
+
+    #[test]
+    fn an_items_entry_takes_the_top_level_keys_of_an_api_flow() {
+        let c = Census::for_flow_type(Some("api"));
+        for key in [
+            &["items", "[]", "request", "path"][..],
+            &["items", "[]", "request", "responseCharset"],
+            &["items", "[]", "pagination", "keysetIdHeader"],
+            &["items", "[]", "landing", "protect", "[]", "keepFirst"],
+            // Two references deep: an item's iteration takes source.iterate, whose idRequest takes source.request.
+            &["items", "[]", "iterate", "[]", "idRequest", "method"],
+            &["source", "iterate", "[]", "idBindings", "token"],
+            &["source", "auth", "token", "headers", "Accept"],
+            &["source", "reliability", "concurrency"],
+            &["incremental", "keyVariable"],
+        ] {
+            assert!(matches!(c.resolve(&path(key)), Resolution::Exact(_)), "api should document {}", key.join("."));
+        }
+    }
+
+    #[test]
+    fn a_translate_flow_takes_the_api_auth_and_keeps_its_own_template() {
+        let c = Census::for_flow_type(Some("trl"));
+        assert!(matches!(c.resolve(&ak(&["invoke", "auth", "token", "url"])), Resolution::Exact(_)));
+        // A key the file documents itself wins over the referenced one: delivery is in order unless asked otherwise.
+        let Resolution::Exact(concurrency) = c.resolve(&ak(&["invoke", "reliability", "concurrency"])) else {
+            panic!("invoke.reliability.concurrency should be documented");
+        };
+        assert_eq!(concurrency.default.as_deref(), Some("1"));
+        // The template is the author's own JSON shape.
+        assert!(!matches!(c.resolve(&ak(&["template", "data", "legal", "legaltags"])), Resolution::Unknown));
+    }
+
+    #[test]
+    fn a_long_is_a_whole_number_and_a_value_is_matched_as_its_loader_matches_it() {
+        let c = Census::for_flow_type(Some("api"));
+        let Resolution::Exact(bytes) = c.resolve(&ak(&["source", "reliability", "maxResponseBytes"])) else {
+            panic!("maxResponseBytes should be documented");
+        };
+        assert_eq!(bytes.scalar_type(), Some(ScalarType::Integer));
+        assert!(EnumMatch::IgnoreCaseAndSeparators.matches("date_window", "dateWindow"));
+        assert!(EnumMatch::IgnoreCase.matches("daily", "Daily") && !EnumMatch::IgnoreCase.matches("date_window", "dateWindow"));
+        assert!(EnumMatch::Exact.matches("bar", "bar") && !EnumMatch::Exact.matches("bar", "Bar"));
+    }
+
+    #[test]
+    fn a_built_in_flow_type_is_known_whatever_its_case() {
+        let c = Census::for_flow_type(Some("ING"));
+        assert!(matches!(c.resolve(&ak(&["target", "desiredIndexes"])), Resolution::Exact(_)));
     }
 }

@@ -102,8 +102,7 @@ function hostedFolder(extensionPath: string): string {
 
 /** Composes the extension for a host. */
 export async function activateHost(context: vscode.ExtensionContext, host: VscodeHost): Promise<{ estate: Estate; pages: Pages }> {
-    // A log channel, since the language client writes its log here too and vscode-languageclient 10 accepts nothing
-    // else.
+    // A log channel, since the language client writes its log here too and vscode-languageclient accepts nothing else.
     const output = vscode.window.createOutputChannel(host.product, { log: true });
     context.subscriptions.push(output);
 

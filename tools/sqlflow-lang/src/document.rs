@@ -115,7 +115,14 @@ impl Discriminators {
     /// The discriminators of a document whose root scalar keys `scalar` reads and whose root keys `has` tells.
     fn read(scalar: impl Fn(&str) -> Option<String>, has: impl Fn(&str) -> bool) -> Self {
         let non_empty = |key: &str| scalar(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let flow_type = non_empty("flowType");
+        // The document loader matches a built-in kind whatever its letter case, so `ING` is read as `ing` here too,
+        // and every check that names a kind sees the one spelling.
+        let flow_type = non_empty("flowType").map(|ft| {
+            crate::census::BUILT_IN_FLOW_TYPES
+                .iter()
+                .find(|t| t.eq_ignore_ascii_case(&ft))
+                .map_or(ft, |t| (*t).to_string())
+        });
         let mut kind = DocumentKind::Flow;
         let mut document_type = None;
         // The root `subscribers:` key is the discriminator, not the file name: the engine analyses buffers whose name

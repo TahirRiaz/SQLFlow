@@ -5,7 +5,8 @@
   "generatedFrom": "source code: src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs, src/SqlFlow.Core/Acquire/AcquireFlow.cs, and src/SqlFlow.Acquire (the engine)",
   "naming": "The loader builds its IDeserializer with CamelCaseNamingConvention and IgnoreUnmatchedProperties, so a C# PascalCase property binds to the camelCase YAML key. Dictionary keys (headers, query, bodyFields, params, options) bind verbatim. Enum-like values (transport, auth.type, bodyKind, pagination.strategy, iterate kind/granularity, landing.compression, incremental.source) are parsed case-insensitively with '-' and '_' stripped before matching (YamlAcquireFlowLoader.ParseEnum), so snake_case, kebab-case, and PascalCase spellings are all accepted.",
   "forms": "An api flow declares either ONE endpoint (the single form: source.request + a top-level landing) or SEVERAL endpoints (the multi-item form: an items[] list, each entry carrying its own request/pagination/iterate/landing over the shared source connection envelope). Exactly one form is allowed. In the multi-item form, source holds only the shared envelope (transport/baseUrl/auth/reliability/options): putting request/pagination/iterate on source, or a top-level landing, alongside items is a validation error, as is combining items with incremental (the run watermark is one value per run, so multi-item flows express incrementality through each item's date-window iterate). One multi-item flow is one pipeline row that lands each item to its own raw path, so a single acquisition can feed several downstream file/pre flows and lineage stays intact.",
-  "keyCount": 121,
+  "keyCount": 134,
+  "sharedBlocks": [],
   "keys": [
     {
       "path": "name",
@@ -65,6 +66,7 @@
         "sftp",
         "azuretable"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "The transport the source speaks. http covers REST, GraphQL, and SOAP-over-POST (auth/request/pagination apply); sftp lists and downloads remote files; azuretable queries an Azure Storage Table. The non-HTTP transports carry their credentials and locators in source.options. Matching strips '-'/'_' and is case-insensitive, so azure_table and AzureTable also parse. (S3 object copy is a cpy flow, not an api transport.)",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireTransport)"
     },
@@ -98,6 +100,7 @@
         "oauth2_refresh_token",
         "token_exchange"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "The authentication strategy. none: anonymous. api_key_header: secretRef sent in the header named headerName. api_key_query: secretRef sent as the query parameter named paramName. bearer: Authorization: Bearer <secretRef>. basic: HTTP Basic from secondarySecretRef (username) + secretRef (password). The three token-based types perform a token request described by the token block and apply the returned access token to every data request: oauth2_client_credentials (grant_type client_credentials), oauth2_refresh_token (refresh-token exchange), token_exchange (any bespoke POST-and-extract-token endpoint, including a pre-formed body held whole in Key Vault via token.rawBody).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireAuthType); applied in src/SqlFlow.Acquire/Runtime/AuthResolver.cs"
     },
@@ -178,6 +181,7 @@
         "form",
         "json"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "How the token request body is encoded: form (application/x-www-form-urlencoded, the OAuth2 default) or json (e.g. Entur's {client_id, client_secret, audience} body or a vendor's {refreshToken}).",
       "definedIn": "src/SqlFlow.Acquire/Runtime/AuthResolver.cs (BuildTokenRequest)"
     },
@@ -209,6 +213,13 @@
       "required": false,
       "default": "{}",
       "description": "Extra headers on the token request (e.g. an explicit Content-Type).",
+      "definedIn": "src/SqlFlow.Acquire/Runtime/AuthResolver.cs"
+    },
+    {
+      "path": "source.auth.token.headers.<name>",
+      "type": "string",
+      "required": false,
+      "description": "One extra header sent with the token request; the value may carry a ${...} secret reference.",
       "definedIn": "src/SqlFlow.Acquire/Runtime/AuthResolver.cs"
     },
     {
@@ -319,6 +330,7 @@
         "soap",
         "raw"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "How the request body is encoded. none: no body. json: body sent as application/json. form: bodyFields urlencoded. graphql: body is the query text, wrapped as {\"query\": ..., \"variables\": null} and sent as JSON (the SVV pattern). soap: body is the envelope, sent as text/xml (or contentType). raw: body sent verbatim with contentType.",
       "definedIn": "src/SqlFlow.Acquire/Engine/HttpRequestBuilder.cs (BuildContent)"
     },
@@ -355,6 +367,14 @@
       "definedIn": "src/SqlFlow.Acquire/Engine/HttpRequestBuilder.cs"
     },
     {
+      "path": "source.request.responseCharset",
+      "type": "string",
+      "required": false,
+      "default": "null (trust the charset the server declares)",
+      "description": "The response body's real character set (iso-8859-1, say), overriding the charset the server declares, for an endpoint that labels its payload wrongly. When set, the body is transcoded from it to UTF-8 before it lands.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireRequest.ResponseCharset)"
+    },
+    {
       "path": "source.pagination",
       "type": "object",
       "required": false,
@@ -375,6 +395,7 @@
         "link_header",
         "keyset"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "none: one request. page: increments pageParam from startPage until an empty page. offset: advances offsetParam by limit until an empty page. cursor_body: follows a cursor read from the response at cursorPath until absent. link_header: follows the RFC 5988 Link rel=\"next\" header until absent. keyset: sends keysetParam starting from the stored watermark (or empty), advancing to the max id observed per page (keysetIdPath) or an explicit cursorPath; stops on an empty page, an unchanged id, or stopOnStatus. Every strategy is additionally capped by maxPages.",
       "definedIn": "src/SqlFlow.Acquire/Engine/HttpTransport.cs (Advance)"
     },
@@ -394,6 +415,14 @@
       "appliesWhen": "strategy: page",
       "description": "The page-number query parameter.",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs"
+    },
+    {
+      "path": "source.pagination.pageVariable",
+      "type": "string",
+      "required": false,
+      "default": "null (the page goes in the query string)",
+      "description": "Binds the page number to this template variable instead of sending it as a query parameter, for a service that pages in the request body (a SOAP envelope's <PageNo>, say): the body's {token} placeholders take it like any other.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquirePagination.PageVariable)"
     },
     {
       "path": "source.pagination.startPage",
@@ -466,8 +495,16 @@
       "definedIn": "src/SqlFlow.Acquire/Engine/HttpTransport.cs"
     },
     {
+      "path": "source.pagination.keysetIdHeader",
+      "type": "string",
+      "required": false,
+      "default": "null (the next id is read from the body at keysetIdPath)",
+      "description": "Reads the next keyset id from this response header instead of the JSON body, for a feed that returns one record per call as a binary file and carries the record's id in a header. Each page advances keysetParam to the header's value and stops on stopOnStatus or when the header is absent or unchanged. Numeric ids compare as integers, so the run's watermark is the largest id seen.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquirePagination.KeysetIdHeader)"
+    },
+    {
       "path": "source.pagination.stopOnStatus",
-      "type": "int (HTTP status)",
+      "type": "int",
       "required": false,
       "description": "A non-2xx status that terminates pagination cleanly instead of erroring (Entur's 202 = \"no more reports\"). The sentinel page is not landed.",
       "definedIn": "src/SqlFlow.Acquire/Engine/HttpTransport.cs"
@@ -497,6 +534,7 @@
         "list",
         "ids_from"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "date_window: walk from->to in granularity steps, binding fromVariable/toVariable per step (a per-run backfill window from the typed run parameters replaces from/to). list: iterate values, binding variable per element. ids_from: run idRequest, select ids with idPath, iterate them (batchSize groups ids into joined batches).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIterationKind)"
     },
@@ -518,6 +556,7 @@
         "day",
         "month"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "appliesWhen": "kind: date_window",
       "description": "The step size: hourly sub-windows (Voi/Ryde), daily windows (most sources), or monthly re-reads (svv index corrections).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireWindowGranularity)"
@@ -559,6 +598,16 @@
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs"
     },
     {
+      "path": "source.iterate[].overlapMinutes",
+      "type": "int",
+      "required": false,
+      "default": "0 (consecutive windows abut)",
+      "appliesWhen": "kind: date_window",
+      "description": "Minutes by which each step's upper bound (the value bound to toVariable) reaches past the step boundary, so consecutive windows overlap, for an endpoint that returns only records fully contained in the requested window: a record straddling a boundary then falls inside the earlier window rather than in neither. The cursor still advances by whole steps, and the last step never reaches past the window's own upper bound. Boundary records arrive twice, which the keyed merge downstream absorbs.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIteration.OverlapMinutes)",
+      "validation": "\"'overlapMinutes' cannot be negative.\" and, on another kind, \"'overlapMinutes' applies only to a dateWindow iteration.\" (src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs)"
+    },
+    {
       "path": "source.iterate[].values",
       "type": "list<string>",
       "required": false,
@@ -570,6 +619,7 @@
       "path": "source.iterate[].idRequest",
       "type": "object (a request template)",
       "required": false,
+      "sameAs": "source.request",
       "appliesWhen": "kind: ids_from (required)",
       "description": "The discovery request producing the id list (same shape as source.request: method/path/headers/query/body*). Runs once per outer-iteration combination, with the same auth.",
       "definedIn": "src/SqlFlow.Acquire/Engine/AcquireEngine.cs (IdsFromBindersAsync)"
@@ -581,6 +631,23 @@
       "appliesWhen": "kind: ids_from (required)",
       "description": "Selects the ids from the discovery response, e.g. $[*].BikeId or $.data[*].id.",
       "definedIn": "src/SqlFlow.Acquire/Runtime/JsonPathReader.cs"
+    },
+    {
+      "path": "source.iterate[].idBindings",
+      "type": "map<string,string>",
+      "required": false,
+      "default": "{} (one variable, the id itself)",
+      "appliesWhen": "kind: ids_from",
+      "description": "Binds several variables per discovered record instead of one value per id: each entry is a variable name and a path relative to the record idPath selects, for a follow-up request that needs more than the id (a per-entity token from the discovery response, say). With idBindings, variable is not needed.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIteration.IdBindings)",
+      "validation": "\"an idsFrom iteration cannot combine 'idBindings' with a 'batchSize' above 1.\" (src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs)"
+    },
+    {
+      "path": "source.iterate[].idBindings.<variable>",
+      "type": "string",
+      "required": false,
+      "description": "The path, relative to the discovered record, whose value this variable takes.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIteration.IdBindings)"
     },
     {
       "path": "source.iterate[].batchSize",
@@ -654,6 +721,14 @@
       "default": "[] (every non-2xx fails the run)",
       "description": "Non-retryable HTTP statuses that mark a single fan-out request as a tolerated SKIP instead of failing the run. A wide date x id sweep routinely carries ids the endpoint no longer accepts (a decommissioned route, a closed account), and one stale id must not cost the whole sweep; each skipped request is logged as 'acquire.skip' with the endpoint's own error body and counted in the run's skippedRequests, so a newly-broken id stays visible. Only non-2xx codes in 100-599 are accepted (a 2xx is landed, never skipped) and the retry policy still runs first, so a transient 429/5xx retries before it can be skipped.",
       "definedIn": "src/SqlFlow.Acquire/Engine/AcquireEngine.cs"
+    },
+    {
+      "path": "source.reliability.concurrency",
+      "type": "int",
+      "required": false,
+      "default": "8",
+      "description": "The most fan-out fetches in flight at once per item (its date-window by id expansion, one landed file per combination). The rate limiter still caps the aggregate request rate. 1 is strictly sequential; a value below 1 is taken as 1.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireReliability.Concurrency)"
     },
     {
       "path": "source.reliability.retry",
@@ -730,6 +805,7 @@
       "path": "items[].request",
       "type": "object",
       "required": true,
+      "sameAs": "source.request",
       "appliesWhen": "required for the http transport",
       "description": "This endpoint's HTTP request template. Same shape and fields as source.request (method/path/headers/query/bodyKind/body/bodyFields/contentType).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireRequest)"
@@ -739,6 +815,7 @@
       "type": "object",
       "required": false,
       "default": "strategy: none",
+      "sameAs": "source.pagination",
       "description": "This endpoint's pagination. Same shape and fields as source.pagination.",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquirePagination)"
     },
@@ -747,6 +824,7 @@
       "type": "list",
       "required": false,
       "default": "[] (a single request pipeline)",
+      "sameAs": "source.iterate",
       "description": "This endpoint's fan-out iterations. Same shape and fields as source.iterate (date_window/list/ids_from).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIteration)"
     },
@@ -754,6 +832,7 @@
       "path": "items[].landing",
       "type": "object",
       "required": true,
+      "sameAs": "landing",
       "description": "Where this endpoint's raw payloads land. Same shape and fields as the top-level landing (target/pathTemplate/format/compression/overwrite/persistHeaders/skipEmpty/skipUnchanged/protect). Each item's landing target is the raw path a downstream file/pre flow reads, so it is the lineage join point for that endpoint.",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireLanding)"
     },
@@ -761,6 +840,7 @@
       "path": "landing",
       "type": "object",
       "required": "single-endpoint form only (required there; replaced by items[].landing in the multi-item form)",
+      "appliesWhen": "the single-endpoint form (no items list); each items[] entry carries its own landing instead",
       "description": "How fetched payloads are written to the raw zone. The payload is landed VERBATIM (raw bytes, original format): no CSV conversion, no flattening (one exception: declared landing.protect rules scrub/pseudonymise the matched fields before the bytes are written); downstream json/csv/xml file flows ingest the landed files into SQL. In the multi-item form this is declared per item under items[].landing instead.",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireLanding); pipeline in src/SqlFlow.Acquire/Engine/LandingPipeline.cs"
     },
@@ -795,6 +875,7 @@
         "none",
         "gzip"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "Optional gzip on landing (a .gz suffix is appended after the format extension).",
       "definedIn": "src/SqlFlow.Acquire/Engine/LandingPipeline.cs"
     },
@@ -858,6 +939,7 @@
         "encrypt",
         "generalize"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "The protection transform: remove (delete the field; CSV blanks it to keep the schema), redact (constant or pattern suppression), mask (partial visibility), hash (unkeyed SHA-256 hex), hmac (keyed one-way pseudonym; requires secret), tokenize (token substitution; deterministic when secret is set), encrypt (reversible deterministic AES-256-GCM-SIV; requires secret), generalize (precision reduction: dates, age buckets, zip prefixes, numeric rounding).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireProtect.cs; engine in src/SqlFlow.Acquire/Runtime/Protection/PayloadProtector.cs"
     },
@@ -878,6 +960,7 @@
         "relationship",
         "person"
       ],
+      "enumMatch": "ignoreCaseAndSeparators",
       "description": "Linkability of the keyed transforms: transaction (run-scoped salt, same value maps differently across runs), relationship (salted by flow name and the optional relationship param; consistent within this source), person (no extra salt; globally consistent wherever the same key is used).",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireProtect.cs; engine in src/SqlFlow.Acquire/Runtime/Protection/PayloadProtector.cs"
     },
@@ -1023,9 +1106,11 @@
       "default": "response",
       "enumValues": [
         "response",
-        "lake"
+        "lake",
+        "sql"
       ],
-      "description": "Where the watermark is derived from. response: track the max of a response column across the run (persisted in run.json as watermarkAfter). lake: reserved for deriving the resume point from what is already landed.",
+      "enumMatch": "ignoreCaseAndSeparators",
+      "description": "Where the watermark is derived from. response: track the max of a response column across the run (persisted in run.json as watermarkAfter). lake: reserved for deriving the resume point from what is already landed. sql: read the resume point by running incremental.query on incremental.connection.",
       "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireWatermarkSource)"
     },
     {
@@ -1049,6 +1134,32 @@
       "required": false,
       "description": "The watermark used on the first run, when no prior successful run exists.",
       "definedIn": "src/SqlFlow.Acquire/Engine/WatermarkState.cs"
+    },
+    {
+      "path": "incremental.connection",
+      "type": "string",
+      "required": "when incremental.source is sql",
+      "appliesWhen": "incremental.source: sql",
+      "description": "The connection the sql watermark probe reads from: a connection reference like any other.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIncremental.Connection)",
+      "validation": "\"a sql watermark requires both 'incremental.connection' and 'incremental.query'.\" (src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs)"
+    },
+    {
+      "path": "incremental.query",
+      "type": "string",
+      "required": "when incremental.source is sql",
+      "appliesWhen": "incremental.source: sql",
+      "description": "The query the sql watermark probe runs. One column is one watermark for the whole flow; two columns are one per entity, the first matched against incremental.keyVariable and the second the resume point. With no row the flow resumes from incremental.seed.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIncremental.Query)"
+    },
+    {
+      "path": "incremental.keyVariable",
+      "type": "string",
+      "required": false,
+      "default": "null (one watermark for the flow)",
+      "description": "The fan-out variable a per-entity watermark is keyed by (questId, vehicleId): for each combination of the fan-out, the row whose key equals the variable's value supplies incremental.bindVariable, and an entity with no row resumes from incremental.seed.",
+      "definedIn": "src/SqlFlow.Core/Acquire/AcquireFlow.cs (AcquireIncremental.KeyVariable)",
+      "validation": "\"'incremental.keyVariable' needs a 'incremental.bindVariable' ...\" and, when no iterate entry binds the variable, \"'incremental.keyVariable' is '<v>', but no item's 'iterate' binds that variable\" (src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs)"
     }
   ]
 }

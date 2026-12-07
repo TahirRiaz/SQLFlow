@@ -111,10 +111,13 @@ export interface Datasource {
 
 export interface DocumentProblem {
     severity: string;
-    line: number;
-    column: number;
+    /** The line it is about, from 1; absent when the loader that found it does not know the place. */
+    line?: number;
+    column?: number;
     code?: string | null;
     message: string;
+    /** Which check found it: the editor's key census, or the loader a run uses. */
+    source?: 'editor' | 'loader';
 }
 
 /** How long a read of the catalog is reused. Lenses and views ask together as a person moves between files. */
@@ -231,9 +234,12 @@ export class Estate {
         return items(await this.remembered<Paged<Datasource> | Datasource[]>('list_datasources'));
     }
 
-    /** What the language engine reports of a document's text: the same analysis as the editor's, without opening it. */
-    async validate(yaml: string): Promise<DocumentProblem[]> {
-        const answer = await this.mcp.text('validate_flow', { yaml });
+    /**
+     * What the language engine and the loader a run uses report of a document's text, read as the file at `path` (what it
+     * names beside it resolves from there): the same analysis as the editor's, without opening it.
+     */
+    async validate(yaml: string, path: string): Promise<DocumentProblem[]> {
+        const answer = await this.mcp.text('validate_flow', { yaml, path });
         if (answer.startsWith('OK')) {
             return [];
         }

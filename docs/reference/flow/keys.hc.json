@@ -4,7 +4,8 @@
   "flowType": "hc",
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 27,
+  "keyCount": 28,
+  "sharedBlocks": ["connections"],
   "keys": [
     {
       "path": "baseValue",
@@ -13,6 +14,14 @@
       "description": "Single-metric shorthand declaring one monitored aggregate T-SQL expression. Read from HealthCheckYaml.BaseValue and mapped by YamlHealthCheckFlowLoader.MapMetrics: when non-blank it becomes the flow's single HealthCheckMetric, whose Name is derived by HealthCheckMetric.DefaultName(expression) ('rowCount' for a bare COUNT(*), spaces and case ignored; 'value' otherwise) and whose Expression is the trimmed value verbatim. Mutually exclusive with a non-empty 'metrics' list; the exclusivity check is 'list is { Count: > 0 }', so an empty 'metrics: []' does not count as 'set', and 'baseValue' silently wins if both keys are present but 'metrics' is empty. The expression is inserted unescaped into the generated series SQL as 'CAST(<expression> AS float) AS [<name>]' (HealthCheckSqlBuilder.SeriesSelect); it is a trust boundary like preProcess/postProcess SQL (a real analogous concept: IngestionYaml.PreProcess/PostProcess and IngestionSurrogateKeyYaml.PreProcess/PostProcess elsewhere in the codebase), not a validated SQL grammar.",
       "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:27 (model: src/SqlFlow.Core/HealthChecks/HealthCheckFlow.cs:76, as the sole entry of Metrics)",
       "validation": "Blank/whitespace is treated as absent (YamlDocumentParts.NullIfBlank). Setting both a non-blank 'baseValue' and a non-empty 'metrics' list throws FlowValidationException \"<source>: set either 'baseValue' (one metric) or 'metrics' (a list), not both.\" (src/SqlFlow.Yaml/YamlHealthCheckFlowLoader.cs:192-196). Leaving both blank/absent throws \"<source>: a health check needs a metric. Set 'baseValue' (an aggregate like COUNT(*) or SUM(Amount)) or a 'metrics' list of {name, baseValue} entries.\" (YamlHealthCheckFlowLoader.cs:203-208)."
+    },
+    {
+      "path": "batch",
+      "type": "string",
+      "required": false,
+      "default": "null (unset)",
+      "description": "An optional grouping label for the GUI and the CLI to filter by; it has no effect on when the check runs. Bound to HealthCheckFlow.Batch.",
+      "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs"
     },
     {
       "path": "dateColumn",
@@ -230,18 +239,16 @@
     },
     {
       "path": "target.provider",
-      "type": "enum(mssql|azdb|mysql|postgres|oracle)",
+      "type": "enum(mssql|azdb|sqlserver)",
       "required": false,
       "default": "mssql",
       "enumValues": [
         "mssql",
         "azdb",
-        "mysql",
-        "postgres",
-        "oracle"
+        "sqlserver"
       ],
       "appliesWhen": "target.connection is set (ignored when target.server is used instead)",
-      "description": "The provider of a direct target.connection. The series query the detection engine runs is T-SQL, so in practice this must resolve to mssql or azdb.",
+      "description": "The provider of a direct target.connection. The series query the detection engine runs is T-SQL, so in practice this must resolve to mssql or azdb. Only SQL Server is listed: a health check's target must be SQL Server, so YamlDocumentParts.RequireSqlServerConnection refuses any other provider the parser knows (mysql, postgres, oracle); sqlserver is the parser's alias for mssql.",
       "definedIn": "src/SqlFlow.Yaml/HealthCheckYaml.cs:57"
     },
     {

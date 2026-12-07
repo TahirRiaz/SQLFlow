@@ -521,6 +521,30 @@ public sealed class ProtectionTests
     }
 
     [Fact]
+    public void Loader_TakesACsvDelimiterOnTheRuleItself_ATabIncluded()
+    {
+        var flow = new YamlAcquireFlowLoader().Parse("""
+            flowType: api
+            name: protect_test
+            source:
+              transport: http
+              baseUrl: https://api.example.com
+              request: { method: GET, path: /v1/requests }
+            landing:
+              target: c:/tmp/landing
+              pathTemplate: "history/file"
+              format: csv
+              protect:
+                - { path: rider, action: remove, delimiter: "|" }
+                - { path: phone, action: remove, delimiter: "\t" }
+            """);
+
+        var rules = flow.Items[0].Landing.Protect;
+        Assert.Equal("|", rules[0].Params["delimiter"]);
+        Assert.Equal("\t", rules[1].Params["delimiter"]);
+    }
+
+    [Fact]
     public void Loader_KeyedActionWithoutSecret_FailsValidation()
     {
         var ex = Assert.Throws<FlowValidationException>(() => new YamlAcquireFlowLoader().Parse("""

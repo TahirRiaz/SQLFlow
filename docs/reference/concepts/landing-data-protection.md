@@ -71,7 +71,8 @@ The rule `path` is interpreted per the landed format (the same extension the fil
 - **xml**: an element path starting AT the document root (`requests.request.rider`); a repeated element name
   matches every occurrence, and a trailing `@name` addresses an attribute (`riders.rider.@name`).
 - **csv**: the header column name (quote-aware RFC-4180 parsing; the first line must be a header; untouched
-  fields keep their raw bytes; a rule's `delimiter` param overrides the auto-detection among `; , tab |`).
+  fields keep their raw bytes; a rule's `delimiter`, written on the rule or in its `params`, overrides the
+  auto-detection among `; , tab |`, and a tab is written `"\t"` or `'\t'`).
 
 A JSON/XML path matching nothing is a no-op (payload shapes vary per record); a missing CSV column is an error
 because the file would otherwise land with the named protection not applied.

@@ -87,10 +87,11 @@ export class RepositoryValidation implements vscode.Disposable {
 
     private async check(document: IndexedDocument): Promise<vscode.Diagnostic[]> {
         const text = Buffer.from(await vscode.workspace.fs.readFile(document.uri)).toString('utf8');
-        const problems = await this.estate.validate(text);
+        const problems = await this.estate.validate(text, document.uri.fsPath);
         const diagnostics = problems.map((problem) => {
-            const line = Math.max(0, problem.line - 1);
-            const range = new vscode.Range(line, Math.max(0, problem.column - 1), line, Number.MAX_SAFE_INTEGER);
+            // A loader's problem without a place is about the whole document, so it sits on the first line.
+            const line = Math.max(0, (problem.line ?? 1) - 1);
+            const range = new vscode.Range(line, Math.max(0, (problem.column ?? 1) - 1), line, Number.MAX_SAFE_INTEGER);
             const diagnostic = new vscode.Diagnostic(range, problem.message, severityOf(problem));
             diagnostic.source = this.product;
             diagnostic.code = problem.code ?? undefined;
