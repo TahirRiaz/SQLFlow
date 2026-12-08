@@ -17,6 +17,10 @@ keywords:
   - picture
   - chart
   - dark theme
+  - zoom
+  - pan
+  - full screen
+  - keep_direction
 related:
   - guide-chat-assistant
   - guide-slack-assistant
@@ -30,6 +34,8 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs
   - src/SqlFlow.Assistant/AssistantSettings.cs
   - gui/src/features/chat/DiagramEmbed.tsx
+  - gui/src/features/chat/DiagramCanvas.tsx
+  - gui/src/features/chat/diagramView.ts
 ---
 
 # Diagrams from the MCP server
@@ -48,6 +54,7 @@ against Mermaid's own output. The Mermaid is the model's working form only; the 
 | `title` | A short title shown above the diagram, which also names its saved file. One line, at most 120 characters. |
 | `appearance` | `dark` (the default) or `light`. |
 | `layout` | `shoal` (the default: merman's layered engine, crossings reduced, groups kept together, edges at right angles), `elk` (the Eclipse Layout Kernel, often clearest for a large flowchart of nested groups) or `dagre` (Mermaid's classic layout). A `layout:` the Mermaid names in its own frontmatter wins. A type that takes none of them (a mindmap's tree) is drawn with its own, and the result says so. |
+| `keep_direction` | `true` draws a flowchart in the direction its Mermaid names even when it does not fit a chat ([fitted to the chat](#fitted-to-the-chat)). Set only when the person asked for that direction. |
 
 Every Mermaid diagram type merman draws is accepted: flowchart, sequence, class, state, entity relationship, Gantt,
 pie, mindmap, timeline, user journey, git graph, C4, architecture, block, quadrant, XY chart, Sankey, requirement,
@@ -74,9 +81,40 @@ How it reaches the person depends on the client:
 
 Over stdio the SVG is always saved, whether or not the client shows views, as `<title or type>-<key>.svg` in
 `~/.sqlflow/<prefix>-diagrams/` (`mcp-diagrams` for SQLFlow's own server). The key comes from the Mermaid and the
-appearance, so drawing the same diagram again writes the same file. The folder keeps the newest 100 diagrams.
+arguments it was drawn with, so drawing the same diagram again writes the same file. The folder keeps the newest 100 diagrams.
 
 The model is told what it drew and where, never handed the SVG, and is asked not to repeat the Mermaid in its answer.
+
+## Fitted to the chat
+
+A chat shows a diagram in a column about 700 pixels wide, and fits the drawing into it, never past the size it was
+drawn at. A pipeline of eight steps drawn left to right is about 1,600 pixels wide and 130 tall, so it would be shown
+at under half its size: a strip of small text across the column. Drawn top down it is 200 pixels wide and fills the
+column at full size.
+
+So a flowchart is fitted to a 720 by 720 pixel canvas. When the drawing as written would be shown there at under 80% of
+its size, the server draws it again the other way round (left to right becomes top down, top down becomes left to
+right, and each subgraph's own `direction` turns with it), and keeps the turned drawing when that is shown at least a
+quarter larger. The answer tells the model which way the drawing runs, so it does not describe it the other way. A
+flowchart that fits either way keeps its direction, other diagram types are never turned, and `keep_direction` keeps the
+direction the person asked for. The tool's description asks the model to draw most flowcharts top down in the first
+place.
+
+## Zoom and pan
+
+The GUI chat and the MCP Apps view show the drawing on a canvas of its own colour, fitted to the answer's width and no
+taller than 720 pixels, with a control in its lower left corner:
+
+| To | Do |
+| --- | --- |
+| Zoom where the pointer is | Ctrl (or Cmd) and the wheel, or pinch on a trackpad or touch screen; double click zooms in. In the chat the wheel alone still scrolls the chat. |
+| Pan | Drag a drawing larger than its frame. |
+| Zoom, pan or see it whole from the keyboard | Focus the drawing, then `+` and `-`, the arrow keys, and `0`. |
+| See the whole drawing again | **Show the whole diagram** in the control. |
+| Use the whole screen | **Full screen** in the control (in the MCP Apps view, where the client offers full screen). There the wheel zooms without a key, and the drawing grows to fill the screen, up to twice its drawn size. |
+
+A drawing zooms to four times its drawn size and no further out than the whole drawing. It is drawn afresh at each
+size, so text stays sharp.
 
 ## Colours
 

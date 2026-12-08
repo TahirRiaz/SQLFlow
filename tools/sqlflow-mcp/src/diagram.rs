@@ -18,7 +18,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use merman::svg::SvgPipeline;
 use merman::theme::{Appearance as ThemeAppearance, ThemeDocument, ThemeSelection};
@@ -122,6 +122,204 @@ impl Layout {
     }
 }
 
+/// The space a chat shows a diagram in, in CSS pixels, width then height: a column about 700 wide (the GUI's thread is
+/// 44rem, a chat client's about the same) and as tall. A viewer fits the drawing into it, never past its drawn size, so a
+/// flowchart far wider than tall is shown as a strip of small text, and one far taller than wide as a shrunken column.
+pub const CHAT_CANVAS: (f64, f64) = (720.0, 720.0);
+
+/// How much larger a flowchart drawn the other way round must be shown in [`CHAT_CANVAS`] before it is drawn that way: a
+/// quarter, so one that fits either way keeps the direction its Mermaid names.
+const TURN_GAIN: f64 = 1.25;
+
+/// Whether a flowchart may be drawn the other way round when that fits the chat better ([`CHAT_CANVAS`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Orientation {
+    /// Drawn the other way round when its own way would be shown much smaller than the other; the default.
+    #[default]
+    Fit,
+    /// Drawn the way its Mermaid names, as when the person asked for that direction.
+    AsWritten,
+}
+
+impl Orientation {
+    fn name(self) -> &'static str {
+        match self {
+            Orientation::Fit => "fit",
+            Orientation::AsWritten => "as-written",
+        }
+    }
+}
+
+/// The way a flowchart's ranks run, as its first line or a subgraph's `direction` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    TopDown,
+    BottomUp,
+    LeftToRight,
+    RightToLeft,
+}
+
+impl Direction {
+    /// The direction Mermaid's two letters name.
+    fn parse(token: &str) -> Option<Direction> {
+        match token {
+            "TB" | "TD" => Some(Direction::TopDown),
+            "BT" => Some(Direction::BottomUp),
+            "LR" => Some(Direction::LeftToRight),
+            "RL" => Some(Direction::RightToLeft),
+            _ => None,
+        }
+    }
+
+    /// The direction a flowchart's first line names: the two letters, or the arrow Mermaid also takes there.
+    fn parse_header(token: &str) -> Option<Direction> {
+        Direction::parse(token).or(match token {
+            "v" => Some(Direction::TopDown),
+            "^" => Some(Direction::BottomUp),
+            ">" => Some(Direction::LeftToRight),
+            "<" => Some(Direction::RightToLeft),
+            _ => None,
+        })
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Direction::TopDown => "TD",
+            Direction::BottomUp => "BT",
+            Direction::LeftToRight => "LR",
+            Direction::RightToLeft => "RL",
+        }
+    }
+
+    /// The direction across this one: ranks that ran down run right, and the other way round.
+    fn turned(self) -> Direction {
+        match self {
+            Direction::TopDown => Direction::LeftToRight,
+            Direction::LeftToRight => Direction::TopDown,
+            Direction::BottomUp => Direction::RightToLeft,
+            Direction::RightToLeft => Direction::BottomUp,
+        }
+    }
+
+    /// The direction in words, as the model is told it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Direction::TopDown => "top down",
+            Direction::BottomUp => "bottom up",
+            Direction::LeftToRight => "left to right",
+            Direction::RightToLeft => "right to left",
+        }
+    }
+}
+
+/// A flowchart turned the other way round: its Mermaid with every direction turned across, the direction its first line
+/// named (top down when it names none, as Mermaid reads it), and the one it names now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Turned {
+    source: String,
+    from: Direction,
+    to: Direction,
+}
+
+/// `source` with its first line's direction and every subgraph's `direction` turned across ([`Direction::turned`]), so
+/// a group drawn across its flowchart stays across it. None when `source` is not a flowchart, or its first line names
+/// something that is not a direction. Frontmatter, `%%` comments and directives before the first line are kept as
+/// they are.
+fn turned(source: &str) -> Option<Turned> {
+    let mut lines = source.split_inclusive('\n').peekable();
+    let mut out = String::with_capacity(source.len() + 4);
+    // Frontmatter opens on the very first line and runs to the next `---`.
+    if lines.peek().is_some_and(|line| line.trim() == "---") {
+        out.push_str(lines.next()?);
+        loop {
+            let line = lines.next()?;
+            out.push_str(line);
+            if line.trim() == "---" {
+                break;
+            }
+        }
+    }
+    let header = loop {
+        let line = lines.next()?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("%%") {
+            out.push_str(line);
+            continue;
+        }
+        break line;
+    };
+    let indent = header.len() - header.trim_start().len();
+    let keyword = ["flowchart-elk", "flowchart", "graph"].into_iter().find(|keyword| {
+        header[indent..]
+            .strip_prefix(keyword)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == ';'))
+    })?;
+    let after = indent + keyword.len();
+    let (token_at, token) = word_at(header, after);
+    let (from, header) = if token.is_empty() {
+        let from = Direction::TopDown;
+        (from, format!("{} {}{}", &header[..after], from.turned().code(), &header[after..]))
+    } else {
+        let from = Direction::parse_header(token)?;
+        (from, format!("{}{}{}", &header[..token_at], from.turned().code(), &header[token_at + token.len()..]))
+    };
+    out.push_str(&header);
+    for line in lines {
+        match turned_statement(line) {
+            Some(turned) => out.push_str(&turned),
+            None => out.push_str(line),
+        }
+    }
+    Some(Turned { source: out, from, to: from.turned() })
+}
+
+/// The word in `line` after the spaces and tabs at `from`, up to the next whitespace or `;`, and where it starts.
+fn word_at(line: &str, from: usize) -> (usize, &str) {
+    let rest = &line[from..];
+    let at = from + (rest.len() - rest.trim_start_matches([' ', '\t']).len());
+    let len = line[at..].find(|c: char| c.is_whitespace() || c == ';').unwrap_or(line.len() - at);
+    (at, &line[at..at + len])
+}
+
+/// `line` with the direction it states turned across, when it is a subgraph's `direction` statement (`direction LR`,
+/// with an optional `;`); none for any other line.
+fn turned_statement(line: &str) -> Option<String> {
+    let indent = line.len() - line.trim_start().len();
+    let after = indent + "direction".len();
+    if !line[indent..].starts_with("direction") || !line[after..].starts_with([' ', '\t']) {
+        return None;
+    }
+    let (at, token) = word_at(line, after);
+    let direction = Direction::parse(token)?;
+    let tail = &line[at + token.len()..];
+    if !tail.trim().trim_start_matches(';').trim().is_empty() {
+        return None;
+    }
+    Some(format!("{}{}{tail}", &line[..at], direction.turned().code()))
+}
+
+/// The size a drawing is drawn at, width then height: its root's `viewBox`.
+fn drawn_size(svg: &str) -> Option<(f64, f64)> {
+    let root = &svg[..svg.find('>')?];
+    let view_box = root.split("viewBox=\"").nth(1)?.split('"').next()?;
+    let numbers: Vec<f64> = view_box
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    match numbers[..] {
+        [_, _, width, height] if width > 0.0 && height > 0.0 => Some((width, height)),
+        _ => None,
+    }
+}
+
+/// The scale a drawing is shown at in [`CHAT_CANVAS`]: fitted to it, never past its drawn size.
+fn shown_scale(svg: &str) -> Option<f64> {
+    let (width, height) = drawn_size(svg)?;
+    Some((CHAT_CANVAS.0 / width).min(CHAT_CANVAS.1 / height).min(1.0))
+}
+
 /// A drawn diagram.
 #[derive(Clone, Debug)]
 pub struct Diagram {
@@ -135,9 +333,12 @@ pub struct Diagram {
     /// The layout that drew it (a layout the Mermaid names itself wins over it); none when the diagram's type takes only
     /// its own, as a mindmap's tree.
     pub layout: Option<Layout>,
-    /// A key of the Mermaid, the appearance and the layout: the same diagram drawn twice has the same key, a different
-    /// one another. It names the SVG's ids and its saved file.
+    /// A key of the Mermaid, the appearance, the layout and the orientation: the same diagram drawn twice has the same
+    /// key, a different one another. It names the SVG's ids and its saved file.
     pub key: String,
+    /// The direction the Mermaid named and the one it was drawn in, when it was drawn the other way round to fit the
+    /// chat ([`Orientation::Fit`]).
+    pub turned: Option<(Direction, Direction)>,
     /// Whether the Mermaid sets colours of its own (`classDef`, `style`, `fill:`), which can hide text on the theme.
     pub sets_colours: bool,
 }
@@ -264,9 +465,17 @@ fn renderers() -> Result<&'static Renderers, DiagramError> {
         .map_err(|message| DiagramError::Failed { message: message.clone() })
 }
 
-/// Draws `source` as SVG in `appearance`, laid out by `layout` unless the Mermaid names a layout itself. It blocks while
-/// merman lays out and draws, so an async caller runs it on a blocking thread.
-pub fn render(source: &str, title: Option<&str>, appearance: Appearance, layout: Layout) -> Result<Diagram, DiagramError> {
+/// Draws `source` as SVG in `appearance`, laid out by `layout` unless the Mermaid names a layout itself. A flowchart
+/// that would be shown much smaller in a chat ([`CHAT_CANVAS`]) than the same flowchart turned the other way round is
+/// drawn turned, unless `orientation` keeps it as written. It blocks while merman lays out and draws, so an async caller
+/// runs it on a blocking thread.
+pub fn render(
+    source: &str,
+    title: Option<&str>,
+    appearance: Appearance,
+    layout: Layout,
+    orientation: Orientation,
+) -> Result<Diagram, DiagramError> {
     if source.trim().is_empty() {
         return Err(DiagramError::Empty);
     }
@@ -274,21 +483,31 @@ pub fn render(source: &str, title: Option<&str>, appearance: Appearance, layout:
     if chars > MAX_SOURCE_CHARS {
         return Err(DiagramError::TooLong { chars });
     }
-    let renderers = renderers()?;
-    let key = key_of(source, appearance, layout);
-    let draw = |renderer: &Renderer| {
-        let mut request = renderer.default_svg_request();
-        // Ids of their own, so two diagrams on one page never style each other's elements.
-        request.options.diagram_id = Some(format!("diagram-{key}"));
-        renderer.render_svg_with(source, request, OperationControl::new().with_deadline(RENDER_DEADLINE))
-    };
-    // A type that does not take the layout asked for (a mindmap keeps its own tree) is drawn with its own.
-    let (drawn, laid_out_by) = match draw(renderers.get(appearance, Some(layout))?) {
-        Err(error) if layout_refused(&error) => (draw(renderers.get(appearance, None)?), None),
-        drawn => (drawn, Some(layout)),
-    };
-    let output = drawn.map_err(|e| error_of(source, e))?;
-    let svg = output.svg().to_string();
+    let started = Instant::now();
+    let key = key_of(source, appearance, layout, orientation);
+    let (mut svg, mut laid_out_by) = draw(source, appearance, layout, &key, RENDER_DEADLINE)?;
+    let mut was_turned = None;
+    if orientation == Orientation::Fit {
+        let shown = shown_scale(&svg).unwrap_or(1.0);
+        // The turned drawing gets what is left of the one deadline, so a diagram never takes longer than it allows.
+        let left = RENDER_DEADLINE.saturating_sub(started.elapsed());
+        let worth_trying = shown * TURN_GAIN <= 1.0 && !left.is_zero();
+        if let Some(turned) = worth_trying.then(|| turned(source)).flatten() {
+            match draw(&turned.source, appearance, layout, &key, left) {
+                Ok((other, other_layout)) if shown_scale(&other).is_some_and(|s| s >= shown * TURN_GAIN) => {
+                    svg = other;
+                    laid_out_by = other_layout;
+                    was_turned = Some((turned.from, turned.to));
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    diagram = %key,
+                    error = %error,
+                    "the flowchart turned to fit the chat could not be drawn; it is drawn as its Mermaid names"
+                ),
+            }
+        }
+    }
     Ok(Diagram {
         kind: kind_of(&svg),
         svg,
@@ -296,8 +515,35 @@ pub fn render(source: &str, title: Option<&str>, appearance: Appearance, layout:
         appearance,
         layout: laid_out_by,
         key,
+        turned: was_turned,
         sets_colours: sets_colours(source),
     })
+}
+
+/// Draws `source` in `appearance` laid out by `layout`, within `deadline`, with ids named by `key`: the SVG, and the
+/// layout that drew it. A type that does not take the layout asked for (a mindmap keeps its own tree) is drawn with
+/// its own, and the layout is none.
+fn draw(
+    source: &str,
+    appearance: Appearance,
+    layout: Layout,
+    key: &str,
+    deadline: Duration,
+) -> Result<(String, Option<Layout>), DiagramError> {
+    let renderers = renderers()?;
+    let draw_with = |renderer: &Renderer| {
+        let mut request = renderer.default_svg_request();
+        // Ids of their own, so two diagrams on one page never style each other's elements.
+        request.options.diagram_id = Some(format!("diagram-{key}"));
+        renderer
+            .render_svg_with(source, request, OperationControl::new().with_deadline(deadline))
+            .map(|output| output.svg().to_string())
+    };
+    let drawn = match draw_with(renderers.get(appearance, Some(layout))?) {
+        Err(error) if layout_refused(&error) => draw_with(renderers.get(appearance, None)?).map(|svg| (svg, None)),
+        drawn => drawn.map(|svg| (svg, Some(layout))),
+    };
+    drawn.map_err(|e| error_of(source, e))
 }
 
 /// The model's reading of a render error.
@@ -365,10 +611,10 @@ fn clean_title(title: &str) -> String {
     }
 }
 
-/// A stable key of `source` in `appearance`: 64-bit FNV-1a, as 16 hex digits.
-fn key_of(source: &str, appearance: Appearance, layout: Layout) -> String {
+/// A stable key of `source` drawn with these settings: 64-bit FNV-1a, as 16 hex digits.
+fn key_of(source: &str, appearance: Appearance, layout: Layout, orientation: Orientation) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let settings = format!("{}\n{}\n", appearance.name(), layout.name());
+    let settings = format!("{}\n{}\n{}\n", appearance.name(), layout.name(), orientation.name());
     for byte in settings.bytes().chain(source.bytes()) {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -435,8 +681,24 @@ pub fn chat_answer(diagram: &Diagram, diagram_id: &str) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(format!(
         "Drew {what}. The chat shows the picture where your answer has this block, on lines of its own, exactly as \
          written here:\n```diagram\n{diagram_id}\n```\nPut it after the sentence that introduces the diagram. Do not \
-         repeat the Mermaid or describe the picture unless asked.{colours}"
+         repeat the Mermaid or describe the picture unless asked.{}{colours}",
+        turned_note(diagram)
     ))])
+}
+
+/// What the model is told when its flowchart was drawn the other way round: the way it runs now, so the answer does
+/// not describe it the other way, and how to keep the direction the person asked for.
+fn turned_note(diagram: &Diagram) -> String {
+    match diagram.turned {
+        Some((from, to)) => format!(
+            " It is drawn {}, not {} as the Mermaid says, because that shows it larger in the chat's width; if the \
+             person asked for {}, call render_diagram again with keep_direction true.",
+            to.words(),
+            from.words(),
+            from.words()
+        ),
+        None => String::new(),
+    }
 }
 
 /// Whether a client with `capabilities` shows MCP Apps views: it declares the extension, with this view's MIME type
@@ -525,7 +787,7 @@ pub fn answer(diagram: &Diagram, shown: bool, saved: Option<Result<&Path, String
     let mut result = if failed {
         CallToolResult::error(vec![ContentBlock::text(text)])
     } else {
-        CallToolResult::success(vec![ContentBlock::text(format!("{text}{colours}"))])
+        CallToolResult::success(vec![ContentBlock::text(format!("{text}{}{colours}", turned_note(diagram)))])
     };
     if shown && !failed {
         let mut content = json!({
@@ -630,7 +892,7 @@ mod tests {
 
     #[test]
     fn a_flowchart_is_drawn_as_portable_svg_in_the_dark_palette_by_default() {
-        let diagram = render(FLOW, Some("  Where the  files go "), Appearance::default(), Layout::default()).expect("drawn");
+        let diagram = render(FLOW, Some("  Where the  files go "), Appearance::default(), Layout::default(), Orientation::Fit).expect("drawn");
         assert!(diagram.svg.starts_with("<svg"), "{}", &diagram.svg[..80]);
         assert!(!diagram.svg.contains("<foreignObject"), "portable SVG carries no HTML");
         assert!(!diagram.svg.contains("<script"), "portable SVG carries no script");
@@ -644,17 +906,17 @@ mod tests {
 
     #[test]
     fn light_is_drawn_on_the_light_canvas_under_a_key_of_its_own() {
-        let dark = render(FLOW, None, Appearance::Dark, Layout::default()).expect("dark");
-        let light = render(FLOW, None, Appearance::Light, Layout::default()).expect("light");
+        let dark = render(FLOW, None, Appearance::Dark, Layout::default(), Orientation::Fit).expect("dark");
+        let light = render(FLOW, None, Appearance::Light, Layout::default(), Orientation::Fit).expect("light");
         assert!(light.svg.contains("#F6F8FB") && !light.svg.contains("#111A28"));
         assert_ne!(dark.key, light.key);
-        assert_eq!(dark.key, render(FLOW, None, Appearance::Dark, Layout::default()).expect("again").key, "the same diagram, the same key");
+        assert_eq!(dark.key, render(FLOW, None, Appearance::Dark, Layout::default(), Orientation::Fit).expect("again").key, "the same diagram, the same key");
     }
 
     #[test]
     fn a_theme_directive_in_the_mermaid_does_not_override_the_palette() {
         let source = "%%{init: {\"theme\": \"forest\"}}%%\nflowchart LR\n  A --> B\n";
-        let diagram = render(source, None, Appearance::Dark, Layout::default()).expect("drawn");
+        let diagram = render(source, None, Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
         assert!(diagram.svg.contains("#111A28"), "the dark canvas, whatever theme the Mermaid names");
     }
 
@@ -668,7 +930,7 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
         let drawn: Vec<(Layout, Diagram)> = Layout::ALL
             .iter()
             .map(|layout| {
-                (*layout, render(GROUPED, None, Appearance::Dark, *layout).unwrap_or_else(|e| panic!("{}: {e}", layout.name())))
+                (*layout, render(GROUPED, None, Appearance::Dark, *layout, Orientation::Fit).unwrap_or_else(|e| panic!("{}: {e}", layout.name())))
             })
             .collect();
         for (i, (layout, a)) in drawn.iter().enumerate() {
@@ -685,22 +947,22 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
     fn a_type_that_does_not_take_the_layout_is_drawn_with_its_own() {
         let mindmap = "mindmap\n  root((Estate))\n    Flows\n    Runs\n";
         for layout in Layout::ALL {
-            let drawn = render(mindmap, None, Appearance::Dark, layout).unwrap_or_else(|e| panic!("{}: {e}", layout.name()));
+            let drawn = render(mindmap, None, Appearance::Dark, layout, Orientation::Fit).unwrap_or_else(|e| panic!("{}: {e}", layout.name()));
             assert_eq!(drawn.kind, "mindmap");
             if drawn.layout.is_none() {
                 let answered = answer(&drawn, true, None);
                 assert_eq!(answered.structured_content.expect("content")["layout"], json!("its type's own layout"));
             }
         }
-        let shoal = render(mindmap, None, Appearance::Dark, Layout::Shoal).expect("drawn");
+        let shoal = render(mindmap, None, Appearance::Dark, Layout::Shoal, Orientation::Fit).expect("drawn");
         assert_eq!(shoal.layout, None, "a mindmap keeps its own tree");
     }
 
     #[test]
     fn a_layout_the_mermaid_names_itself_wins() {
         let named = format!("---\nconfig:\n  layout: elk\n---\n{GROUPED}");
-        let by_frontmatter = render(&named, None, Appearance::Dark, Layout::Shoal).expect("drawn");
-        let by_argument = render(&named, None, Appearance::Dark, Layout::Elk).expect("drawn");
+        let by_frontmatter = render(&named, None, Appearance::Dark, Layout::Shoal, Orientation::Fit).expect("drawn");
+        let by_argument = render(&named, None, Appearance::Dark, Layout::Elk, Orientation::Fit).expect("drawn");
         let strip_ids = |svg: &str, key: &str| svg.replace(&format!("diagram-{key}"), "diagram");
         assert_eq!(
             strip_ids(&by_frontmatter.svg, &by_frontmatter.key),
@@ -721,14 +983,14 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
             "mindmap\n  root((Estate))\n    Flows\n    Runs\n",
             "architecture-beta\n  service db(database)[Catalog]\n  service api(server)[API]\n  db:L -- R:api\n",
         ] {
-            let diagram = render(source, None, Appearance::Dark, Layout::default()).unwrap_or_else(|e| panic!("{source}\n{e}"));
+            let diagram = render(source, None, Appearance::Dark, Layout::default(), Orientation::Fit).unwrap_or_else(|e| panic!("{source}\n{e}"));
             assert!(diagram.svg.starts_with("<svg") && !diagram.svg.contains("<foreignObject"), "{source}");
         }
     }
 
     #[test]
     fn a_parse_error_names_its_line_and_column() {
-        let error = render("flowchart LR\n  A[Start --> B\n", None, Appearance::Dark, Layout::default()).expect_err("unterminated");
+        let error = render("flowchart LR\n  A[Start --> B\n", None, Appearance::Dark, Layout::default(), Orientation::Fit).expect_err("unterminated");
         let DiagramError::Parse { message, at } = &error else { panic!("{error:?}") };
         assert!(message.contains("Unterminated node label"), "{message}");
         assert_eq!(at, &Some((2, 4, "  A[Start --> B".to_string())));
@@ -738,12 +1000,12 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
 
     #[test]
     fn what_is_not_a_diagram_is_refused_with_what_would_be() {
-        assert_eq!(render("  \n", None, Appearance::Dark, Layout::default()).unwrap_err(), DiagramError::Empty);
-        let unknown = render("flowchar LR\n  A --> B\n", None, Appearance::Dark, Layout::default()).unwrap_err();
+        assert_eq!(render("  \n", None, Appearance::Dark, Layout::default(), Orientation::Fit).unwrap_err(), DiagramError::Empty);
+        let unknown = render("flowchar LR\n  A --> B\n", None, Appearance::Dark, Layout::default(), Orientation::Fit).unwrap_err();
         assert_eq!(unknown, DiagramError::NoDiagram);
         assert!(unknown.to_string().contains("sequenceDiagram"));
         let long = format!("flowchart LR\n{}", "  A --> B\n".repeat(MAX_SOURCE_CHARS / 10 + 1));
-        assert!(matches!(render(&long, None, Appearance::Dark, Layout::default()), Err(DiagramError::TooLong { .. })));
+        assert!(matches!(render(&long, None, Appearance::Dark, Layout::default(), Orientation::Fit), Err(DiagramError::TooLong { .. })));
     }
 
     #[test]
@@ -760,7 +1022,7 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
         assert!(sets_colours("flowchart LR\n  A --> B\n  classDef hot fill:#f00\n"));
         assert!(sets_colours("flowchart LR\n  A --> B\n  style A stroke:#333\n"));
         assert!(!sets_colours(FLOW));
-        let diagram = render("flowchart LR\n  A --> B\n  style A fill:#e8f1fb\n", None, Appearance::Dark, Layout::default()).expect("drawn");
+        let diagram = render("flowchart LR\n  A --> B\n  style A fill:#e8f1fb\n", None, Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
         let answered = answer(&diagram, true, None);
         assert!(text_of(&answered).contains("leave colour out"), "{}", text_of(&answered));
     }
@@ -779,7 +1041,7 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
 
     #[test]
     fn a_client_that_shows_views_gets_the_svg_and_the_model_only_what_was_drawn() {
-        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark, Layout::default()).expect("drawn");
+        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
         let shown = answer(&diagram, true, Some(Ok(Path::new("/tmp/delivery-path.svg"))));
         assert_ne!(shown.is_error, Some(true));
         let content = shown.structured_content.as_ref().expect("the view's content");
@@ -833,7 +1095,7 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
     fn saved_diagrams_are_named_by_title_and_key_and_bounded() {
         let folder = temp_folder("save");
         let files = DiagramFiles::new(folder.clone());
-        let diagram = render(FLOW, Some("Where the files go!"), Appearance::Dark, Layout::default()).expect("drawn");
+        let diagram = render(FLOW, Some("Where the files go!"), Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
         let path = files.save(&diagram).expect("saved");
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(format!("where-the-files-go-{}.svg", diagram.key).as_str()));
         assert_eq!(std::fs::read_to_string(&path).expect("read back"), diagram.svg);
@@ -879,7 +1141,7 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
 
     #[test]
     fn a_drawing_stored_for_the_chat_is_answered_with_the_block_that_places_it() {
-        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark, Layout::default()).expect("drawn");
+        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
         let body = chat_body(&diagram);
         assert_eq!((body["kind"].clone(), body["title"].clone()), (json!("flowchart"), json!("Delivery path")));
         assert_eq!(body["svg"].as_str(), Some(diagram.svg.as_str()));
@@ -897,5 +1159,85 @@ subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p
         assert_eq!(slug("Wells: delivery (v2)"), "wells-delivery-v2");
         assert_eq!(slug("--"), "diagram");
         assert!(slug(&"x".repeat(200)).len() <= 48);
+    }
+
+    /// A pipeline of eight steps, as a model writes one: left to right, far wider than a chat column.
+    const PIPELINE: &str = "flowchart LR\n  a[Landing zone] --> b[Pre flow] --> c[Staging table] --> d[ing flow]\n  \
+d --> e[Keyed rows] --> f[Mapping] --> g[Delivery flow] --> h[(Warehouse)]\n";
+
+    #[test]
+    fn a_flowchart_turned_across_names_the_other_direction_everywhere_and_keeps_the_rest() {
+        let turned_to = |source: &str| turned(source).map(|t| (t.source, t.from, t.to));
+        assert_eq!(
+            turned_to("flowchart LR\n  A --> B\n"),
+            Some(("flowchart TD\n  A --> B\n".to_string(), Direction::LeftToRight, Direction::TopDown))
+        );
+        assert_eq!(turned_to("graph TB;A-->B").map(|t| t.0), Some("graph LR;A-->B".to_string()));
+        assert_eq!(turned_to("flowchart RL\r\n  A --> B\r\n").map(|t| t.0), Some("flowchart BT\r\n  A --> B\r\n".to_string()));
+        assert_eq!(turned_to("flowchart >\n  A --> B\n").map(|t| t.0), Some("flowchart TD\n  A --> B\n".to_string()));
+        // A first line that names no direction is top down, as Mermaid reads it.
+        assert_eq!(
+            turned_to("flowchart\n  A --> B\n"),
+            Some(("flowchart LR\n  A --> B\n".to_string(), Direction::TopDown, Direction::LeftToRight))
+        );
+        // Frontmatter, comments and directives before the first line are kept as they are.
+        let framed = "---\ntitle: LR\nconfig:\n  layout: elk\n---\n%% LR on purpose\n%%{init: {}}%%\nflowchart LR\n  A --> B\n";
+        assert_eq!(
+            turned_to(framed).map(|t| t.0),
+            Some("---\ntitle: LR\nconfig:\n  layout: elk\n---\n%% LR on purpose\n%%{init: {}}%%\nflowchart TD\n  A --> B\n".to_string())
+        );
+        // A subgraph drawn across its flowchart stays across it; a label that says direction is left alone.
+        let grouped = "flowchart LR\n  subgraph S\n    direction TB\n    a --> b\n  end\n  subgraph T\n    direction LR;\n  end\n  \
+c[direction TB] --> S\n";
+        assert_eq!(
+            turned_to(grouped).map(|t| t.0),
+            Some("flowchart TD\n  subgraph S\n    direction LR\n    a --> b\n  end\n  subgraph T\n    direction TD;\n  end\n  \
+c[direction TB] --> S\n".to_string())
+        );
+        for not_one in ["sequenceDiagram\n  A->>B: hi\n", "stateDiagram-v2\n  direction LR\n", "graphs LR\n", "flowchart XY\n  A\n", "---\nunclosed\n"] {
+            assert_eq!(turned_to(not_one), None, "{not_one}");
+        }
+    }
+
+    #[test]
+    fn a_flowchart_far_wider_than_the_chat_is_drawn_the_other_way_round_and_the_model_is_told() {
+        let as_written = render(PIPELINE, None, Appearance::Dark, Layout::default(), Orientation::AsWritten).expect("drawn");
+        let fitted = render(PIPELINE, None, Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
+        let (wide, _) = drawn_size(&as_written.svg).expect("sized");
+        assert!(wide > CHAT_CANVAS.0 * TURN_GAIN, "the pipeline as written is far wider than a chat: {wide}");
+        assert_eq!(as_written.turned, None);
+        assert_eq!(fitted.turned, Some((Direction::LeftToRight, Direction::TopDown)));
+        let (shown_as_written, shown_fitted) = (shown_scale(&as_written.svg).expect("as written"), shown_scale(&fitted.svg).expect("fitted"));
+        assert!(shown_fitted >= shown_as_written * TURN_GAIN, "{shown_fitted} against {shown_as_written}");
+        assert_ne!(as_written.key, fitted.key, "a drawing kept as written is a file of its own");
+        assert!(fitted.svg.contains("Keyed rows") && fitted.svg.contains("Warehouse"));
+
+        let told = text_of(&answer(&fitted, true, None));
+        assert!(told.contains("It is drawn top down, not left to right as the Mermaid says"), "{told}");
+        assert!(told.contains("keep_direction true"), "{told}");
+        assert!(text_of(&chat_answer(&fitted, "7d2e0c55-1a1b-4c0e-8f43-2b5d6c7e8f90")).contains("It is drawn top down"));
+        assert!(!text_of(&answer(&as_written, true, None)).contains("It is drawn"), "a drawing as written says nothing of it");
+    }
+
+    #[test]
+    fn a_drawing_that_fits_the_chat_keeps_its_direction() {
+        let short = render(FLOW, None, Appearance::Dark, Layout::default(), Orientation::Fit).expect("drawn");
+        assert_eq!(short.turned, None, "three steps left to right fit a chat column");
+        assert_eq!(shown_scale(&short.svg), Some(1.0));
+        let sequence = render("sequenceDiagram\n  A->>B: ask\n  B-->>A: answer\n", None, Appearance::Dark, Layout::default(), Orientation::Fit)
+            .expect("drawn");
+        assert_eq!(sequence.turned, None, "only a flowchart is turned");
+    }
+
+    #[test]
+    fn a_drawing_is_sized_by_its_root_view_box() {
+        assert_eq!(drawn_size(r#"<svg id="d" viewBox="-24 -21 588 838.5" width="100%"><g/></svg>"#), Some((588.0, 838.5)));
+        assert_eq!(drawn_size(r#"<svg viewBox="0,0,400,300">"#), Some((400.0, 300.0)));
+        assert_eq!(drawn_size(r#"<svg width="100%"><svg viewBox="0 0 10 10"/></svg>"#), None);
+        assert_eq!(drawn_size(r#"<svg viewBox="0 0 0 10">"#), None);
+        assert_eq!(drawn_size("not markup"), None);
+        assert_eq!(shown_scale(r#"<svg viewBox="0 0 1440 100">"#), Some(0.5));
+        assert_eq!(shown_scale(r#"<svg viewBox="0 0 100 1440">"#), Some(0.5));
+        assert_eq!(shown_scale(r#"<svg viewBox="0 0 300 200">"#), Some(1.0), "never past its drawn size");
     }
 }

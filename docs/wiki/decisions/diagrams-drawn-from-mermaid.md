@@ -16,6 +16,9 @@ keywords:
   - dark theme
   - chat diagram
   - diagram block
+  - zoom
+  - pan
+  - keep_direction
 sourceRefs:
   - tools/sqlflow-mcp/src/diagram.rs
   - tools/sqlflow-mcp/src/diagram_view.html
@@ -25,6 +28,8 @@ sourceRefs:
   - Dockerfile.mcp
   - src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs
   - gui/src/features/chat/DiagramEmbed.tsx
+  - gui/src/features/chat/DiagramCanvas.tsx
+  - gui/src/features/chat/diagramView.ts
 referenceRefs:
   - guide-mcp-diagrams
   - guide-chat-assistant
@@ -69,6 +74,28 @@ Shoal drew the state and ER diagrams cleanest and the flowchart nearly as well a
 `layout` argument picks ELK or Dagre, and a layout the Mermaid names itself wins. ELK is licensed `EPL-2.0 OR
 GPL-3.0-or-later`, which fits SQLFlow's GPL-3.0-or-later. A type that takes none of them (a mindmap keeps its tree) is
 drawn with its own: merman refuses the layout with a typed error, and the server draws it again without one.
+
+## Why a flowchart too wide for the chat is drawn turned
+
+Once diagrams reached the chat, some came out as "a small line rather than a rich canvas that uses the available width"
+(the user's words). The cause was the tool's own advice: its description asked for LR on flows and pipelines, so a model
+wrote a pipeline of eight steps left to right, about 1,600 pixels wide and 130 tall, and the chat, a column about 700
+pixels wide that fits a drawing and never stretches it, showed it at under half its size. The same Mermaid drawn top
+down is 200 pixels wide and shown at full size; a pipeline with a fan-out at its end, 1,603 by 311 left to right, is 588
+by 839 top down.
+
+Telling the model alone was not enough, since a model follows such advice only most of the time, so the server checks
+the drawing. A flowchart that would be shown at under 80% of its size in a 720 by 720 canvas is drawn the other way
+round as well, and the turned drawing is kept when it is shown at least a quarter larger; the answer tells the model so
+its words match the picture, and `keep_direction` keeps a direction the person asked for. Turning means rewriting the
+direction on the flowchart's first line and on each subgraph's `direction` line, which Mermaid's grammar makes exact;
+other diagram types have no such switch, or none a reader expects turned, so they are drawn as written. Wrapping a long
+chain into rows, which would fill the width better still, has no form in Mermaid and no option in merman's engines.
+
+Zoom and pan came with it, because a drawing that fits the column can still be too dense to read, and a person asked
+for them: the chat's canvas zooms with Ctrl and the wheel or a pinch, pans by dragging, and opens full screen. The
+wheel alone keeps scrolling the chat, since a canvas that takes the wheel traps a reader scrolling past it. The view
+the MCP Apps clients show does the same in its own script, as it loads nothing from anywhere.
 
 ## Why the SVG reaches the client as a view's content
 

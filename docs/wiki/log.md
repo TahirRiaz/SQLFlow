@@ -470,6 +470,14 @@ Updated [A diagram is drawn by the MCP server from Mermaid the model writes](dec
 with the layout comparison (Dagre, ELK and Shoal on a lineage flowchart, a state diagram and an ER diagram), why Shoal
 is the default with ELK and Dagre on request, and how a type that refuses a layout is drawn with its own (`diagram.rs`).
 
+## [2026-12-08] ingest | Why a flowchart too wide for the chat is drawn turned
+
+Updated [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+with why a flowchart that would be shown as a strip in a chat column is drawn the other way round (`diagram.rs`,
+measured on four pipelines drawn both ways), why `keep_direction` exists, and why the chat's canvas zooms and pans
+(`DiagramCanvas.tsx`, `diagramView.ts`, `diagram_view.html`) with the wheel left to the chat. What was built is
+documented in `guide-mcp-diagrams`.
+
 ## [2026-12-10] ingest | A flow keeps its procedures, functions and views in .sql files beside it
 
 Added [A flow keeps its procedures, functions and views in .sql files beside it](decisions/sql-modules-kept-in-the-repository.md):

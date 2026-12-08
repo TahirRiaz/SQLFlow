@@ -475,6 +475,11 @@ pub struct RenderDiagramInput {
     /// layout, when asked for. A `layout:` the Mermaid names in its own frontmatter wins.
     #[serde(default)]
     pub layout: Option<diagram::Layout>,
+    /// `true` keeps a flowchart in the direction its Mermaid names. Leave it out: a flowchart far wider (or taller) than
+    /// a chat column is drawn the other way round so it is shown larger, and the answer says so. Set it only when the
+    /// person asked for that direction.
+    #[serde(default)]
+    pub keep_direction: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1988,10 +1993,12 @@ impl SqlFlowMcp {
 it as SVG in the GUI's palette and the person sees the picture, never the Mermaid. Use it whenever the person asks for a \
 diagram, chart or picture, and when a flow's path, lineage, a sequence of calls, a record's states or a data model reads \
 better drawn. Never draw a diagram in text, ASCII art or SVG of your own. Types: flowchart, sequenceDiagram, \
-classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, C4Context, architecture-beta and more. Lay it \
-out to read: LR for flows and pipelines, TD for hierarchies, subgraphs for what belongs together, short labels (quote any \
-with punctuation). Leave colour to the theme (no classDef, style or theme directive). A parse error names the line: fix \
-it and call again.",
+classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, C4Context, architecture-beta and more. It is \
+shown in a chat column about 700 px wide, which the person can zoom and pan, so lay it out to fill that column: TD for \
+most flowcharts (a pipeline of more than four steps included), LR only for a few steps side by side; subgraphs for what \
+belongs together; short labels (quote any with punctuation). A flowchart far wider or taller than the column is drawn \
+the other way round, and the answer says so. Leave colour to the theme (no classDef, style or theme directive). A parse \
+error names the line: fix it and call again.",
         meta = diagram::tool_meta()
     )]
     async fn render_diagram(
@@ -2006,9 +2013,11 @@ it and call again.",
         let files = if reach.file { self.diagrams.clone() } else { None };
         let appearance = input.appearance.unwrap_or_default();
         let layout = input.layout.unwrap_or_default();
+        let orientation =
+            if input.keep_direction == Some(true) { diagram::Orientation::AsWritten } else { diagram::Orientation::Fit };
         // Laying out and drawing is CPU work that blocks, and so is saving the file: both run off the async runtime.
         let drawn = tokio::task::spawn_blocking(move || {
-            let drawn = diagram::render(&input.mermaid, input.title.as_deref(), appearance, layout)?;
+            let drawn = diagram::render(&input.mermaid, input.title.as_deref(), appearance, layout, orientation)?;
             let saved = files.map(|files| {
                 files.save(&drawn).map_err(|e| format!("writing it in {} failed: {e}", files.folder().display()))
             });

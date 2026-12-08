@@ -12,12 +12,30 @@
   figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
   figcaption { font-weight: 600; font-size: 13px; padding: 2px 2px 0; }
   figcaption:empty { display: none; }
-  #frame { border-radius: 8px; overflow: hidden; line-height: 0; }
-  #frame.zoomable { cursor: zoom-in; }
+  /* The frame keeps the drawing's proportions at the chat's width, no taller than the drawing or 720 px (the script
+     sets both), so a wide drawing fills the width and a small one sits whole in the middle of its own canvas. */
+  #frame { position: relative; width: 100%; overflow: hidden; border-radius: 8px; border: 1px solid var(--rule);
+    box-sizing: border-box; touch-action: pan-y; outline: none; }
+  #frame:empty { display: none; }
   #frame:focus-visible { outline: 2px solid #4d9dff; outline-offset: 2px; }
-  img { display: block; width: 100%; height: auto; }
-  body.fullscreen img { max-height: calc(100vh - 40px); width: auto; max-width: 100%; margin: 0 auto; }
-  body.fullscreen #frame { cursor: zoom-out; }
+  #frame.pannable { cursor: grab; }
+  #frame.dragging { cursor: grabbing; }
+  #frame img { position: absolute; left: 0; top: 0; display: block; max-width: none; pointer-events: none;
+    user-select: none; transform-origin: 0 0; }
+  #controls { position: absolute; left: 8px; bottom: 8px; display: flex; border: 1px solid var(--rule);
+    border-radius: 6px; overflow: hidden; line-height: 0; cursor: default; }
+  #controls button { width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted);
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  #controls button:hover:not(:disabled) { background: rgba(139, 157, 179, 0.18); }
+  #controls button:focus-visible { outline: 2px solid #4d9dff; outline-offset: -2px; }
+  #controls button:disabled { opacity: 0.4; cursor: default; }
+  #controls svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+    stroke-linejoin: round; }
+  #controls [hidden] { display: none; }
+  body.fullscreen { height: 100vh; }
+  body.fullscreen figure { height: 100vh; box-sizing: border-box; padding: 8px; }
+  body.fullscreen #frame { flex: 1; min-height: 0; aspect-ratio: auto !important; max-height: none !important;
+    touch-action: none; }
   #status { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; white-space: pre-wrap; }
   #status:empty { display: none; }
 </style>
@@ -25,7 +43,7 @@
 <body>
 <figure>
   <figcaption id="caption"></figcaption>
-  <div id="frame" role="img" aria-label="Diagram"></div>
+  <div id="frame" tabindex="0" role="group" aria-roledescription="diagram" aria-label="Diagram"></div>
 </figure>
 <div id="status">Drawing the diagram</div>
 <script>
@@ -33,6 +51,13 @@
   "use strict";
 
   var PROTOCOL_VERSION = "2026-01-26";
+  // The tallest the frame grows in the chat before the drawing is fitted into it: the MCP server's CHAT_CANVAS height.
+  var INLINE_MAX_HEIGHT = 720;
+  var ZOOM_STEP = 1.25;
+  var MAX_SCALE = 4;
+  // How far past its drawn size a drawing shown full screen is fitted to the screen; in the chat it is not.
+  var FULL_SCREEN_GROW = 2;
+  var PAN_STEP = 48;
   var pending = {};
   var nextId = 1;
   var displayModes = ["inline"];
@@ -87,28 +112,274 @@
     return "";
   }
 
+  // ---- Zoom and pan --------------------------------------------------------
+  // A view is the drawing's scale and the position of its top left corner in the frame, in CSS pixels. The drawing is
+  // fitted to the frame, never past the size it was drawn at; zooming keeps the point under the pointer over the same
+  // spot of the drawing; and the drawing is held so no empty band opens at an edge.
+
+  var drawing = null;   // { width, height } as drawn
+  var image = null;
+  var moved = null;     // the view once the person zoomed or panned; null while the whole drawing is shown
+  var pointers = {};
+  var buttons = {};
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function room() {
+    return { width: frame.clientWidth, height: frame.clientHeight };
+  }
+
+  function fitScale(box) {
+    var grow = displayMode === "fullscreen" ? FULL_SCREEN_GROW : 1;
+    return Math.min(grow, box.width / drawing.width, box.height / drawing.height);
+  }
+
+  function held(view, box) {
+    var fit = fitScale(box);
+    var scale = clamp(view.scale, fit, Math.max(MAX_SCALE, fit));
+    function place(at, drawn, space) {
+      return drawn <= space ? (space - drawn) / 2 : clamp(at, space - drawn, 0);
+    }
+    return { scale: scale, x: place(view.x, drawing.width * scale, box.width), y: place(view.y, drawing.height * scale, box.height) };
+  }
+
+  function current() {
+    var box = room();
+    return held(moved || { scale: fitScale(box), x: 0, y: 0 }, box);
+  }
+
+  function paint() {
+    if (!drawing || !image) {
+      return;
+    }
+    var box = room();
+    if (box.width <= 0 || box.height <= 0) {
+      return;
+    }
+    var view = current();
+    image.style.width = drawing.width * view.scale + "px";
+    image.style.height = drawing.height * view.scale + "px";
+    image.style.transform = "translate(" + view.x + "px, " + view.y + "px)";
+    var fit = fitScale(box);
+    var pannable = drawing.width * view.scale > box.width + 0.5 || drawing.height * view.scale > box.height + 0.5;
+    frame.classList.toggle("pannable", pannable);
+    buttons.zoomIn.disabled = view.scale >= Math.max(MAX_SCALE, fit) - 1e-6;
+    buttons.zoomOut.disabled = view.scale <= fit + 1e-6;
+    buttons.fit.disabled = moved === null;
+  }
+
+  function zoom(factor, at) {
+    var box = room();
+    var view = current();
+    var fit = fitScale(box);
+    var scale = clamp(view.scale * factor, fit, Math.max(MAX_SCALE, fit));
+    var point = at || { x: box.width / 2, y: box.height / 2 };
+    var ratio = scale / view.scale;
+    moved = held({ scale: scale, x: point.x - (point.x - view.x) * ratio, y: point.y - (point.y - view.y) * ratio }, box);
+    paint();
+  }
+
+  function pan(dx, dy) {
+    var view = current();
+    moved = held({ scale: view.scale, x: view.x + dx, y: view.y + dy }, room());
+    paint();
+  }
+
+  function showWhole() {
+    moved = null;
+    paint();
+  }
+
+  function pointOf(event) {
+    var box = frame.getBoundingClientRect();
+    return { x: event.clientX - box.left - frame.clientLeft, y: event.clientY - box.top - frame.clientTop };
+  }
+
+  function onControl(event) {
+    return event.target && event.target.closest && event.target.closest("#controls");
+  }
+
+  function icon(paths) {
+    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + paths + "</svg>";
+  }
+
+  function button(name, label, paths, act) {
+    var element = document.createElement("button");
+    element.type = "button";
+    element.title = label;
+    element.setAttribute("aria-label", label);
+    element.innerHTML = icon(paths);
+    element.addEventListener("click", act);
+    buttons[name] = element;
+    return element;
+  }
+
+  function controls() {
+    var strip = document.createElement("div");
+    strip.id = "controls";
+    strip.setAttribute("role", "group");
+    strip.setAttribute("aria-label", "Zoom");
+    strip.appendChild(button("zoomIn", "Zoom in (Ctrl + wheel)", '<path d="M5 12h14"/><path d="M12 5v14"/>', function () { zoom(ZOOM_STEP); }));
+    strip.appendChild(button("zoomOut", "Zoom out", '<path d="M5 12h14"/>', function () { zoom(1 / ZOOM_STEP); }));
+    strip.appendChild(button("fit", "Show the whole diagram",
+      '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+      showWhole));
+    var full = button("fullscreen", "Full screen",
+      '<path d="m21 21-6-6m6 6v-4.8m0 4.8h-4.8"/><path d="M3 16.2V21m0 0h4.8M3 21l6-6"/><path d="M21 7.8V3m0 0h-4.8M21 3l-6 6"/><path d="M3 7.8V3m0 0h4.8M3 3l6 6"/>',
+      toggleFullscreen);
+    full.hidden = displayModes.indexOf("fullscreen") === -1;
+    strip.appendChild(full);
+    strip.addEventListener("dblclick", function (event) { event.stopPropagation(); });
+    return strip;
+  }
+
+  frame.addEventListener("pointerdown", function (event) {
+    if (!drawing || onControl(event) || (event.pointerType === "mouse" && event.button !== 0)) {
+      return;
+    }
+    pointers[event.pointerId] = pointOf(event);
+    frame.setPointerCapture(event.pointerId);
+    if (frame.classList.contains("pannable") || Object.keys(pointers).length > 1) {
+      frame.classList.add("dragging");
+    }
+  });
+
+  frame.addEventListener("pointermove", function (event) {
+    var last = pointers[event.pointerId];
+    if (!last) {
+      return;
+    }
+    var next = pointOf(event);
+    var other = null;
+    Object.keys(pointers).forEach(function (id) {
+      if (String(id) !== String(event.pointerId)) {
+        other = pointers[id];
+      }
+    });
+    pointers[event.pointerId] = next;
+    if (other) {
+      // Two fingers: zoom by how far they spread, about the point between them, and follow that point as it moves.
+      var before = { x: (last.x + other.x) / 2, y: (last.y + other.y) / 2 };
+      var after = { x: (next.x + other.x) / 2, y: (next.y + other.y) / 2 };
+      var was = Math.hypot(last.x - other.x, last.y - other.y);
+      zoom(was > 0 ? Math.hypot(next.x - other.x, next.y - other.y) / was : 1, before);
+      pan(after.x - before.x, after.y - before.y);
+    } else if (frame.classList.contains("pannable")) {
+      pan(next.x - last.x, next.y - last.y);
+    }
+  });
+
+  function pointerEnd(event) {
+    delete pointers[event.pointerId];
+    if (Object.keys(pointers).length === 0) {
+      frame.classList.remove("dragging");
+    }
+  }
+  frame.addEventListener("pointerup", pointerEnd);
+  frame.addEventListener("pointercancel", pointerEnd);
+
+  // The wheel zooms where the pointer is: in the chat only with Ctrl or Cmd held (which a trackpad's pinch sends), so
+  // the wheel still scrolls the chat; full screen without a key.
+  frame.addEventListener("wheel", function (event) {
+    if (!drawing || (displayMode !== "fullscreen" && !event.ctrlKey && !event.metaKey)) {
+      return;
+    }
+    event.preventDefault();
+    var pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 400 : event.deltaY;
+    zoom(Math.exp(-clamp(pixels, -240, 240) * 0.002), pointOf(event));
+  }, { passive: false });
+
+  frame.addEventListener("dblclick", function (event) {
+    if (drawing && !onControl(event)) {
+      zoom(2, pointOf(event));
+    }
+  });
+
+  frame.addEventListener("keydown", function (event) {
+    if (!drawing || event.ctrlKey || event.metaKey || event.altKey || onControl(event)) {
+      return;
+    }
+    var keys = {
+      "+": function () { zoom(ZOOM_STEP); },
+      "=": function () { zoom(ZOOM_STEP); },
+      "-": function () { zoom(1 / ZOOM_STEP); },
+      "_": function () { zoom(1 / ZOOM_STEP); },
+      "0": showWhole,
+      ArrowLeft: function () { pan(PAN_STEP, 0); },
+      ArrowRight: function () { pan(-PAN_STEP, 0); },
+      ArrowUp: function () { pan(0, PAN_STEP); },
+      ArrowDown: function () { pan(0, -PAN_STEP); }
+    };
+    if (keys[event.key]) {
+      event.preventDefault();
+      keys[event.key]();
+    }
+  });
+
+  // ---- The drawing ---------------------------------------------------------
+
+  /** The size the drawing was drawn at: its root's viewBox; null when it names none. */
+  function sizeOf(svg) {
+    var root = svg.slice(0, svg.indexOf(">") + 1);
+    var match = /viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"/.exec(root);
+    var width = match ? Number(match[1]) : NaN;
+    var height = match ? Number(match[2]) : NaN;
+    return width > 0 && height > 0 ? { width: width, height: height } : null;
+  }
+
+  /** The colour the renderer paints the canvas with, so the frame around a zoomed drawing has no seam. */
+  function canvasOf(svg) {
+    var match = /<g class="merman-theme-canvas"[^>]*>\s*<rect [^>]*fill="(#[0-9a-f]{3,8})"/i.exec(svg.slice(0, 4096));
+    return match ? match[1] : "";
+  }
+
   function showResult(result) {
     var shown = result && !result.isError && result.structuredContent;
     if (!shown || typeof shown.svg !== "string" || shown.svg.indexOf("<svg") === -1) {
       frame.textContent = "";
+      drawing = null;
       showStatus(firstText(result) || "The diagram could not be drawn.");
+      return;
+    }
+    var size = sizeOf(shown.svg);
+    if (!size) {
+      frame.textContent = "";
+      drawing = null;
+      showStatus("The diagram names no size, so this view cannot show it.");
       return;
     }
     var title = typeof shown.title === "string" ? shown.title : "";
     caption.textContent = title;
-    frame.setAttribute("aria-label", title || "Diagram");
-    var image = new Image();
+    frame.setAttribute("aria-label", (title || "Diagram") + ". Zoom with + and -, pan with the arrow keys, 0 shows it whole.");
+    frame.style.backgroundColor = canvasOf(shown.svg);
+    frame.style.aspectRatio = size.width + " / " + size.height;
+    // The frame's 1px border sits inside its height, so the drawing at its drawn size fits within it.
+    frame.style.maxHeight = Math.ceil(Math.min(size.height, INLINE_MAX_HEIGHT)) + 2 + "px";
+    drawing = size;
+    moved = null;
+    image = new Image();
     image.alt = title || "Diagram";
-    image.addEventListener("load", function () { status.textContent = ""; reportSize(); });
+    image.draggable = false;
+    image.addEventListener("load", function () { status.textContent = ""; paint(); reportSize(); });
     image.addEventListener("error", function () { showStatus("This client could not display the diagram's SVG."); });
     image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(shown.svg);
     frame.textContent = "";
     frame.appendChild(image);
+    frame.appendChild(controls());
+    paint();
   }
 
   function setDisplayMode(mode) {
     displayMode = mode;
     document.body.classList.toggle("fullscreen", mode === "fullscreen");
+    if (buttons.fullscreen) {
+      buttons.fullscreen.title = mode === "fullscreen" ? "Leave full screen" : "Full screen";
+      buttons.fullscreen.setAttribute("aria-label", buttons.fullscreen.title);
+    }
+    moved = null;
+    paint();
     reportSize();
   }
 
@@ -121,14 +392,6 @@
       setDisplayMode((result && result.mode) || wanted);
     }, function () { /* The host declined; the diagram stays where it is. */ });
   }
-
-  frame.addEventListener("click", toggleFullscreen);
-  frame.addEventListener("keydown", function (event) {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      toggleFullscreen();
-    }
-  });
 
   window.addEventListener("message", function (event) {
     if (event.source !== window.parent) {
@@ -175,10 +438,11 @@
 
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(reportSize).observe(document.documentElement);
+    new ResizeObserver(paint).observe(frame);
   }
 
   request("ui/initialize", {
-    appInfo: { name: "diagram", version: "1.0.0" },
+    appInfo: { name: "diagram", version: "1.1.0" },
     appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
     protocolVersion: PROTOCOL_VERSION
   }).then(function (result) {
@@ -186,10 +450,8 @@
     if (Array.isArray(context.availableDisplayModes)) {
       displayModes = context.availableDisplayModes;
     }
-    if (displayModes.indexOf("fullscreen") !== -1) {
-      frame.classList.add("zoomable");
-      frame.tabIndex = 0;
-      frame.title = "Show full size";
+    if (buttons.fullscreen) {
+      buttons.fullscreen.hidden = displayModes.indexOf("fullscreen") === -1;
     }
     if (context.displayMode) {
       setDisplayMode(context.displayMode);

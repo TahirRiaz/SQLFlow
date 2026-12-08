@@ -228,7 +228,10 @@ the MCP address (`conversation=<id>`), the server stores the drawing there (`POS
 /api/v1/chat/conversations/{id}/diagrams`, opened to the run's delegated token), and the tool hands the model a fenced
 `diagram` block holding the stored id. The answer places that block where the picture belongs, and `DiagramEmbed.tsx`
 draws it by reading the stored drawing (`GET /api/v1/chat/diagrams/{id}`, the conversation's owner only) as an image,
-with **Download SVG** beside its title. The model never handles the SVG. A diagram goes with its conversation. The Slack
+with **Download SVG** beside its title. The drawing is fitted to the answer's width, and zooms (Ctrl and the wheel, or a
+pinch), pans (drag) and opens full screen from the control in its corner ([zoom and pan](mcp-diagrams.md#zoom-and-pan));
+a flowchart too wide for the chat is drawn top down ([fitted to the chat](mcp-diagrams.md#fitted-to-the-chat)). The
+model never handles the SVG. A diagram goes with its conversation. The Slack
 bot's runs name no conversation, so it is not offered the tool and answers in words.
 
 ## Business questions and modes (`!`, `!exit`)

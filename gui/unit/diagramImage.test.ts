@@ -1,9 +1,11 @@
-// What the chat needs to show a stored diagram: an id worth asking for, the image source, the width it was drawn at,
-// and the name it is saved under.
+// What the chat needs to show a stored diagram: an id worth asking for, the image source, the size it was drawn at,
+// the colour of its canvas, and the name it is saved under.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DIAGRAM_ID, diagramFileName, diagramImageSource, diagramWidth } from "../src/features/chat/diagramImage.ts";
+import {
+  DIAGRAM_ID, diagramCanvas, diagramFileName, diagramImageSource, diagramSize,
+} from "../src/features/chat/diagramImage.ts";
 
 describe("DIAGRAM_ID", () => {
   it("takes a GUID, in either case, and nothing else", () => {
@@ -25,13 +27,25 @@ describe("diagramImageSource", () => {
   });
 });
 
-describe("diagramWidth", () => {
-  it("is the viewBox's width, rounded up, from the root element alone", () => {
-    assert.equal(diagramWidth('<svg id="d" viewBox="-50.625 -21 905.25 571" width="100%"><g/></svg>'), 906);
-    assert.equal(diagramWidth('<svg viewBox="0,0,400,300">'), 400);
-    assert.equal(diagramWidth('<svg width="100%"><svg viewBox="0 0 10 10"/></svg>'), undefined);
-    assert.equal(diagramWidth('<svg viewBox="0 0 0 0">'), undefined);
-    assert.equal(diagramWidth("not markup"), undefined);
+describe("diagramSize", () => {
+  it("is the viewBox's width and height, from the root element alone", () => {
+    assert.deepEqual(diagramSize('<svg id="d" viewBox="-50.625 -21 905.25 571" width="100%"><g/></svg>'), { width: 905.25, height: 571 });
+    assert.deepEqual(diagramSize('<svg viewBox="0,0,400,300">'), { width: 400, height: 300 });
+    assert.equal(diagramSize('<svg width="100%"><svg viewBox="0 0 10 10"/></svg>'), undefined);
+    assert.equal(diagramSize('<svg viewBox="0 0 0 10">'), undefined);
+    assert.equal(diagramSize('<svg viewBox="0 0 10 0">'), undefined);
+    assert.equal(diagramSize("not markup"), undefined);
+  });
+});
+
+describe("diagramCanvas", () => {
+  it("is the hex colour the renderer paints the canvas with, and nothing else", () => {
+    const drawn = (fill: string) =>
+      `<svg id="d" viewBox="0 0 10 10"><g class="merman-theme-canvas" aria-hidden="true" pointer-events="none"><rect x="0" y="0" width="10" height="10" fill="${fill}"/></g><style></style></svg>`;
+    assert.equal(diagramCanvas(drawn("#111A28")), "#111A28");
+    assert.equal(diagramCanvas(drawn("#F6F8FB")), "#F6F8FB");
+    assert.equal(diagramCanvas(drawn("red;background:url(x)")), undefined, "only a hex colour goes into a style");
+    assert.equal(diagramCanvas('<svg viewBox="0 0 10 10"><rect fill="#fff"/></svg>'), undefined, "a rectangle of the drawing is not its canvas");
   });
 });
 

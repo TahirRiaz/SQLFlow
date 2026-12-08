@@ -38,6 +38,7 @@
     "src/features/chat/chatHandoff.ts",
     "src/features/chat/columnLineage.ts",
     "src/features/chat/diagramImage.ts",
+    "src/features/chat/diagramView.ts",
     "src/features/chat/explain.ts",
     "src/features/chat/queryResultPlan.ts",
     "src/features/lineage/dataLens.ts",
