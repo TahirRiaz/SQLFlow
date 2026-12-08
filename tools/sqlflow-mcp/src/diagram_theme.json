@@ -23,7 +23,7 @@
     "container_radius": 10,
     "stroke_width": 1.25,
     "connector_width": 1.5,
-    "edge_style": "curved",
+    "edge_style": "orthogonal",
     "marker_style": "stealth",
     "edge_label_bg": "auto",
     "elevation": "soft",

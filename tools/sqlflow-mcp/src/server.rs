@@ -470,6 +470,11 @@ pub struct RenderDiagramInput {
     /// `dark`, the default, or `light` when the person asks for a light diagram.
     #[serde(default)]
     pub appearance: Option<diagram::Appearance>,
+    /// How it is laid out: `shoal`, the default (layered, crossings reduced, groups kept together, edges at right
+    /// angles); `elk` for a large flowchart of nested groups, or when the person asks for it; `dagre`, Mermaid's classic
+    /// layout, when asked for. A `layout:` the Mermaid names in its own frontmatter wins.
+    #[serde(default)]
+    pub layout: Option<diagram::Layout>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1983,9 +1988,10 @@ impl SqlFlowMcp {
 it as SVG in the GUI's palette and the person sees the picture, never the Mermaid. Use it whenever the person asks for a \
 diagram, chart or picture, and when a flow's path, lineage, a sequence of calls, a record's states or a data model reads \
 better drawn. Never draw a diagram in text, ASCII art or SVG of your own. Types: flowchart, sequenceDiagram, \
-classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, C4Context, architecture-beta and more. Leave \
-colour to the theme (no classDef, style or theme directive); keep labels short and quote any with punctuation. A parse \
-error names the line: fix it and call again.",
+classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, C4Context, architecture-beta and more. Lay it \
+out to read: LR for flows and pipelines, TD for hierarchies, subgraphs for what belongs together, short labels (quote any \
+with punctuation). Leave colour to the theme (no classDef, style or theme directive). A parse error names the line: fix \
+it and call again.",
         meta = diagram::tool_meta()
     )]
     async fn render_diagram(
@@ -1999,9 +2005,10 @@ error names the line: fix it and call again.",
         };
         let files = if reach.file { self.diagrams.clone() } else { None };
         let appearance = input.appearance.unwrap_or_default();
+        let layout = input.layout.unwrap_or_default();
         // Laying out and drawing is CPU work that blocks, and so is saving the file: both run off the async runtime.
         let drawn = tokio::task::spawn_blocking(move || {
-            let drawn = diagram::render(&input.mermaid, input.title.as_deref(), appearance)?;
+            let drawn = diagram::render(&input.mermaid, input.title.as_deref(), appearance, layout)?;
             let saved = files.map(|files| {
                 files.save(&drawn).map_err(|e| format!("writing it in {} failed: {e}", files.folder().display()))
             });

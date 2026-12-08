@@ -31,8 +31,12 @@ base64 = "0.23.1"
 # Lays out the SQL a tool's answer carries (src/sql_format.rs); whitespace only, every token checked.
 sqlformat = "0.5.0"
 # Draws the Mermaid a model writes as SVG (src/diagram.rs), headless and checked against Mermaid's own output: every
-# diagram family with the Dagre and Cytoscape layouts. ELK and raster output are left out. It needs Rust 1.95.
-merman = { version = "0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-dagre", "layout-cytoscape"] }
+# diagram family, laid out by Shoal (merman's layered engine, the default), ELK (EPL-2.0 OR GPL-3.0-or-later) or
+# Dagre, with Cytoscape where Mermaid uses it. Raster output is left out. It needs Rust 1.95.
+merman = { version = "0.12.2", default-features = false, features = ["all-diagrams", "svg", "layout-shoal", "layout-elk", "layout-dagre", "layout-cytoscape"] }
+# Names the error merman answers when a diagram's type does not take the layout asked for (a mindmap keeps its own
+# tree), which src/diagram.rs answers by drawing it with the type's own. merman builds it already.
+merman-render = { version = "0.12.2", default-features = false }
 # HTTP serving mode (`sqlflow-mcp http`): hyper hosts rmcp's streamable HTTP service.
 # These stay in lockstep with the hyper stack reqwest already pulls in.
 http = "1.5.0"

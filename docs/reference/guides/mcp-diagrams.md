@@ -47,11 +47,12 @@ against Mermaid's own output. The Mermaid is the model's working form only; the 
 | `mermaid` | The whole diagram, its type on the first line (`flowchart LR`, `sequenceDiagram`, `erDiagram`, ...). At most 50,000 characters, Mermaid's own limit. Required. |
 | `title` | A short title shown above the diagram, which also names its saved file. One line, at most 120 characters. |
 | `appearance` | `dark` (the default) or `light`. |
+| `layout` | `shoal` (the default: merman's layered engine, crossings reduced, groups kept together, edges at right angles), `elk` (the Eclipse Layout Kernel, often clearest for a large flowchart of nested groups) or `dagre` (Mermaid's classic layout). A `layout:` the Mermaid names in its own frontmatter wins. A type that takes none of them (a mindmap's tree) is drawn with its own, and the result says so. |
 
 Every Mermaid diagram type merman draws is accepted: flowchart, sequence, class, state, entity relationship, Gantt,
 pie, mindmap, timeline, user journey, git graph, C4, architecture, block, quadrant, XY chart, Sankey, requirement,
-packet, radar, treemap, kanban and the rest. The Dagre and Cytoscape layouts are built in; Mermaid's ELK layout is
-not, and a diagram that asks for it (`layout: elk`) is drawn with the built-in ones.
+packet, radar, treemap, kanban and the rest. Shoal, ELK and Dagre lay them out (see `layout`), Cytoscape where Mermaid
+uses it, and every edge is drawn at right angles (the theme's `orthogonal` edge style).
 
 The tool reads nothing: no control plane, no catalog, no data. A diagram of the estate is drawn from what the other
 tools answered.

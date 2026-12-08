@@ -57,9 +57,18 @@ An independent benchmark (mermaid-rust-benchmark, November 2026) drew a complex 
 what one render may use, sanitizes labels and links, and reads no file and no network, which matters for input a model
 wrote. Mermaid itself (mermaid-cli) was not considered for the server: it needs a headless browser beside it.
 
-ELK, merman's one layout under another license (`EPL-2.0 OR GPL-3.0-or-later`), is left out; a diagram that asks for it
-is drawn with the built-in layouts. merman 0.12 needs Rust 1.95, which moved the MCP image's build stage
-(`Dockerfile.mcp`) up from 1.94.
+merman 0.12 needs Rust 1.95, which moved the MCP image's build stage (`Dockerfile.mcp`) up from 1.94.
+
+## Why Shoal lays them out
+
+The first version used Dagre, Mermaid's default, with curved edges. The same lineage flowchart, state diagram and ER
+diagram were then drawn with Dagre, ELK and Shoal (merman's layered engine), all with right-angle edges. Dagre stacked a
+left-to-right flowchart's groups vertically under crossing curves and left state labels floating off their edges. ELK
+drew the grouped flowchart best, but crowded the state diagram's edges and hid ER cardinality markers behind the boxes.
+Shoal drew the state and ER diagrams cleanest and the flowchart nearly as well as ELK, so it is the default; the tool's
+`layout` argument picks ELK or Dagre, and a layout the Mermaid names itself wins. ELK is licensed `EPL-2.0 OR
+GPL-3.0-or-later`, which fits SQLFlow's GPL-3.0-or-later. A type that takes none of them (a mindmap keeps its tree) is
+drawn with its own: merman refuses the layout with a typed error, and the server draws it again without one.
 
 ## Why the SVG reaches the client as a view's content
 

@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use merman::svg::SvgPipeline;
 use merman::theme::{Appearance as ThemeAppearance, ThemeDocument, ThemeSelection};
-use merman::{OperationControl, RenderError, Renderer, TerminalDiagnosticClass};
+use merman::{LayoutBackend, OperationControl, RenderError, Renderer, TerminalDiagnosticClass};
 use rmcp::model::{
     CallToolResult, ClientCapabilities, ContentBlock, MetaObject, ReadResourceResult, Resource, ResourceContents,
 };
@@ -85,6 +85,43 @@ impl Appearance {
     }
 }
 
+/// Which engine lays a diagram out. Compared on the same flowchart, state and ER diagrams, Shoal drew the state and ER
+/// diagrams most cleanly and the grouped flowchart nearly as well as ELK, so it is the default. A diagram that names a
+/// `layout:` in its own frontmatter keeps it, as Mermaid lets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    /// merman's layered engine: ranks, crossings reduced, groups kept together, edges at right angles. The default.
+    #[default]
+    Shoal,
+    /// The Eclipse Layout Kernel's layered engine, Mermaid's `layout: elk`: often the clearest for a large flowchart of
+    /// nested groups, with hops where edges cross.
+    Elk,
+    /// Mermaid's classic layout.
+    Dagre,
+}
+
+impl Layout {
+    const ALL: [Layout; 3] = [Layout::Shoal, Layout::Elk, Layout::Dagre];
+
+    /// The layout's name, as the tool's argument spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layout::Shoal => "shoal",
+            Layout::Elk => "elk",
+            Layout::Dagre => "dagre",
+        }
+    }
+
+    fn backend(self) -> LayoutBackend {
+        match self {
+            Layout::Shoal => LayoutBackend::Shoal,
+            Layout::Elk => LayoutBackend::Elk,
+            Layout::Dagre => LayoutBackend::Dagre,
+        }
+    }
+}
+
 /// A drawn diagram.
 #[derive(Clone, Debug)]
 pub struct Diagram {
@@ -95,8 +132,11 @@ pub struct Diagram {
     /// The title the caller gave, trimmed; none when it gave none.
     pub title: Option<String>,
     pub appearance: Appearance,
-    /// A key of the Mermaid and the appearance: the same diagram drawn twice has the same key, a different one another.
-    /// It names the SVG's ids and its saved file.
+    /// The layout that drew it (a layout the Mermaid names itself wins over it); none when the diagram's type takes only
+    /// its own, as a mindmap's tree.
+    pub layout: Option<Layout>,
+    /// A key of the Mermaid, the appearance and the layout: the same diagram drawn twice has the same key, a different
+    /// one another. It names the SVG's ids and its saved file.
     pub key: String,
     /// Whether the Mermaid sets colours of its own (`classDef`, `style`, `fill:`), which can hide text on the theme.
     pub sets_colours: bool,
@@ -162,32 +202,58 @@ impl fmt::Display for DiagramError {
 /// The two renderers, one per appearance, set up once: the theme document is read and checked the first time a
 /// diagram is drawn, not at every call.
 struct Renderers {
-    dark: Renderer,
-    light: Renderer,
+    /// One per appearance and layout, and one per appearance that sets none (each diagram type's own): merman takes the
+    /// layout engine as a renderer's default, not per request.
+    each: Vec<((Appearance, Option<Layout>), Renderer)>,
 }
 
 impl Renderers {
     fn build() -> Result<Self, String> {
         let document: ThemeDocument = serde_json::from_str(THEME_DOCUMENT)
             .map_err(|e| format!("the diagram theme (diagram_theme.json) is not a theme document: {e}"))?;
-        let renderer = |appearance: Appearance| -> Result<Renderer, String> {
-            let theme = ThemeSelection::document(document.clone(), Some(appearance.theme()))
-                .map_err(|e| format!("the diagram theme's {} appearance: {e}", appearance.name()))?;
-            Renderer::builder()
-                .with_native_theme(theme)
-                .with_svg_pipeline(SvgPipeline::resvg_safe())
-                .build()
-                .map_err(|e| format!("the {} diagram renderer: {e}", appearance.name()))
-        };
-        Ok(Renderers { dark: renderer(Appearance::Dark)?, light: renderer(Appearance::Light)? })
+        let mut each = Vec::new();
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            for layout in std::iter::once(None).chain(Layout::ALL.into_iter().map(Some)) {
+                let theme = ThemeSelection::document(document.clone(), Some(appearance.theme()))
+                    .map_err(|e| format!("the diagram theme's {} appearance: {e}", appearance.name()))?;
+                let builder = Renderer::builder().with_native_theme(theme).with_svg_pipeline(SvgPipeline::resvg_safe());
+                let builder = match layout {
+                    Some(layout) => builder.with_default_layout(layout.backend()),
+                    None => builder,
+                };
+                let renderer = builder.build().map_err(|e| {
+                    format!("the {} diagram renderer laid out by {}: {e}", appearance.name(), layout_name(layout))
+                })?;
+                each.push(((appearance, layout), renderer));
+            }
+        }
+        Ok(Renderers { each })
     }
 
-    fn get(&self, appearance: Appearance) -> &Renderer {
-        match appearance {
-            Appearance::Dark => &self.dark,
-            Appearance::Light => &self.light,
-        }
+    fn get(&self, appearance: Appearance, layout: Option<Layout>) -> Result<&Renderer, DiagramError> {
+        self.each
+            .iter()
+            .find(|(of, _)| *of == (appearance, layout))
+            .map(|(_, renderer)| renderer)
+            .ok_or_else(|| DiagramError::Failed {
+                message: format!("no {} renderer laid out by {} was set up", appearance.name(), layout_name(layout)),
+            })
     }
+}
+
+/// A layout's name, or what draws a diagram when none is set.
+fn layout_name(layout: Option<Layout>) -> &'static str {
+    layout.map_or("its type's own layout", Layout::name)
+}
+
+/// Whether merman refused the layout asked for because the diagram's type, or a construct in it, does not take it.
+fn layout_refused(error: &RenderError) -> bool {
+    matches!(
+        error,
+        RenderError::Svg(
+            merman_render::Error::UnsupportedLayoutBackend { .. } | merman_render::Error::UnsupportedLayoutConstruct { .. }
+        )
+    )
 }
 
 fn renderers() -> Result<&'static Renderers, DiagramError> {
@@ -198,9 +264,9 @@ fn renderers() -> Result<&'static Renderers, DiagramError> {
         .map_err(|message| DiagramError::Failed { message: message.clone() })
 }
 
-/// Draws `source` as SVG in `appearance`. It blocks while merman lays out and draws, so an async caller runs it on a
-/// blocking thread.
-pub fn render(source: &str, title: Option<&str>, appearance: Appearance) -> Result<Diagram, DiagramError> {
+/// Draws `source` as SVG in `appearance`, laid out by `layout` unless the Mermaid names a layout itself. It blocks while
+/// merman lays out and draws, so an async caller runs it on a blocking thread.
+pub fn render(source: &str, title: Option<&str>, appearance: Appearance, layout: Layout) -> Result<Diagram, DiagramError> {
     if source.trim().is_empty() {
         return Err(DiagramError::Empty);
     }
@@ -208,19 +274,27 @@ pub fn render(source: &str, title: Option<&str>, appearance: Appearance) -> Resu
     if chars > MAX_SOURCE_CHARS {
         return Err(DiagramError::TooLong { chars });
     }
-    let renderer = renderers()?.get(appearance);
-    let key = key_of(source, appearance);
-    let mut request = renderer.default_svg_request();
-    // Ids of their own, so two diagrams on one page never style each other's elements.
-    request.options.diagram_id = Some(format!("diagram-{key}"));
-    let control = OperationControl::new().with_deadline(RENDER_DEADLINE);
-    let output = renderer.render_svg_with(source, request, control).map_err(|e| error_of(source, e))?;
+    let renderers = renderers()?;
+    let key = key_of(source, appearance, layout);
+    let draw = |renderer: &Renderer| {
+        let mut request = renderer.default_svg_request();
+        // Ids of their own, so two diagrams on one page never style each other's elements.
+        request.options.diagram_id = Some(format!("diagram-{key}"));
+        renderer.render_svg_with(source, request, OperationControl::new().with_deadline(RENDER_DEADLINE))
+    };
+    // A type that does not take the layout asked for (a mindmap keeps its own tree) is drawn with its own.
+    let (drawn, laid_out_by) = match draw(renderers.get(appearance, Some(layout))?) {
+        Err(error) if layout_refused(&error) => (draw(renderers.get(appearance, None)?), None),
+        drawn => (drawn, Some(layout)),
+    };
+    let output = drawn.map_err(|e| error_of(source, e))?;
     let svg = output.svg().to_string();
     Ok(Diagram {
         kind: kind_of(&svg),
         svg,
         title: title.map(clean_title).filter(|t| !t.is_empty()),
         appearance,
+        layout: laid_out_by,
         key,
         sets_colours: sets_colours(source),
     })
@@ -292,9 +366,10 @@ fn clean_title(title: &str) -> String {
 }
 
 /// A stable key of `source` in `appearance`: 64-bit FNV-1a, as 16 hex digits.
-fn key_of(source: &str, appearance: Appearance) -> String {
+fn key_of(source: &str, appearance: Appearance, layout: Layout) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in appearance.name().bytes().chain(std::iter::once(b'\n')).chain(source.bytes()) {
+    let settings = format!("{}\n{}\n", appearance.name(), layout.name());
+    for byte in settings.bytes().chain(source.bytes()) {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -457,6 +532,7 @@ pub fn answer(diagram: &Diagram, shown: bool, saved: Option<Result<&Path, String
             "svg": diagram.svg,
             "kind": diagram.kind,
             "appearance": diagram.appearance.name(),
+            "layout": layout_name(diagram.layout),
         });
         if let Some(title) = &diagram.title {
             content["title"] = Value::String(title.clone());
@@ -554,7 +630,7 @@ mod tests {
 
     #[test]
     fn a_flowchart_is_drawn_as_portable_svg_in_the_dark_palette_by_default() {
-        let diagram = render(FLOW, Some("  Where the  files go "), Appearance::default()).expect("drawn");
+        let diagram = render(FLOW, Some("  Where the  files go "), Appearance::default(), Layout::default()).expect("drawn");
         assert!(diagram.svg.starts_with("<svg"), "{}", &diagram.svg[..80]);
         assert!(!diagram.svg.contains("<foreignObject"), "portable SVG carries no HTML");
         assert!(!diagram.svg.contains("<script"), "portable SVG carries no script");
@@ -568,25 +644,69 @@ mod tests {
 
     #[test]
     fn light_is_drawn_on_the_light_canvas_under_a_key_of_its_own() {
-        let dark = render(FLOW, None, Appearance::Dark).expect("dark");
-        let light = render(FLOW, None, Appearance::Light).expect("light");
+        let dark = render(FLOW, None, Appearance::Dark, Layout::default()).expect("dark");
+        let light = render(FLOW, None, Appearance::Light, Layout::default()).expect("light");
         assert!(light.svg.contains("#F6F8FB") && !light.svg.contains("#111A28"));
         assert_ne!(dark.key, light.key);
-        assert_eq!(dark.key, render(FLOW, None, Appearance::Dark).expect("again").key, "the same diagram, the same key");
+        assert_eq!(dark.key, render(FLOW, None, Appearance::Dark, Layout::default()).expect("again").key, "the same diagram, the same key");
     }
 
     #[test]
     fn a_theme_directive_in_the_mermaid_does_not_override_the_palette() {
         let source = "%%{init: {\"theme\": \"forest\"}}%%\nflowchart LR\n  A --> B\n";
-        let diagram = render(source, None, Appearance::Dark).expect("drawn");
+        let diagram = render(source, None, Appearance::Dark, Layout::default()).expect("drawn");
         assert!(diagram.svg.contains("#111A28"), "the dark canvas, whatever theme the Mermaid names");
     }
 
+    /// A grouped flowchart with fan-in and a back edge, where the layouts differ most.
+    const GROUPED: &str = "flowchart LR\n  subgraph Sources\n    a[Orders CSV]\n    b[Customers API]\n  end\n  \
+subgraph Flows\n    p[pre] --> i[ing] --> o[report]\n  end\n  a --> p\n  b --> p\n  o --> l[(Warehouse)]\n  l -. trace .-> a\n";
+
     #[test]
-    fn a_diagram_that_asks_for_the_elk_layout_the_build_leaves_out_is_still_drawn() {
-        let source = "---\nconfig:\n  layout: elk\n---\nflowchart LR\n  A --> B\n";
-        let diagram = render(source, None, Appearance::Dark).expect("drawn with a built-in layout");
-        assert!(diagram.svg.starts_with("<svg") && diagram.kind == "flowchart", "{}", diagram.kind);
+    fn each_layout_draws_the_diagram_its_own_way_shoal_by_default() {
+        assert_eq!(Layout::default(), Layout::Shoal);
+        let drawn: Vec<(Layout, Diagram)> = Layout::ALL
+            .iter()
+            .map(|layout| {
+                (*layout, render(GROUPED, None, Appearance::Dark, *layout).unwrap_or_else(|e| panic!("{}: {e}", layout.name())))
+            })
+            .collect();
+        for (i, (layout, a)) in drawn.iter().enumerate() {
+            assert_eq!(a.layout, Some(*layout), "a flowchart takes every layout");
+            assert!(a.svg.starts_with("<svg") && !a.svg.contains("<foreignObject"), "{}", layout.name());
+            for (other, b) in &drawn[i + 1..] {
+                assert_ne!(a.svg, b.svg, "{} and {} draw it alike", layout.name(), other.name());
+                assert_ne!(a.key, b.key, "{} and {} share a key, so a saved file", layout.name(), other.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_type_that_does_not_take_the_layout_is_drawn_with_its_own() {
+        let mindmap = "mindmap\n  root((Estate))\n    Flows\n    Runs\n";
+        for layout in Layout::ALL {
+            let drawn = render(mindmap, None, Appearance::Dark, layout).unwrap_or_else(|e| panic!("{}: {e}", layout.name()));
+            assert_eq!(drawn.kind, "mindmap");
+            if drawn.layout.is_none() {
+                let answered = answer(&drawn, true, None);
+                assert_eq!(answered.structured_content.expect("content")["layout"], json!("its type's own layout"));
+            }
+        }
+        let shoal = render(mindmap, None, Appearance::Dark, Layout::Shoal).expect("drawn");
+        assert_eq!(shoal.layout, None, "a mindmap keeps its own tree");
+    }
+
+    #[test]
+    fn a_layout_the_mermaid_names_itself_wins() {
+        let named = format!("---\nconfig:\n  layout: elk\n---\n{GROUPED}");
+        let by_frontmatter = render(&named, None, Appearance::Dark, Layout::Shoal).expect("drawn");
+        let by_argument = render(&named, None, Appearance::Dark, Layout::Elk).expect("drawn");
+        let strip_ids = |svg: &str, key: &str| svg.replace(&format!("diagram-{key}"), "diagram");
+        assert_eq!(
+            strip_ids(&by_frontmatter.svg, &by_frontmatter.key),
+            strip_ids(&by_argument.svg, &by_argument.key),
+            "a diagram that names elk is laid out by elk whatever the argument"
+        );
     }
 
     #[test]
@@ -601,14 +721,14 @@ mod tests {
             "mindmap\n  root((Estate))\n    Flows\n    Runs\n",
             "architecture-beta\n  service db(database)[Catalog]\n  service api(server)[API]\n  db:L -- R:api\n",
         ] {
-            let diagram = render(source, None, Appearance::Dark).unwrap_or_else(|e| panic!("{source}\n{e}"));
+            let diagram = render(source, None, Appearance::Dark, Layout::default()).unwrap_or_else(|e| panic!("{source}\n{e}"));
             assert!(diagram.svg.starts_with("<svg") && !diagram.svg.contains("<foreignObject"), "{source}");
         }
     }
 
     #[test]
     fn a_parse_error_names_its_line_and_column() {
-        let error = render("flowchart LR\n  A[Start --> B\n", None, Appearance::Dark).expect_err("unterminated");
+        let error = render("flowchart LR\n  A[Start --> B\n", None, Appearance::Dark, Layout::default()).expect_err("unterminated");
         let DiagramError::Parse { message, at } = &error else { panic!("{error:?}") };
         assert!(message.contains("Unterminated node label"), "{message}");
         assert_eq!(at, &Some((2, 4, "  A[Start --> B".to_string())));
@@ -618,12 +738,12 @@ mod tests {
 
     #[test]
     fn what_is_not_a_diagram_is_refused_with_what_would_be() {
-        assert_eq!(render("  \n", None, Appearance::Dark).unwrap_err(), DiagramError::Empty);
-        let unknown = render("flowchar LR\n  A --> B\n", None, Appearance::Dark).unwrap_err();
+        assert_eq!(render("  \n", None, Appearance::Dark, Layout::default()).unwrap_err(), DiagramError::Empty);
+        let unknown = render("flowchar LR\n  A --> B\n", None, Appearance::Dark, Layout::default()).unwrap_err();
         assert_eq!(unknown, DiagramError::NoDiagram);
         assert!(unknown.to_string().contains("sequenceDiagram"));
         let long = format!("flowchart LR\n{}", "  A --> B\n".repeat(MAX_SOURCE_CHARS / 10 + 1));
-        assert!(matches!(render(&long, None, Appearance::Dark), Err(DiagramError::TooLong { .. })));
+        assert!(matches!(render(&long, None, Appearance::Dark, Layout::default()), Err(DiagramError::TooLong { .. })));
     }
 
     #[test]
@@ -640,7 +760,7 @@ mod tests {
         assert!(sets_colours("flowchart LR\n  A --> B\n  classDef hot fill:#f00\n"));
         assert!(sets_colours("flowchart LR\n  A --> B\n  style A stroke:#333\n"));
         assert!(!sets_colours(FLOW));
-        let diagram = render("flowchart LR\n  A --> B\n  style A fill:#e8f1fb\n", None, Appearance::Dark).expect("drawn");
+        let diagram = render("flowchart LR\n  A --> B\n  style A fill:#e8f1fb\n", None, Appearance::Dark, Layout::default()).expect("drawn");
         let answered = answer(&diagram, true, None);
         assert!(text_of(&answered).contains("leave colour out"), "{}", text_of(&answered));
     }
@@ -659,7 +779,7 @@ mod tests {
 
     #[test]
     fn a_client_that_shows_views_gets_the_svg_and_the_model_only_what_was_drawn() {
-        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark).expect("drawn");
+        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark, Layout::default()).expect("drawn");
         let shown = answer(&diagram, true, Some(Ok(Path::new("/tmp/delivery-path.svg"))));
         assert_ne!(shown.is_error, Some(true));
         let content = shown.structured_content.as_ref().expect("the view's content");
@@ -713,7 +833,7 @@ mod tests {
     fn saved_diagrams_are_named_by_title_and_key_and_bounded() {
         let folder = temp_folder("save");
         let files = DiagramFiles::new(folder.clone());
-        let diagram = render(FLOW, Some("Where the files go!"), Appearance::Dark).expect("drawn");
+        let diagram = render(FLOW, Some("Where the files go!"), Appearance::Dark, Layout::default()).expect("drawn");
         let path = files.save(&diagram).expect("saved");
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(format!("where-the-files-go-{}.svg", diagram.key).as_str()));
         assert_eq!(std::fs::read_to_string(&path).expect("read back"), diagram.svg);
@@ -759,7 +879,7 @@ mod tests {
 
     #[test]
     fn a_drawing_stored_for_the_chat_is_answered_with_the_block_that_places_it() {
-        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark).expect("drawn");
+        let diagram = render(FLOW, Some("Delivery path"), Appearance::Dark, Layout::default()).expect("drawn");
         let body = chat_body(&diagram);
         assert_eq!((body["kind"].clone(), body["title"].clone()), (json!("flowchart"), json!("Delivery path")));
         assert_eq!(body["svg"].as_str(), Some(diagram.svg.as_str()));

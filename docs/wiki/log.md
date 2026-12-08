@@ -464,6 +464,12 @@ stores what it draws there (`ChatEndpoints`, `ChatDiagram`), and the chat draws 
 (`DiagramEmbed.tsx`). It records the first version's mistake: the provider's MCP Apps support was taken for the
 person's. What was built is documented in `guide-mcp-diagrams` and `guide-chat-assistant`.
 
+## [2026-12-08] ingest | Why Shoal lays out the diagrams render_diagram draws
+
+Updated [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+with the layout comparison (Dagre, ELK and Shoal on a lineage flowchart, a state diagram and an ER diagram), why Shoal
+is the default with ELK and Dagre on request, and how a type that refuses a layout is drawn with its own (`diagram.rs`).
+
 ## [2026-12-10] ingest | A flow keeps its procedures, functions and views in .sql files beside it
 
 Added [A flow keeps its procedures, functions and views in .sql files beside it](decisions/sql-modules-kept-in-the-repository.md):
