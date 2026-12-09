@@ -62,7 +62,7 @@
          JwtBearer only declares an OpenIdConnect floor (8.0.1); transitive pinning lifts it to the version below,
          so the whole Microsoft.IdentityModel.* stack resolves to that single version. -->
     <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.25.0" />
     <!-- Cronos: standard-cron parsing with correct time-zone / DST handling, for the control-plane scheduler. -->
     <PackageVersion Include="Cronos" Version="0.13.0" />
     <!-- The control plane's notification email channel: MailKit is the maintained, fully-async SMTP client the
