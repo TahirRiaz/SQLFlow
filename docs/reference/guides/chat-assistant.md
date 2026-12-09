@@ -164,6 +164,10 @@ GUI /chat -> control plane POST /api/v1/chat/ask (SSE stream)
 
 Conversations persist in the catalog (`ChatConversation` / `ChatMessage`, and `ChatDiagram` for the diagrams drawn in them): the transcript is the durable record, provider-side conversation state is only a cache of it, so a control-plane restart or a re-opened browser loses nothing. Deleting a conversation deletes its messages and diagrams; conversations are strictly per-user.
 
+## When the provider fails
+
+A Foundry or OpenAI failure that passes does not fail the question (`ResponsesApiGateway`). Before the answer starts, a throttle or a server error (429, 500, 502, 503 or 504) and a request that got no answer are sent again, up to four times, after the provider's `Retry-After` or a backoff of 2, 4, 8 and 16 seconds; any other status (a 400, 401 or 501) fails at once. A stream that breaks before `response.completed` (the connection cut, the stream closed early, or the provider's own `server_error`) is run again on the same terms, but only while nothing has reached the chat: once a tool call or answer text has, a second run could repeat what the first one did, so the question fails with the provider's error and says it was not retried. Any other error the stream reports (an `invalid_request_error`) is final and is shown by its message alone. Each retry is logged as a warning with the status or reason, the attempt and the wait, never the bearer or the request body.
+
 ## Links in answers
 
 Answers are navigational: when the assistant names a table, flow, run, schedule, or report, it links the name to that thing's page in the workbench, and a table also gets a link to its lineage graph. The links are not composed by the model. Every online MCP tool result carries a `links` object on each row, built by the MCP server from the identity the row already had:

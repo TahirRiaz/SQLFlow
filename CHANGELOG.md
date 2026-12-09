@@ -241,6 +241,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit set for the SQL statements carries over ([Maintenance](docs/reference/concepts/maintenance.md)).
 
 ### Fixed
+- The chat assistant failed a question at Azure AI Foundry's first transient failure, even when Foundry's own message
+  asked the caller to retry: only a 429 or a 503 before the answer started was sent again. The Foundry and OpenAI
+  gateway now also retries a 500, 502 or 504 and a request that got no answer, and runs a stream again that broke before
+  it completed (cut, closed early, or a streamed `server_error`) while nothing has reached the chat; after a tool call or
+  answer text it fails and says why it was not retried. A streamed error shows its message instead of the whole event
+  ([When the provider fails](docs/reference/guides/chat-assistant.md#when-the-provider-fails)).
 - The language server painted every key as a `property` semantic token over the YAML grammar's colour, which most
   themes colour as a variable or not at all, and sent no tokens while a line was half typed, so a document's colours
   came and went in VS Code. It sends only an enum value its key allows. A YAML syntax error is marked on its whole line
