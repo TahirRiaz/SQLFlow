@@ -30,6 +30,7 @@ internal sealed class IngestionYaml
     /// <see cref="TransformYaml"/>): inference + authored per-column transforms + the view toggle.</summary>
     public TransformYaml? Transform { get; set; }
 
+    public List<string>? SqlModules { get; set; }
     public string? PreProcess { get; set; }
     public string? PostProcess { get; set; }
     public string? PreInvoke { get; set; }

@@ -72,6 +72,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **SQL modules kept in the repository.** A file flow, an ingestion flow and a stored-procedure flow take
+  `sqlModules:`, a list of `.sql` files beside the document, each defining one procedure, function or view (in any
+  layout, as SQL Server Management Studio scripts it, without its `USE`). Every run keeps them on the flow's own
+  target: a missing one is created, one the database holds with another definition is replaced with `CREATE OR ALTER`
+  (the replaced definition kept in the run's SQL trace, and a warning logged), one it already holds is left alone. A
+  procedure is deployed before the pre-process hook that calls it; an ingestion flow's view over its target once the
+  target exists. `validate` reads and checks the files, lineage reads the modules' bodies offline, and editing a file
+  changes the flow in the catalog ([SQL modules](docs/reference/flow/sql-modules.md)).
 - `sqlflow validate --stdio` validates each document an editor sends on standard input, one JSON request per line, as
   `validate` validates a file of an estate, from the text the editor holds and as the file at the path it gives, and
   answers each on standard output with the loader's sentences and, for a YAML error, their line and column. The

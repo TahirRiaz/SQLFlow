@@ -83,6 +83,10 @@ to narrow a search to one kind of page.
   why a GitHub workflow federates instead of holding a token, why its credential is fenced rather than scoped, why a
   request is a durable row the caller follows, why the synced commit must contain the merge, and why the answer goes to
   the job instead of back to GitHub.
+- [A flow keeps its procedures, functions and views in .sql files beside it](decisions/sql-modules-kept-in-the-repository.md) -
+  why `sqlModules` takes files only and deploys to the flow's own target, why a run compares with `sys.sql_modules`
+  instead of a marker, why the repository wins with a warning, why nothing is dropped, and why such a flow runs from
+  its commit's checkout.
 - [Landing is string-first](decisions/string-first-landing.md) - why every non-Parquet source lands
   as strings and typing is deferred, and what the alternative would have cost.
 - [A report's model entity becomes a warehouse object](decisions/powerbi-model-entity-resolution.md) -

@@ -9,6 +9,7 @@ using SqlFlow.Core.Ingestion;
 using SqlFlow.Core.Model;
 using SqlFlow.Core.Runs;
 using SqlFlow.Core.Secrets;
+using SqlFlow.Core.SqlModules;
 
 namespace SqlFlow.Core.Engine;
 
@@ -29,6 +30,7 @@ public sealed class FlowRunner
     private readonly IBulkLoader _loader;
     private readonly IIndexManager _indexManager;
     private readonly IDesiredIndexManager _desiredIndexManager;
+    private readonly ISqlModuleDeployer _sqlModules;
     private readonly IIncrementalProbe _incrementalProbe;
     private readonly IStateStore _state;
     private readonly IFlowEventSink _events;
@@ -45,6 +47,7 @@ public sealed class FlowRunner
         IBulkLoader loader,
         IIndexManager indexManager,
         IDesiredIndexManager desiredIndexManager,
+        ISqlModuleDeployer sqlModules,
         IIncrementalProbe incrementalProbe,
         IStateStore state,
         IFlowEventSink events,
@@ -61,6 +64,7 @@ public sealed class FlowRunner
         _loader = loader;
         _indexManager = indexManager;
         _desiredIndexManager = desiredIndexManager;
+        _sqlModules = sqlModules;
         _incrementalProbe = incrementalProbe;
         _state = state;
         _events = events;
@@ -173,6 +177,38 @@ public sealed class FlowRunner
             executingSequence = 0;
         }
 
+        // Deploy the flow's SQL modules (sqlModules) on the target, each only when the database lacks it or holds another
+        // definition. The deployer traces every statement just before it runs, so a failure blames the statement in flight.
+        async Task DeployModulesAsync(string cs)
+        {
+            var modules = SqlModuleFile.Loaded(flow.SqlModules);
+            if (modules.Count == 0)
+            {
+                return;
+            }
+
+            void TraceModule(string step, string sql)
+            {
+                Trace(step, sql);
+                executingSequence = step == SqlModuleDeployment.DeployStep ? trace.Count : 0;
+            }
+
+            var deployed = await StageAsync("target.modules", context,
+                () => _sqlModules.DeployAsync(cs, null, modules, TraceModule, ct), d => d.Count).ConfigureAwait(false);
+            executingSequence = 0;
+            foreach (var deployment in deployed)
+            {
+                Emit(context, deployment.Message,
+                    deployment.Outcome switch
+                    {
+                        SqlModuleOutcome.Replaced => FlowEventLevel.Warning,
+                        SqlModuleOutcome.Created => FlowEventLevel.Info,
+                        _ => FlowEventLevel.Debug,
+                    },
+                    "target.modules");
+            }
+        }
+
         // Rebuild the typed transformation view over the landed table (the V2 post-process downstream chained flows read
         // for correct data types): introspect, infer, resolve, then trace-then-execute so a failure stamps the exact view
         // statement and the live sink sees it before it runs.
@@ -260,6 +296,10 @@ public sealed class FlowRunner
             var tableIsNew = plan.Actual is null;
 
             await RunDdlAsync("schema.apply-ddl", plan.DdlStatements).ConfigureAwait(false);
+
+            // The target and its schema exist from here, so every module can be created (a view over the target too), and
+            // the pre-process hook that follows can call them.
+            await DeployModulesAsync(connectionString).ConfigureAwait(false);
 
             await RunDdlAsync("target.preprocess", flow.PreProcess).ConfigureAwait(false);
 

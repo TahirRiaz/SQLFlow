@@ -1,0 +1,25 @@
+# SQLFlow pipeline - a stored-procedure flow that defines the procedure it runs.
+#
+# The procedure lives in sql/ beside this file, so it moves to every environment with the flow: each run
+# creates it when the database lacks it, replaces it (CREATE OR ALTER) when the database holds another
+# definition, and leaves it alone when the database already holds this one. Nothing is created by hand.
+#
+#   sqlflow validate refresh-order-totals.flow.yaml   # reads and checks sql/dbo.usp_RefreshOrderTotals.sql too
+#   sqlflow run      refresh-order-totals.flow.yaml   # deploys the procedure if needed, then EXECs it
+
+flowType: sp
+name: refresh-order-totals
+description: Rebuilds dbo.OrderTotals from dbo.Orders with a procedure kept in this repository.
+
+connections:
+  dwh: ${env:SQLFLOW_DW}
+
+# Each entry is a .sql file relative to this document's folder. A file holds one procedure, function or
+# view; it is created in the procedure's database (DW below), before the parameters resolve and the
+# procedure runs.
+sqlModules:
+  - sql/dbo.usp_RefreshOrderTotals.sql
+
+procedure:
+  server: dwh
+  object: DW.dbo.usp_RefreshOrderTotals

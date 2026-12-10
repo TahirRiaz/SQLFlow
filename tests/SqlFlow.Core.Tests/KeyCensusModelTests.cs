@@ -63,7 +63,7 @@ public sealed class KeyCensusModelTests
         ],
     };
 
-    private static readonly string[] SharedBlocks = ["connections", "invokes", "servicePrincipals", "preProcess", "postProcess", "preInvoke", "postInvoke"];
+    private static readonly string[] SharedBlocks = ["connections", "invokes", "servicePrincipals", "preProcess", "postProcess", "preInvoke", "postInvoke", "sqlModules"];
 
     public static TheoryData<string> KindNames => new(Kinds.Keys);
 

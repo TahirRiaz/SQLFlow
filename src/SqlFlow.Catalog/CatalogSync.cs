@@ -661,7 +661,6 @@ public sealed class CatalogSync
             // Redact before anything is stored or hashed, so no credential ever rests in the catalog and change
             // detection runs on the safe form. Clean reference-only YAML passes through unchanged.
             var yaml = SecretHygiene.RedactedMessage(rawYaml);
-            var hash = CatalogProjection.Hash(yaml);
 
             // ONE parse serves both the queryable definition JSON and the declared-column projection. A document
             // that fails to parse still lands as a pipeline row (the YAML text is the source of truth), just
@@ -678,6 +677,8 @@ public sealed class CatalogSync
                 // FlowValidationException derives from SqlFlowException, so a malformed document is caught here too.
                 warnings.Add($"'{fullPath}' could not be parsed for the catalog definition ({SecretHygiene.RedactedMessage(ex)}); stored without it.");
             }
+
+            var hash = PipelineContentHash(yaml, document, fullPath, warnings);
 
             pipelines.Add(new PreparedPipeline
             {
@@ -3467,6 +3468,44 @@ public sealed class CatalogSync
     /// <summary>Serializes an already-parsed flow document into the queryable, secret-redacted definition JSON.
     /// A serialization failure degrades to an empty definition with a warning (the definition is an enrichment,
     /// never a reason to fail the sync).</summary>
+    /// <summary>
+    /// The content hash a pipeline row keeps to tell whether its flow changed: the SHA-256 of the (redacted) YAML, or, for
+    /// a flow that lists SQL module files (<c>sqlModules:</c>), of the YAML followed by each file's path and the digest of
+    /// its bytes. A module file is part of the flow, so editing only the <c>.sql</c> changes the flow; a flow that lists
+    /// none keeps the hash it always had. A file that is missing or unreadable enters the hash as such (and is warned),
+    /// so the flow changes again once it is there.
+    /// </summary>
+    internal static string PipelineContentHash(string yaml, FlowDocument? document, string fullPath, List<string> warnings)
+    {
+        if (document is null || document.SqlModules.Count == 0)
+        {
+            return CatalogProjection.Hash(yaml);
+        }
+
+        var content = new System.Text.StringBuilder(yaml);
+        foreach (var module in document.SqlModules)
+        {
+            string digest;
+            try
+            {
+                digest = SqlFlow.SqlServer.SqlModules.SqlModuleFiles.Digest(fullPath, module.Path);
+                if (digest == "missing")
+                {
+                    warnings.Add($"'{fullPath}': sqlModules names '{module.Path}', which is not there; a run of the flow will refuse it.");
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                warnings.Add($"'{fullPath}': sqlModules file '{module.Path}' could not be read ({SecretHygiene.RedactedMessage(ex)}).");
+                digest = "unreadable";
+            }
+
+            content.Append('\n').Append("sqlModule ").Append(module.Path).Append(' ').Append(digest);
+        }
+
+        return CatalogProjection.Hash(content.ToString());
+    }
+
     private static string SerializeDefinition(FlowDocument document, string fullPath, List<string> warnings)
     {
         try

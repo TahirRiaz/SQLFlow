@@ -2,6 +2,7 @@ using SqlFlow.Core.Copy;
 using SqlFlow.Core.Export;
 using SqlFlow.Core.Model;
 using SqlFlow.Core.Secrets;
+using SqlFlow.SqlServer.SqlModules;
 using SqlFlow.Yaml;
 
 namespace SqlFlow.Execution;
@@ -13,9 +14,10 @@ namespace SqlFlow.Execution;
 public static class DocumentLoader
 {
     /// <summary>Loads any flow document, applying the file-relative path fixups: a file flow's source location
-    /// and an export flow's target path resolve against the document's directory (ingestion and stored-procedure
-    /// flows carry no file path, so they pass through unchanged). Every load also runs the secret-hygiene
-    /// check, so an embedded credential warns on validate AND run, before it reaches a commit. The warning is
+    /// and an export flow's target path resolve against the document's directory, and the <c>.sql</c> files a file,
+    /// ingestion or stored-procedure flow lists under <c>sqlModules:</c> are read from beside it and checked. Every
+    /// load also runs the secret-hygiene check, so an embedded credential warns on validate AND run, before it reaches a
+    /// commit. The warning is
     /// surfaced through <paramref name="onSecretWarning"/>; a null sink loads silently.</summary>
     public static FlowDocument Load(YamlDocumentLoader documents, string file, Action<string>? onSecretWarning = null)
     {
@@ -35,12 +37,33 @@ public static class DocumentLoader
         return Prepare(documents.Parse(yaml, file), file, onSecretWarning);
     }
 
-    /// <summary>The file-relative fixups and the secret-hygiene check every load applies to a parsed document.</summary>
+    /// <summary>The file-relative fixups and the secret-hygiene check every load applies to a parsed document, and the
+    /// reading of its SQL module files (<c>sqlModules:</c>): each is read beside the document and checked to be one
+    /// procedure, function or view, so validate refuses a file a run would refuse, and a run deploys exactly what was
+    /// checked.</summary>
+    /// <exception cref="SqlFlow.Core.FlowValidationException">A module file is missing, unreadable, or not one module.</exception>
     private static FlowDocument Prepare(FlowDocument parsed, string file, Action<string>? onSecretWarning)
     {
         var document = parsed switch
         {
-            FileFlowDocument doc => new FileFlowDocument { Flow = ResolveRelativeLocation(doc.Flow, file) },
+            FileFlowDocument doc => doc with
+            {
+                Flow = ResolveRelativeLocation(doc.Flow, file) with { SqlModules = SqlModuleFiles.Load(doc.Flow.SqlModules, file) },
+            },
+            IngestionFlowDocument { Document.Flow.SqlModules.Count: > 0 } doc => doc with
+            {
+                Document = doc.Document with
+                {
+                    Flow = doc.Document.Flow with { SqlModules = SqlModuleFiles.Load(doc.Document.Flow.SqlModules, file) },
+                },
+            },
+            StoredProcedureFlowDocument { Document.Flow.SqlModules.Count: > 0 } doc => doc with
+            {
+                Document = doc.Document with
+                {
+                    Flow = doc.Document.Flow with { SqlModules = SqlModuleFiles.Load(doc.Document.Flow.SqlModules, file) },
+                },
+            },
             ExportFlowDocument doc => new ExportFlowDocument { Document = ResolveRelativeExportPath(doc.Document, file) },
             TranslateFlowDocument doc => new TranslateFlowDocument { Document = ResolveRelativeTranslatePath(doc.Document, file) },
             CopyFlowDocument doc => doc with { Flow = ResolveRelativeCopyLocations(doc.Flow, file) },

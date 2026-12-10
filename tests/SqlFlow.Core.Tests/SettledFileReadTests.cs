@@ -104,6 +104,7 @@ public sealed class SettledFileReadTests
         new FakeLoader(),
         new FakeIndexManager(),
         new FakeDesiredIndexManager(),
+        new SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer(),
         new FakeIncrementalProbe(),
         new NullStateStore(),
         events ?? NullFlowEventSink.Instance,

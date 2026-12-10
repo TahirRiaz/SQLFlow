@@ -3,6 +3,7 @@ using SqlFlow.Core.Connections;
 using SqlFlow.Core.Identity;
 using SqlFlow.Core.Ingestion;
 using SqlFlow.Core.Runs;
+using SqlFlow.Core.SqlModules;
 
 namespace SqlFlow.Yaml;
 
@@ -242,6 +243,60 @@ internal static class YamlDocumentParts
         => BitConverter.ToInt32(FlowIdentity.FromName(name).ToByteArray(), 0) & 0x7FFFFFFF;
 
     public static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+    /// <summary>
+    /// Maps a document's <c>sqlModules:</c> list: each entry names a <c>.sql</c> file relative to the document's folder
+    /// and inside it, so the file is in the same repository and travels with the flow to every environment. A blank
+    /// entry, an absolute or drive path, a URL, a <c>${...}</c> reference, a <c>..</c> segment, a file that is not
+    /// <c>.sql</c> and a file listed twice are refused. Backslashes become <c>/</c> and <c>.</c> segments drop, so a
+    /// path written on Windows resolves the same on a Linux node. The files themselves are read when the document is
+    /// loaded to run or validate (<c>DocumentLoader.Load</c>).
+    /// </summary>
+    public static IReadOnlyList<SqlModuleFile> MapSqlModules(List<string>? items, string source)
+    {
+        if (items is null || items.Count == 0)
+        {
+            return [];
+        }
+
+        var files = new List<SqlModuleFile>(items.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var raw = items[i]?.Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                throw new FlowValidationException($"{source}: 'sqlModules[{i}]' is blank; name a .sql file in the document's folder.");
+            }
+
+            var segments = raw.Replace('\\', '/').Split('/');
+            if (raw.Contains("${", StringComparison.Ordinal)
+                || raw.Contains(':', StringComparison.Ordinal)
+                || raw.StartsWith('/')
+                || raw.StartsWith('\\')
+                || segments.Any(s => s == ".."))
+            {
+                throw new FlowValidationException(
+                    $"{source}: 'sqlModules[{i}]' is '{raw}'; it must be a path relative to the document's folder and inside " +
+                    "it (no '..', drive, URL or reference), so the file is in the repository with the flow.");
+            }
+
+            var path = string.Join('/', segments.Where(s => s.Length > 0 && s != "."));
+            if (!path.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) || path.Length == ".sql".Length)
+            {
+                throw new FlowValidationException($"{source}: 'sqlModules[{i}]' is '{raw}', which does not name a .sql file.");
+            }
+
+            if (!seen.Add(path))
+            {
+                throw new FlowValidationException($"{source}: 'sqlModules' lists '{raw}' more than once.");
+            }
+
+            files.Add(new SqlModuleFile { Path = path });
+        }
+
+        return files;
+    }
 
     /// <summary>Normalizes a schema-name list (the schema filters of an scm or sch flow): blanks dropped, each name
     /// trimmed and unbracketed, and duplicates removed case-insensitively, since both consumers compare schema names

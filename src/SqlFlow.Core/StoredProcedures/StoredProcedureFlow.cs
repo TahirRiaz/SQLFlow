@@ -1,4 +1,5 @@
 using SqlFlow.Core.Ingestion;
+using SqlFlow.Core.SqlModules;
 
 namespace SqlFlow.Core.StoredProcedures;
 
@@ -30,6 +31,11 @@ public sealed record StoredProcedureFlow
     /// <summary>The input parameters bound to the procedure (legacy flw.Parameter), in declaration order.
     /// Empty for a procedure that takes none, which is the common case.</summary>
     public IReadOnlyList<StoredProcedureParameter> Parameters { get; init; } = [];
+
+    /// <summary>The procedures, functions and views the flow keeps in its procedure's database, each from a <c>.sql</c>
+    /// file beside the document (the <c>sqlModules:</c> list), deployed before the parameters resolve and the procedure
+    /// runs. The procedure the flow executes may be one of them.</summary>
+    public IReadOnlyList<SqlModuleFile> SqlModules { get; init; } = [];
 
     public bool OnErrorResume { get; init; } = true;     // OnErrorResume (default true)
 

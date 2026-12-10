@@ -1067,6 +1067,14 @@
       "type": "string",
       "description": "One or more CREATE INDEX statements. Built when the table is created; an existing table's indexes are disabled/rebuilt around the load instead."
     },
+    "sqlModules": {
+      "type": "array",
+      "description": "The .sql files beside the document (relative to its folder, inside it), each defining one procedure, function or view the flow keeps on its target: created when missing, replaced with CREATE OR ALTER when the database holds another definition, left alone when it holds this one. Deployed after the schema DDL and before preProcess.",
+      "items": {
+        "type": "string",
+        "pattern": "^(?!.*\\.\\.)(?![/\\\\])[^:]*\\.[sS][qQ][lL]$"
+      }
+    },
     "preProcess": {
       "type": "array",
       "description": "SQL run on the target before the load (statements or EXEC a procedure).",

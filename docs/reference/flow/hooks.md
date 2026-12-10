@@ -14,6 +14,7 @@ keywords:
   - invokes
 yamlPath: preProcess / postProcess / desiredIndexes / preInvoke / postInvoke
 related:
+  - flow-sql-modules
   - flow-inv
   - flow-load
   - flow-ing
@@ -42,6 +43,8 @@ Hooks let a flow run your own SQL on the target around the load, declare the ind
 
 - **File flows** (csv, json, parquet, and the other file readers; a document with no `flowType:` key): `preProcess:` and `postProcess:` are **YAML lists of SQL statements**, and `desiredIndexes:` is a top-level string of `CREATE INDEX` statements.
 - **Ingestion flows** (`flowType: ing`): `preProcess:` and `postProcess:` are each a **single raw T-SQL string**, `preInvoke:`/`postInvoke:` name an invoke declared under `invokes:`, and declared indexes live under `target.desiredIndexes`.
+
+A procedure, function or view a hook calls can be kept in the repository beside the flow and deployed by each run, instead of being created by hand in every environment: see [SQL modules: sqlModules](sql-modules.md).
 
 Minimal examples, one per family:
 
@@ -241,6 +244,7 @@ Run order for this flow: `gate-pipeline` (pre-invoke), then the pre-process hook
 
 ## See also
 
+- [SQL modules: sqlModules](sql-modules.md)
 - [Invoke flows and the invokes block](inv.md)
 - [Ingestion flows (flowType: ing)](ing.md)
 - [Stored-procedure flows (flowType: sp)](sp.md)

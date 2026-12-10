@@ -288,6 +288,48 @@ public sealed class FlowVersionSnapshotTests
         Assert.Equal(needs, RunWorker.RequiresRepoTree(doc));
     }
 
+    [Theory]
+    [InlineData("""
+        name: orders
+        source:
+          type: csv
+          location: https://account.dfs.core.windows.net/lake/raw/orders/
+        target:
+          connection: ${env:SQLFLOW_CONN_DWH}
+          schema: dbo
+          table: Orders
+        sqlModules:
+          - sql/dbo.usp_Before.sql
+        """)]
+    [InlineData("""
+        flowType: ing
+        name: orders-ing
+        connections:
+          erp: ${env:SRC}
+          dwh: ${env:DWH}
+        source:
+          server: erp
+          object: Erp.dbo.Orders
+        target:
+          server: dwh
+          object: DW.raw.Orders
+        sqlModules:
+          - sql/raw.v_Orders.sql
+        """)]
+    [InlineData("""
+        flowType: sp
+        name: refresh
+        connections:
+          dwh: ${env:DWH}
+        sqlModules:
+          - sql/dbo.usp_Refresh.sql
+        procedure:
+          server: dwh
+          object: DW.dbo.usp_Refresh
+        """)]
+    public void A_flow_listing_sql_modules_runs_from_its_checkout_because_the_files_sit_beside_it(string yaml)
+        => Assert.True(RunWorker.RequiresRepoTree(Loader.Parse(yaml)));
+
     [Fact]
     public void FileFlow_WithACloudLocation_ExecutesFromABareSnapshot()
     {

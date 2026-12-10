@@ -93,6 +93,7 @@ public sealed class IndexConsolidationTests
         new FakeLoader(),
         indexManager,
         desired,
+        new SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer(),
         new FakeIncrementalProbe(),
         new NullStateStore(),
         NullFlowEventSink.Instance,

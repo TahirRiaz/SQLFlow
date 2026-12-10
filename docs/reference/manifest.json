@@ -2610,6 +2610,7 @@
       ],
       "yamlPath": "preProcess / postProcess / desiredIndexes / preInvoke / postInvoke",
       "related": [
+        "flow-sql-modules",
         "flow-inv",
         "flow-load",
         "flow-ing",
@@ -2689,6 +2690,7 @@
       ],
       "yamlPath": "(root, flowType: ing)",
       "related": [
+        "flow-sql-modules",
         "flow-ing-load",
         "flow-ing-schema-incremental",
         "guide-table-to-table-ingestion",
@@ -3025,6 +3027,7 @@
         "yaml anatomy"
       ],
       "related": [
+        "flow-sql-modules",
         "flow-source",
         "flow-ing",
         "flow-batch",
@@ -3447,6 +3450,7 @@
       ],
       "yamlPath": "(root, flowType: sp)",
       "related": [
+        "flow-sql-modules",
         "flow-overview",
         "flow-inv",
         "flow-hooks",
@@ -3462,6 +3466,53 @@
         "src/SqlFlow.SqlServer/StoredProcedures/StoredProcedureFlowRunner.cs",
         "samples/sp/refresh-marts.flow.yaml",
         "samples/lineage-demo/30-build-order-fact.flow.yaml"
+      ]
+    },
+    {
+      "id": "flow-sql-modules",
+      "corpus": "reference",
+      "path": "flow/sql-modules.md",
+      "title": "SQL modules: sqlModules",
+      "type": "flow-reference",
+      "summary": ".sql files beside a file, ing or sp flow, each one procedure, function or view kept on its target: created if missing, replaced only when it changed.",
+      "keywords": [
+        "sqlmodules",
+        "stored procedure",
+        "create or alter",
+        "sql file",
+        "view",
+        "function",
+        "deploy",
+        "sys.sql_modules",
+        "quoted_identifier"
+      ],
+      "yamlPath": "sqlModules",
+      "related": [
+        "flow-hooks",
+        "flow-ing",
+        "flow-sp",
+        "flow-overview"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlDocumentParts.cs",
+        "src/SqlFlow.Yaml/FlowYaml.cs",
+        "src/SqlFlow.Yaml/IngestionYaml.cs",
+        "src/SqlFlow.Yaml/StoredProcedureYaml.cs",
+        "src/SqlFlow.Core/SqlModules/SqlModule.cs",
+        "src/SqlFlow.Core/SqlModules/SqlModuleFile.cs",
+        "src/SqlFlow.Core/SqlModules/SqlModuleDeployment.cs",
+        "src/SqlFlow.SqlServer/SqlModules/SqlModuleScript.cs",
+        "src/SqlFlow.SqlServer/SqlModules/SqlModuleFiles.cs",
+        "src/SqlFlow.SqlServer/SqlModules/SqlServerModuleDeployer.cs",
+        "src/SqlFlow.Execution/DocumentLoader.cs",
+        "src/SqlFlow.Core/Engine/FlowRunner.cs",
+        "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
+        "src/SqlFlow.SqlServer/StoredProcedures/StoredProcedureFlowRunner.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Node/RunWorker.cs",
+        "samples/sql-modules/refresh-order-totals.flow.yaml",
+        "samples/sql-modules/orders-ingestion.flow.yaml"
       ]
     },
     {
@@ -4938,6 +4989,7 @@
         "hand-off"
       ],
       "related": [
+        "wiki-sql-modules-kept-in-the-repository",
         "wiki-recipe-connect-any-source",
         "wiki-recipe-api-source",
         "wiki-recipe-vendor-file-source",
@@ -5887,6 +5939,43 @@
         "src/SqlFlow.ControlPlane/Api/SemanticExampleAdminEndpoints.cs",
         "src/SqlFlow.Catalog/Migrations/20260915192213_MoveQuestionExamplesIntoSemanticLayer.cs",
         "src/SqlFlow.Lineage/Graph/LineageGraphBuilder.cs"
+      ]
+    },
+    {
+      "id": "wiki-sql-modules-kept-in-the-repository",
+      "corpus": "wiki",
+      "path": "decisions/sql-modules-kept-in-the-repository.md",
+      "title": "A flow keeps its procedures, functions and views in .sql files beside it, deployed only when the database differs",
+      "type": "decision",
+      "summary": "Why sqlModules takes files only, deploys to the flow's own target, compares with sys.sql_modules instead of a marker, lets the repository win, and never drops.",
+      "keywords": [
+        "sqlmodules",
+        "stored procedure",
+        "create or alter",
+        "why not inline sql in yaml",
+        "why no marker",
+        "sys.sql_modules",
+        "deferred name resolution",
+        "hand edit",
+        "drift",
+        "rejected alternatives"
+      ],
+      "related": [
+        "wiki-chaining-flows-through-the-lake"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Yaml/YamlDocumentParts.cs",
+        "src/SqlFlow.SqlServer/SqlModules/SqlModuleScript.cs",
+        "src/SqlFlow.SqlServer/SqlModules/SqlModuleFiles.cs",
+        "src/SqlFlow.SqlServer/SqlModules/SqlServerModuleDeployer.cs",
+        "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
+        "src/SqlFlow.SqlServer/Ingestion/TargetProcessHooks.cs",
+        "src/SqlFlow.Core/Engine/FlowRunner.cs",
+        "src/SqlFlow.Execution/DocumentLoader.cs",
+        "src/SqlFlow.Catalog/CatalogSync.cs",
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.Node/RunWorker.cs",
+        "src/SqlFlow.Lineage/Collection/FlowSetCollector.cs"
       ]
     },
     {

@@ -15,6 +15,7 @@ keywords:
   - "sysalias"
 yamlPath: "(root, flowType: ing)"
 related:
+  - flow-sql-modules
   - flow-ing-load
   - flow-ing-schema-incremental
   - guide-table-to-table-ingestion
@@ -83,6 +84,7 @@ sqlflow run orders-ingestion.flow.yaml
 | `initLoad` | map | no | defaults | One-time backfill: `enabled`, `fromDate`, `toDate`, `batchBy` (single character: `M` month, `D` day, `K` key ranges), `batchSize`, `keyColumn`, `keyMaxValue`. |
 | `versioning` | map | no | defaults | `temporal` (SQL Server system-versioned history, also reachable as the `temporalHistory` shorthand), `scd2` (engine-managed dimension history), `tokenVersioning`, `tokenRetentionDays`; `insertUnknownDimensionRow` is rejected (see below). |
 | `transform` | map | no | defaults | Pre-ingestion transform block, same shape as the file flow's `transform:`. |
+| `sqlModules` | list of strings | no | empty | `.sql` files beside the document, each one procedure, function or view kept in the target's database ([SQL modules](./sql-modules.md)). |
 | `preProcess` | string | no | unset | Raw T-SQL run verbatim on the target before the load. |
 | `postProcess` | string | no | unset | Raw T-SQL run verbatim on the target after the load commits. |
 | `preInvoke` | string | no | unset | Name of a block under `invokes:` to run before the load. |
@@ -252,6 +254,7 @@ postProcess: "UPDATE STATISTICS DW.raw.ShopOrders"
 
 ## See also
 
+- [SQL modules: sqlModules](./sql-modules.md)
 - [ing-load.md](ing-load.md): the `load`, `matchKeys`, `change`, and `systemColumns` sections in depth.
 - [ing-schema-incremental.md](ing-schema-incremental.md): the `schema`, `incremental`, and `initLoad` sections in depth.
 - [../guides/table-to-table-ingestion.md](../guides/table-to-table-ingestion.md): end-to-end walkthrough.

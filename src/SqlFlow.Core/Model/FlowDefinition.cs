@@ -1,4 +1,5 @@
 using SqlFlow.Core.Identity;
+using SqlFlow.Core.SqlModules;
 
 namespace SqlFlow.Core.Model;
 
@@ -28,6 +29,11 @@ public sealed record FlowDefinition
     public SchemaPolicy Schema { get; init; } = new();
     public LoadPolicy Load { get; init; } = new();
     public TypeInferencePolicy Inference { get; init; } = new();
+
+    /// <summary>The procedures, functions and views the flow keeps on its target, each from a <c>.sql</c> file beside the
+    /// document (the <c>sqlModules:</c> list). They are deployed after the target's schema is applied and before
+    /// <see cref="PreProcess"/>, so a hook can call them.</summary>
+    public IReadOnlyList<SqlModuleFile> SqlModules { get; init; } = [];
 
     /// <summary>SQL run on the target before the load (inline statements or <c>EXEC</c> a procedure).</summary>
     public IReadOnlyList<string> PreProcess { get; init; } = [];

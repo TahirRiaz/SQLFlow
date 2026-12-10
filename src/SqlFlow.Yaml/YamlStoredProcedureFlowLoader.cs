@@ -110,6 +110,7 @@ public sealed class YamlStoredProcedureFlowLoader
             Server = server,
             Procedure = YamlDocumentParts.ParseQualifiedObject(raw, "procedure.object", source),
             Parameters = parameters,
+            SqlModules = YamlDocumentParts.MapSqlModules(y.SqlModules, source),
             OnErrorResume = y.OnErrorResume ?? true,
             PostInvokeAlias = YamlInvokeParts.ResolveHookAlias(y.PostInvoke, "postInvoke", invokes, source),
             Description = YamlDocumentParts.NullIfBlank(y.Description),

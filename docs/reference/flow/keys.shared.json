@@ -4,7 +4,7 @@
   "flowType": null,
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 33,
+  "keyCount": 34,
   "keys": [
     {
       "path": "connections",
@@ -320,6 +320,16 @@
       "description": "Azure AD tenant id, an authentication coordinate (not a secret). Consumed with clientId and the resolved clientSecret to build a `ClientSecretCredential` (AzureServicePrincipalResolver.BuildCredentialAsync, src/SqlFlow.Azure/Invoke/AzureServicePrincipalResolver.cs:82-100); never read at all on the ambient-credential path.",
       "definedIn": "src/SqlFlow.Yaml/InvokeYaml.cs:36 (ServicePrincipalYaml.TenantId); model src/SqlFlow.Core/Connections/ServicePrincipalProfile.cs:17",
       "validation": "Load time (only when clientSecret is set): '<source>: 'servicePrincipals.<name>' sets clientSecret, so tenantId and clientId are required.' (YamlInvokeParts.cs:56-60). Defensive run-time re-check if ever reached blank anyway: 'Service principal '<alias>' is missing the required 'TenantId'.' (AzureServicePrincipalResolver.cs:90, 102-105)."
+    },
+    {
+      "path": "sqlModules",
+      "type": "list<string>",
+      "required": false,
+      "default": "[] (no modules)",
+      "appliesWhen": "a file flow (no flowType), flowType: ing and flowType: sp, the three loaders that bind it (FlowYaml, IngestionYaml and StoredProcedureYaml). No other kind reads it.",
+      "description": "Paths of .sql files, relative to the document's folder and inside it, each defining one procedure, function or view (CREATE, ALTER or CREATE OR ALTER, in any layout; the SET ANSI_NULLS and SET QUOTED_IDENTIFIER, object banners and a DROP of the same object that SQL Server Management Studio scripts around a module are accepted, a USE is refused). Every run keeps them on the flow's own target (a file flow and an ing flow: the database the target connection opens, where the run writes the target; sp: the database of procedure.object, where the procedure is executed) with CREATE OR ALTER, and only when the database lacks the object or holds another definition: the sys.sql_modules definition is compared from its object keyword on, together with QUOTED_IDENTIFIER and ANSI_NULLS. A file flow deploys them after the schema DDL and before preProcess; an ing flow deploys procedures and functions that are not schema-bound before preProcess, and views, inline table-valued functions and schema-bound modules once its target exists, before the load; an sp flow deploys them before its parameters resolve and its procedure runs. A replaced definition is kept in the run's SQL trace (step modules.replaced) and logged as a warning; an object of another type under the same name fails the run, never dropped. A flow that lists sqlModules runs from its commit's checkout, and editing a module file changes the flow's catalog content hash.",
+      "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs, IngestionYaml.cs, StoredProcedureYaml.cs (SqlModules); mapped by YamlDocumentParts.MapSqlModules; read and checked by SqlModuleFiles.Load and SqlModuleScript.Parse (src/SqlFlow.SqlServer/SqlModules) from DocumentLoader.Load; deployed by SqlServerModuleDeployer; model FlowDefinition.SqlModules, IngestionFlow.SqlModules, StoredProcedureFlow.SqlModules",
+      "validation": "Load time: \"<source>: 'sqlModules[<i>]' is blank; name a .sql file in the document's folder.\", \"<source>: 'sqlModules[<i>]' is '<path>'; it must be a path relative to the document's folder and inside it (no '..', drive, URL or reference), so the file is in the repository with the flow.\", \"<source>: 'sqlModules[<i>]' is '<path>', which does not name a .sql file.\" and \"<source>: 'sqlModules' lists '<path>' more than once.\". When the document loads to run or validate, a missing file, a file over 4 MiB, a file that is not UTF-8, a file that does not parse, and a file that is not exactly one module are refused with the file's path and line, and two files defining one object are refused."
     }
   ]
 }
