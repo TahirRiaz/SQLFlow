@@ -16,6 +16,7 @@ internal sealed class StoredProcedureYaml
     /// form) or a map with 'provider' and 'connection' keys; the loader disambiguates.</summary>
     public Dictionary<string, object>? Connections { get; set; }
     public StoredProcedureTargetYaml? Procedure { get; set; }
+    public List<string>? SqlModules { get; set; }
     public string? PostInvoke { get; set; }
     public Dictionary<string, InvokeBlockYaml>? Invokes { get; set; }
     public Dictionary<string, ServicePrincipalYaml>? ServicePrincipals { get; set; }

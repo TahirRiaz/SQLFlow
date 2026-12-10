@@ -5,7 +5,7 @@
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
   "keyCount": 19,
-  "sharedBlocks": ["connections", "invokes", "servicePrincipals", "postInvoke"],
+  "sharedBlocks": ["connections", "invokes", "servicePrincipals", "postInvoke", "sqlModules"],
   "keys": [
     {
       "path": "batch",

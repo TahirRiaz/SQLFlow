@@ -1,0 +1,33 @@
+# SQLFlow pipeline - an ingestion flow that keeps its own procedure and view on its target.
+#
+# sql/raw.usp_SnapshotOrders.sql is the procedure the pre-process hook calls; it may name a table that does
+# not exist yet, so it is deployed before the hook. sql/raw.v_OrdersByDay.sql is a view over the target;
+# SQL Server binds a view to its tables when it creates it, so it is deployed once the target exists,
+# before the load. Both are created in the target's database (DW below).
+#
+#   sqlflow validate orders-ingestion.flow.yaml
+#   sqlflow run      orders-ingestion.flow.yaml
+
+flowType: ing
+name: orders-ingestion-with-modules
+
+connections:
+  erp: ${env:SQLFLOW_SRC}
+  dwh: ${env:SQLFLOW_DW}
+
+source:
+  server: erp
+  object: AdventureWorks.Sales.Orders
+
+target:
+  server: dwh
+  object: DW.raw.Orders
+
+load:
+  keyColumns: [OrderID]
+
+sqlModules:
+  - sql/raw.usp_SnapshotOrders.sql
+  - sql/raw.v_OrdersByDay.sql
+
+preProcess: "EXEC DW.raw.usp_SnapshotOrders"

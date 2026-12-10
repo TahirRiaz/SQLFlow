@@ -13,6 +13,7 @@ keywords:
   - onerrorresume
 yamlPath: "(root, flowType: sp)"
 related:
+  - flow-sql-modules
   - flow-overview
   - flow-inv
   - flow-hooks
@@ -64,6 +65,7 @@ sqlflow run refresh-marts.flow.yaml --log-level trace --show-sql
 | `batch` | string | no | none | Batch label carried on the flow and its run record. |
 | `connections` | map | no | empty | Named connection registry referenced by `procedure.server`. |
 | `procedure` | map | yes | none | The procedure endpoint: which server and which three-part procedure. |
+| `sqlModules` | list of strings | no | empty | `.sql` files beside the document, each one procedure, function or view kept in the procedure's database, deployed before the procedure runs; the procedure itself may be one of them ([SQL modules](./sql-modules.md)). |
 | `postInvoke` | string | no | none | Name of an entry in `invokes:` to run after the procedure succeeds. |
 | `invokes` | map | no | empty | Named invoke definitions (ADF pipelines or Automation runbooks). |
 | `servicePrincipals` | map | no | empty | Named Azure service principals referenced by entries in `invokes:`. |
@@ -294,6 +296,7 @@ sqlflow run refresh-marts.flow.yaml --log-level debug
 
 ## See also
 
+- [SQL modules: sqlModules](./sql-modules.md)
 - [Flow documents overview](./overview.md)
 - [Invoke flow (flowType: inv)](./inv.md)
 - [Invoke hooks (preInvoke / postInvoke)](./hooks.md)

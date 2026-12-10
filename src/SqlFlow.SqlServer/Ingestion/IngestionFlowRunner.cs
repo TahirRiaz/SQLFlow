@@ -12,6 +12,8 @@ using SqlFlow.Core.Model;
 using SqlFlow.Core.Runs;
 using SqlFlow.SqlServer.Schema;
 using SqlFlow.Core.Secrets;
+using SqlFlow.Core.SqlModules;
+using SqlFlow.SqlServer.SqlModules;
 
 namespace SqlFlow.SqlServer.Ingestion;
 
@@ -114,6 +116,9 @@ public sealed class IngestionFlowRunner
     private const int MaxIdentifierLength = 128;
 
     private static readonly IReadOnlySet<string> NoKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    // The flow's SQL modules (sqlModules) are kept on the target by the same deployer every flow kind uses.
+    private static readonly SqlServerModuleDeployer ModuleDeployer = new();
 
     private readonly IConnectionResolver _resolver;
     private readonly IConnectionFactory _factory;
@@ -264,6 +269,34 @@ public sealed class IngestionFlowRunner
             }
         }
 
+        // Deploy a share of the flow's SQL modules (sqlModules) in the database the target connection opens, where every
+        // statement of the run writes the target (two-part names), and log what became of each: a replace is a warning
+        // (the file changed, or the object was edited outside the repository), an unchanged module is detail.
+        async Task DeployModulesAsync(IReadOnlyList<SqlModule> modules)
+        {
+            if (modules.Count == 0)
+            {
+                return;
+            }
+
+            var deployed = await ModuleDeployer.DeployAsync(targetConnectionString, database: null, modules, Trace, ct).ConfigureAwait(false);
+            foreach (var deployment in deployed)
+            {
+                switch (deployment.Outcome)
+                {
+                    case SqlModuleOutcome.Replaced:
+                        Warn("target.modules", deployment.Message);
+                        break;
+                    case SqlModuleOutcome.Created:
+                        Info("target.modules", deployment.Message);
+                        break;
+                    default:
+                        Dbg("target.modules", deployment.Message);
+                        break;
+                }
+            }
+        }
+
         var typePolicy = new TypeChangePolicy(flow.SchemaSync.AllowTableRewrite, flow.SchemaSync.ConvertTypes);
         var retypeOptions = new RetypeOptions { Apply = applyOptions };
 
@@ -274,6 +307,7 @@ public sealed class IngestionFlowRunner
             // here (the universal path for YAML, control-DB, and legacy sources) rather than silently ignored.
             EnsureSupportedFeatures(flow);
             EnsureConsolidationGate(flow, resolvedSource.Kind);
+            var sqlModules = SqlModuleFile.Loaded(flow.SqlModules);
 
             Info("run.start",
                 $"ingestion '{flow.SysAlias ?? flow.Target.Table.Name}' (flow {flow.FlowId}, run {runToken}): " +
@@ -315,6 +349,11 @@ public sealed class IngestionFlowRunner
                 p.Expression is not null ? $"{p.TargetName} = {p.Expression}"
                 : string.Equals(p.SourceName, p.TargetName, StringComparison.Ordinal) ? p.SourceName
                 : $"{p.SourceName} -> {p.TargetName}")));
+
+            // 2a. The flow's SQL modules that may name a table that does not exist yet (a procedure, a function that is not
+            //     schema-bound), deployed before the pre-process hook so it can call them. On a first run the target does
+            //     not exist yet, which these modules tolerate (SQL Server resolves their names when they run).
+            await DeployModulesAsync(sqlModules.Where(m => !m.BindsAtCreate).ToList()).ConfigureAwait(false);
 
             // 2b. PreProcessOnTarget: raw T-SQL on the target, before any new data is staged or loaded (so it
             //     sees the old/absent target). On a first-ever run the target does not exist yet, so a pre-hook
@@ -604,6 +643,11 @@ public sealed class IngestionFlowRunner
                     Trace("target.temporal", statement.Text);
                 }
             }
+
+            // 5.8. The flow's SQL modules SQL Server binds to their tables when it creates them (a view, an inline
+            //      table-valued function, anything schema-bound): the target exists from step 5, so they are deployed
+            //      now, before any data moves.
+            await DeployModulesAsync(sqlModules.Where(m => m.BindsAtCreate).ToList()).ConfigureAwait(false);
 
             // 6. Optional full-reload truncate.
             if (flow.Target.TruncateBeforeLoad)

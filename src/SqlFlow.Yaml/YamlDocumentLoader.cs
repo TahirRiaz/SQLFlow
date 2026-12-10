@@ -27,18 +27,32 @@ public abstract record FlowDocument
     /// A health-check document reads the same key into its own flow model as well; the two never disagree
     /// because they bind the same YAML scalar.</summary>
     public Core.Runs.ExecutionMode Mode { get; init; }
+
+    /// <summary>The <c>.sql</c> files the document's <c>sqlModules:</c> list names (file, ingestion and
+    /// stored-procedure flows; empty for every other kind), so the node, the catalog sync and lineage read them the same
+    /// way whatever the kind. Left out of the serialized definition: the flow model carries the same list.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public virtual IReadOnlyList<Core.SqlModules.SqlModuleFile> SqlModules => [];
 }
 
 /// <summary>A file-source flow document (no <c>flowType</c> key, the original document shape).</summary>
 public sealed record FileFlowDocument : FlowDocument
 {
     public required FlowDefinition Flow { get; init; }
+
+    /// <inheritdoc/>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public override IReadOnlyList<Core.SqlModules.SqlModuleFile> SqlModules => Flow.SqlModules;
 }
 
 /// <summary>A relational ingestion flow document (<c>flowType: ing</c>).</summary>
 public sealed record IngestionFlowDocument : FlowDocument
 {
     public required IngestionDocument Document { get; init; }
+
+    /// <inheritdoc/>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public override IReadOnlyList<Core.SqlModules.SqlModuleFile> SqlModules => Document.Flow.SqlModules;
 }
 
 /// <summary>An export flow document (<c>flowType: exp</c>).</summary>
@@ -51,6 +65,10 @@ public sealed record ExportFlowDocument : FlowDocument
 public sealed record StoredProcedureFlowDocument : FlowDocument
 {
     public required StoredProcedureDocument Document { get; init; }
+
+    /// <inheritdoc/>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public override IReadOnlyList<Core.SqlModules.SqlModuleFile> SqlModules => Document.Flow.SqlModules;
 }
 
 /// <summary>A standalone invoke flow document (<c>flowType: inv</c>).</summary>

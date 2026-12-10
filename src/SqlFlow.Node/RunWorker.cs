@@ -876,7 +876,7 @@ public sealed partial class RunWorker : IDisposable
             // authentication replays"). The git materialization below remains the fallback for a run that carries no
             // snapshot (enqueued before the snapshot model, or its flow embeds a literal credential), a pruned
             // version, and a document that needs the surrounding repo tree (a relative local source/target/repository
-            // path).
+            // path, or SQL module files).
             var snapshotRoot = !string.IsNullOrWhiteSpace(run.FlowVersionHash)
                 ? await TryStageSnapshotAsync(scope, runId, run.FlowVersionHash, relativePath, ct).ConfigureAwait(false)
                 : null;
@@ -1240,12 +1240,13 @@ public sealed partial class RunWorker : IDisposable
 
     /// <summary>True when the document cannot execute from a bare single-file snapshot because it addresses
     /// sibling files in the repo tree: a relative local source location (a file flow reading committed sample
-    /// data), a relative export target path, a copy flow's relative location, or a relative source-control working directory. These resolve
+    /// data), a relative export target path, a copy flow's relative location, a relative source-control working directory, or
+    /// the SQL module files a flow lists under <c>sqlModules:</c> (read beside the document when it loads). These resolve
     /// against the flow file's own directory, which only a full git materialization populates. Cloud URIs
     /// (<c>scheme://</c>) and absolute local paths resolve identically under either root and stay snapshot-safe.
     /// Internal for the test suite; only the staging path above calls it in production.</summary>
     internal static bool RequiresRepoTree(FlowDocument document)
-        => document switch
+        => document.SqlModules.Count > 0 || document switch
         {
             FileFlowDocument doc => IsLocalRelative(doc.Flow.Source.Location),
             ExportFlowDocument doc => IsLocalRelative(doc.Document.Flow.TrgPath),

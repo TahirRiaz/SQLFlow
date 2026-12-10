@@ -6,6 +6,8 @@ using SqlFlow.Core.Invoke;
 using SqlFlow.Core.Runs;
 using SqlFlow.Core.StoredProcedures;
 using SqlFlow.Core.Secrets;
+using SqlFlow.Core.SqlModules;
+using SqlFlow.SqlServer.SqlModules;
 
 namespace SqlFlow.SqlServer.StoredProcedures;
 
@@ -25,6 +27,9 @@ namespace SqlFlow.SqlServer.StoredProcedures;
 /// </summary>
 public sealed class StoredProcedureFlowRunner
 {
+    // The flow's SQL modules (sqlModules) are kept on the procedure's server by the same deployer every flow kind uses.
+    private static readonly SqlServerModuleDeployer ModuleDeployer = new();
+
     private readonly IConnectionResolver _resolver;
     private readonly IIngestionRunLog _runLog;
     private readonly IInvokeRunner _invoke;
@@ -66,6 +71,24 @@ public sealed class StoredProcedureFlowRunner
             events.Log(RunLogLevel.Info, "run.start",
                 $"stored procedure '{flow.SysAlias}' (flow {flow.FlowId}): EXEC {flow.Procedure.QualifiedName} on '{flow.Server}'");
             var resolved = await _resolver.ResolveAsync(flow.ConnectionReference, ConnectionRole.Target, ct: ct).ConfigureAwait(false);
+
+            // The flow's SQL modules first, in the procedure's database: the procedure may be one of them, and a parameter's
+            // query may call another.
+            var sqlModules = SqlModuleFile.Loaded(flow.SqlModules);
+            if (sqlModules.Count > 0)
+            {
+                var deployed = await ModuleDeployer.DeployAsync(resolved.CanonicalString, flow.Procedure.Database, sqlModules, Trace, ct).ConfigureAwait(false);
+                foreach (var deployment in deployed)
+                {
+                    var level = deployment.Outcome switch
+                    {
+                        SqlModuleOutcome.Replaced => RunLogLevel.Warning,
+                        SqlModuleOutcome.Created => RunLogLevel.Info,
+                        _ => RunLogLevel.Debug,
+                    };
+                    events.Log(level, "target.modules", deployment.Message);
+                }
+            }
 
             var arguments = await ResolveParametersAsync(flow, resolved.CanonicalString, events, Trace, ct).ConfigureAwait(false);
             Trace("procedure.exec", RenderExec(flow.Procedure, arguments));

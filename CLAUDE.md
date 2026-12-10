@@ -147,6 +147,6 @@ So for EVERY ported ODS table, cross-match it column-for-column, IN ORDER, again
 - Point the ods flow at a physical table named for the V3 SOURCE, matching the flow's source prefix (e.g. the Cyclehire source's physical tables are `arc.Cyclehire_<Object>`, not the old `arc.Bikeshare_<Object>`). Do NOT use an `_ods` suffix.
 - Create a VIEW with the OLD production table name (e.g. `arc.Bikeshare_<Object>`) over that physical table, projecting the EXACT old-production format: exact column order, names, and types (`CAST` every column to its old-prod type, listed in old-prod order). Downstream keeps querying the old name and sees the unchanged shape.
 - Only skip the compat view when the V3 table is already byte-for-byte identical to old production.
-- Creating the view is a one-time/manual DDL operation (no engine change; keep the `CREATE OR ALTER VIEW` statements in a `compat_views.sql` in the source folder for reproducibility). Do NOT bolt it onto the ods run.
+- Keep each compat view in a `.sql` file of its own in the source folder (one `CREATE VIEW`, the old production name, schema-qualified) and list it under the ods flow's `sqlModules:`, so every run of that flow keeps the view as the file defines it, in every environment, with nothing created by hand. A view is deployed once the ods target exists, before the load ([SQL modules](docs/reference/flow/sql-modules.md)). Never add a manual DDL step for it.
 
 Never reshape or rename what downstream depends on; interpose a compatibility view under the old name instead.

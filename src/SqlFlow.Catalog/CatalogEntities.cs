@@ -145,7 +145,9 @@ public class CatalogPipeline
     /// <summary>The target connection/server reference, for display and grouping; null when not applicable.</summary>
     public string? TargetServer { get; set; }
 
-    /// <summary>SHA-256 of the YAML text, so a sync can tell whether a flow changed.</summary>
+    /// <summary>SHA-256 of the YAML text, so a sync can tell whether a flow changed; for a flow that lists SQL module
+    /// files (<c>sqlModules:</c>), of the YAML text followed by each file's path and the digest of its bytes, since
+    /// editing only a module file changes the flow too.</summary>
     public string ContentHash { get; set; } = string.Empty;
 
     /// <summary>The original YAML document text (secret-redacted), for display and full-text search.</summary>
@@ -511,8 +513,10 @@ public class CatalogRunGroup
 /// </summary>
 public class CatalogFlowVersion
 {
-    /// <summary>SHA-256 (hex) of <see cref="Yaml"/>: the content address, and the value runs reference through
-    /// <see cref="CatalogRun.FlowVersionHash"/>.</summary>
+    /// <summary>The pipeline's content hash (<see cref="CatalogPipeline.ContentHash"/>): the SHA-256 (hex) of
+    /// <see cref="Yaml"/>, or of it and the SQL module files the flow lists. It is the content address, and the value runs
+    /// reference through <see cref="CatalogRun.FlowVersionHash"/>. A flow that lists module files needs them beside it,
+    /// so a node runs it from the commit's checkout rather than from this snapshot.</summary>
     public string ContentHash { get; set; } = string.Empty;
 
     /// <summary>The full YAML document text this version executes (secret-redacted, like the pipeline row's copy;

@@ -13,6 +13,7 @@ internal sealed class FlowYaml
     public SchemaYaml? Schema { get; set; }
     public LoadYaml? Load { get; set; }
     public TransformYaml? Transform { get; set; }
+    public List<string>? SqlModules { get; set; }
     public List<string>? PreProcess { get; set; }
     public List<string>? PostProcess { get; set; }
     public string? DesiredIndexes { get; set; }

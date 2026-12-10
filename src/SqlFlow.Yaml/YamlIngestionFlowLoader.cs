@@ -235,6 +235,7 @@ public sealed class YamlIngestionFlowLoader
             SurrogateKeys = MapSurrogateKeys(y.SurrogateKeys, connections, source),
             Assertions = assertionNames,
             Transform = YamlFlowLoader.MapInference(y.Transform, source),
+            SqlModules = YamlDocumentParts.MapSqlModules(y.SqlModules, source),
         };
 
         return new IngestionDocument

@@ -10,6 +10,7 @@ keywords:
   - top-level keys
   - yaml anatomy
 related:
+  - flow-sql-modules
   - flow-source
   - flow-ing
   - flow-batch
@@ -192,6 +193,7 @@ load:
 | `schema` | map | no | Evolution policy, default column type, per-column overrides |
 | `load` | map | no | `mode`, `batchSize`, `tableLock`, `manageIndexes` |
 | `transform` | map | no | Type inference and per-column transforms |
+| `sqlModules` | list of strings | no | `.sql` files beside the document, each one procedure, function or view kept on the target ([SQL modules](./sql-modules.md)) |
 | `preProcess` | list of SQL strings | no | Run on the target before the load; defaults to an empty list |
 | `postProcess` | list of SQL strings | no | Run on the target after the load; defaults to an empty list |
 | `desiredIndexes` | string | no | `CREATE INDEX` statements applied when the table is created; blank becomes null |

@@ -88,6 +88,7 @@ internal static class IntegrationDb
             new SqlBulkLoader(),
             new SqlServerIndexManager(),
             new SqlServerDesiredIndexManager(),
+            new SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer(),
             new SqlServerIncrementalProbe(),
             new NullStateStore(),
             NullFlowEventSink.Instance,

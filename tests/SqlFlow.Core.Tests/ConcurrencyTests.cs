@@ -76,6 +76,7 @@ public sealed class ConcurrencyTests
         new FakeLoader(),
         new FakeIndexManager(),
         new FakeDesiredIndexManager(),
+        new SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer(),
         new FakeIncrementalProbe(),
         new NullStateStore(),
         sink,

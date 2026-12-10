@@ -22,12 +22,13 @@ referenceRefs:
   - cli-lineage
   - flow-overview
 related:
+  - wiki-sql-modules-kept-in-the-repository
   - wiki-recipe-connect-any-source
   - wiki-recipe-api-source
   - wiki-recipe-vendor-file-source
   - wiki-recipe-database-source
   - wiki-pattern-catalog
-updated: 2026-09-10
+updated: 2026-12-10
 ---
 
 # How flows chain: the lake path and the pre view are the only two joints
@@ -234,4 +235,7 @@ sqlflow lineage flows/ --connect        # needs a live connection; expands sys.s
 ```
 
 Without `--connect` a stored procedure is a node with no edges, so a chain that runs through one
-looks broken when it is not.
+looks broken when it is not. The exception is a procedure a flow keeps in a `.sql` file under
+`sqlModules:`: lineage reads its body from the file, so its edges are there offline, and the flow that
+runs it is ordered after the flow that creates it
+([sql-modules-kept-in-the-repository](../decisions/sql-modules-kept-in-the-repository.md)).

@@ -3,7 +3,9 @@ using SqlFlow.Core;
 using SqlFlow.Core.Files;
 using SqlFlow.Core.Invoke;
 using SqlFlow.Core.Lineage;
+using SqlFlow.Core.SqlModules;
 using SqlFlow.Lineage.Extraction;
+using SqlFlow.SqlServer.SqlModules;
 using SqlFlow.Yaml;
 
 namespace SqlFlow.Lineage.Collection;
@@ -1182,6 +1184,7 @@ public sealed class FlowSetCollector
 
                 ExtractHook(result, name, target, flow.Process.PreProcessOnTarget, $"{file}: preProcess", flow.Target.Table.Database);
                 ExtractHook(result, name, target, flow.Process.PostProcessOnTarget, $"{file}: postProcess", flow.Target.Table.Database);
+                CollectSqlModules(result, name, document, target, flow.Target.Table.Database, files);
 
                 // The YAML's declared key columns are the target's business key (the update/insert match):
                 // the declared tier of the interpreted data model, straight from the author.
@@ -1264,6 +1267,7 @@ public sealed class FlowSetCollector
                 // lineage, expanded by the derived tier.
                 result.Facts.Add(ObjectFact(
                     headers[0].Name, LineageRelation.Requires, headers[0].TargetServerRef, doc.Document.Flow.Procedure, LineageNodeKind.Procedure));
+                CollectSqlModules(result, headers[0].Name, document, headers[0].TargetServerRef, doc.Document.Flow.Procedure.Database, files);
                 break;
             }
 
@@ -1347,6 +1351,7 @@ public sealed class FlowSetCollector
                         result, target, database: null, flow.Target.Schema, flow.Target.Table, flow.Inference);
                 }
 
+                CollectSqlModules(result, flow.Name, document, target, database: null, files);
                 break;
             }
 
@@ -2065,25 +2070,87 @@ public sealed class FlowSetCollector
             policy.Columns.Where(c => !c.Virtual).Select(c => c.Name).ToList(), policy);
         var ddl = Core.Engine.TransformViewBuilder.Build(schema, viewName, schema, table, projection);
 
-        var moduleKey = NodeKey.For(serverRef, database, schema, viewName);
-        var label = $"{serverRef}:{(database is null ? string.Empty : database + ".")}{schema}.{viewName}";
-        var deps = TSqlLineageExtractor.Extract(ddl, label, defaultDatabase: database);
+        CollectModuleBody(result, serverRef, database, schema, viewName, ddl);
+    }
+
+    /// <summary>
+    /// Declared-tier lineage of a module whose definition is known offline (a generated transform view, a flow's SQL
+    /// module file): the same extractor and fact mapping the derived tier applies to <c>sys.sql_modules</c> attribute
+    /// what the definition reads, writes and calls to the module itself (flow: null), so a flow that reads the view or
+    /// executes the procedure inherits those dependencies through module expansion, without a live connection. The
+    /// definition is the module's declared script artifact (a live or observed definition outranks it in the fold), and
+    /// its joins are data-model observations attributed to the module as the script unit. The module key may lack its
+    /// database (a file flow does not know its target catalog); the graph builder completes it with the same identity
+    /// resolution the facts get.
+    /// </summary>
+    private static void CollectModuleBody(
+        CollectionResult result, string serverRef, string? database, string schema, string name, string definition)
+    {
+        var moduleKey = NodeKey.For(serverRef, database, schema, name);
+        var label = $"{serverRef}:{(database is null ? string.Empty : database + ".")}{schema}.{name}";
+        var deps = TSqlLineageExtractor.Extract(definition, label, defaultDatabase: database);
         result.Warnings.AddRange(deps.Warnings);
 
         foreach (var fact in ScriptFactBuilder.Facts(
                      deps, flow: null, viaModuleKey: moduleKey, serverRef, LineageTier.Declared, minimumParts: 1))
         {
-            // The view's own CREATE statement points at itself; self-facts carry nothing.
+            // The module's own CREATE statement points at itself; self-facts carry nothing.
             if (NodeKey.For(serverRef, fact.Database ?? database, fact.Schema, fact.Name) != moduleKey)
             {
                 result.Facts.Add(fact with { Database = fact.Database ?? database });
             }
         }
 
-        // The synthesized DDL is the view's declared script artifact (a live or observed definition outranks it in
-        // the fold), and its joins are data-model observations attributed to the module as the script unit.
         result.ObjectArtifacts.AddRange(ScriptFactBuilder.ObjectArtifacts(deps, serverRef, LineageTier.Declared, minimumParts: 1));
         ScriptFactBuilder.AppendModelObservations(result, deps, serverRef, LineageTier.Declared, moduleKey);
+    }
+
+    /// <summary>
+    /// Declared-tier lineage of a flow's SQL modules (<c>sqlModules:</c>), read from beside the document the way a run
+    /// reads them: the flow creates each module on its target (a <c>Creates</c> fact, so a flow whose hook executes the
+    /// procedure, or that reads the view, runs after this one), and the module's body, parsed from its file, becomes the
+    /// module's own lineage (<see cref="CollectModuleBody"/>). A file that is missing or is not one module is warned and
+    /// left out; the flow's other lineage stands.
+    /// </summary>
+    private static void CollectSqlModules(
+        CollectionResult result, string flow, FlowDocument document, string serverRef, string? database, FileAnchor files)
+    {
+        if (document.SqlModules.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<SqlModuleFile> loaded;
+        try
+        {
+            loaded = SqlModuleFiles.Load(document.SqlModules, files.DocumentPath);
+        }
+        catch (FlowValidationException ex)
+        {
+            result.Warnings.Add($"flow '{flow}': its SQL modules are left out of lineage: {ex.Message}");
+            return;
+        }
+
+        foreach (var module in SqlModuleFile.Loaded(loaded))
+        {
+            result.Facts.Add(new LineageFact
+            {
+                Flow = flow,
+                Relation = LineageRelation.Creates,
+                ServerRef = serverRef,
+                Database = database,
+                Schema = module.Schema,
+                Name = module.Name,
+                Tier = LineageTier.Declared,
+                KindHint = module.Kind switch
+                {
+                    SqlModuleKind.Procedure => LineageNodeKind.Procedure,
+                    SqlModuleKind.Function => LineageNodeKind.Function,
+                    _ => LineageNodeKind.View,
+                },
+            });
+            CollectModuleBody(result, serverRef, database, module.Schema, module.Name, module.Definition);
+        }
     }
 
     /// <summary>A declared file fact on a node identity <see cref="FileAnchor.Identity"/> produced.</summary>

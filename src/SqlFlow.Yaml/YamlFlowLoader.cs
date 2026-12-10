@@ -84,6 +84,7 @@ public sealed class YamlFlowLoader
             Schema = MapSchema(y.Schema, ResolveDefaultColumnType(y.Schema, src), source),
             Load = MapLoad(y.Load, source),
             Inference = MapInference(y.Transform, source),
+            SqlModules = YamlDocumentParts.MapSqlModules(y.SqlModules, source),
             PreProcess = y.PreProcess ?? [],
             PostProcess = y.PostProcess ?? [],
             DesiredIndexes = string.IsNullOrWhiteSpace(y.DesiredIndexes) ? null : y.DesiredIndexes,

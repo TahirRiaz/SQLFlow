@@ -1,3 +1,5 @@
+using SqlFlow.Core.SqlModules;
+
 namespace SqlFlow.Core.Ingestion;
 
 /// <summary>The source side of an ingestion flow: a connection-registry alias, a three-part object, and the
@@ -81,6 +83,13 @@ public sealed record IngestionFlow
     public VersioningPolicy Versioning { get; init; } = new();
     public IReadOnlyList<string> Assertions { get; init; } = [];   // Assertions
     public ProcessPolicy Process { get; init; } = new();
+
+    /// <summary>The procedures, functions and views the flow keeps in its target's database (the one its target connection
+    /// opens, where the run writes the target), each from a <c>.sql</c>
+    /// file beside the document (the <c>sqlModules:</c> list). A module that may name a table that does not exist yet
+    /// is deployed before the pre-process hook; one bound to its tables when created (a view, an inline table-valued
+    /// function, anything schema-bound) once the target exists, before the load.</summary>
+    public IReadOnlyList<SqlModuleFile> SqlModules { get; init; } = [];
 
     /// <summary>
     /// The pre-ingestion transform policy: inference and authored per-column transforms projected into the typed
