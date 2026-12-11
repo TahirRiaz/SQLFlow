@@ -247,6 +247,12 @@
         "icon": "$(graph)"
       },
       {
+        "command": "sqlflow.openAccessAudit",
+        "title": "Open Access Audit",
+        "category": "SQLFlow",
+        "icon": "$(shield)"
+      },
+      {
         "command": "sqlflow.showLineage",
         "title": "Open Lineage",
         "category": "SQLFlow",

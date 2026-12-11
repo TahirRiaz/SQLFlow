@@ -397,6 +397,7 @@ export async function activateHost(context: vscode.ExtensionContext, host: Vscod
     register('sqlflow.openHome', () => pages.open('/'));
     register('sqlflow.openRuns', () => pages.open('/runs'));
     register('sqlflow.openReports', () => pages.open('/reports'));
+    register('sqlflow.openAccessAudit', () => pages.open('/access-audit'));
     register('sqlflow.showLineage', () => pages.open('/lineage'));
 
     command('sqlflow.compareWithSynced', async (arg: unknown) => {
