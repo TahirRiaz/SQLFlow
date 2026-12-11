@@ -323,8 +323,11 @@ public sealed record EntraProviderDto(bool Enabled, string? ClientId, string? Au
 
 /// <summary>Which sign-in methods this control plane offers, so the login page renders only what works.
 /// <see cref="LocalSignIn"/> says who may sign in with a password: <c>all</c> local accounts, or <c>breakGlass</c>, the
-/// administrator's break-glass account alone, while everyone else signs in with Microsoft Entra ID.</summary>
-public sealed record AuthProvidersDto(bool Local, bool Bootstrap, EntraProviderDto Entra, string LocalSignIn = LocalSignInModes.All);
+/// administrator's break-glass account alone, while everyone else signs in with Microsoft Entra ID.
+/// <see cref="MaxTokenDays"/> is the longest a personal access token may live (<c>ControlPlane:Auth:MaxTokenDays</c>),
+/// 0 when there is no limit, so the token form offers only expiries the control plane accepts.</summary>
+public sealed record AuthProvidersDto(
+    bool Local, bool Bootstrap, EntraProviderDto Entra, string LocalSignIn = LocalSignInModes.All, int MaxTokenDays = 0);
 
 /// <summary>A control-plane user as the admin surface lists it. Never carries the password hash.</summary>
 public sealed record UserDto(
@@ -356,8 +359,9 @@ public sealed record AccessTokenDto(
     DateTime? ExpiresUtc, DateTime? LastUsedUtc, DateTime? RevokedUtc, string? ConfiguredBy = null);
 
 /// <summary>Creates a personal access token. <see cref="Scopes"/> is capped server-side to the caller's own scopes
-/// (an empty/omitted list defaults to all of them); <see cref="ExpiresInDays"/> null means the token never
-/// expires.</summary>
+/// (an empty/omitted list defaults to all of them); <see cref="ExpiresInDays"/> null gives the longest the control plane
+/// allows (<c>ControlPlane:Auth:MaxTokenDays</c>, a year by default), and a token that never expires only where it sets no
+/// limit.</summary>
 public sealed record CreateAccessTokenRequest(string Name, IReadOnlyList<string>? Scopes, int? ExpiresInDays);
 
 /// <summary>The response to creating a token: the listing view plus the one-time <see cref="Secret"/>. The secret is

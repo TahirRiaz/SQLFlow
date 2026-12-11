@@ -58,7 +58,7 @@ internal static partial class RemoteVerbs
     /// stdin), a pasted PAT (<c>--with-token</c>), or the RFC 8628 device grant for SSO users
     /// (<c>--device</c>). Password and device sign-ins yield a short-lived session JWT which is immediately
     /// used to mint a PAT (name <c>--token-name</c>, expiry <c>--expires-days</c>, default 90, or
-    /// <c>--no-expiry</c>); the PAT is what gets stored, never the password and never the expiring JWT, so the
+    /// <c>--no-expiry</c>, the longest the control plane allows); the PAT is what gets stored, never the password and never the expiring JWT, so the
     /// stored credential is always revocable server-side. <c>--no-store</c> prints the minted secret once
     /// instead of writing the file (the CI bootstrap path). <c>--scopes "read operate"</c> narrows the token
     /// below the account's own scopes.

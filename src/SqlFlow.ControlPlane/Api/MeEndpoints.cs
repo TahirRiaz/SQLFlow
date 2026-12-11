@@ -2,7 +2,9 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Options;
 using SqlFlow.Catalog;
+using SqlFlow.ControlPlane.Configuration;
 using SqlFlow.ControlPlane.Security;
 
 namespace SqlFlow.ControlPlane.Api;
@@ -18,10 +20,6 @@ public static class MeEndpoints
 {
     /// <summary>The longest a token name may be (matches the column bound); a label, not free-form content.</summary>
     private const int MaxNameLength = 200;
-
-    /// <summary>The furthest out an expiry may be set. A decade is generous for a service credential while still
-    /// bounding "never" to an explicit null rather than an accidental thousand-year date.</summary>
-    private const int MaxExpiryDays = 3650;
 
     public static RouteGroupBuilder MapMeEndpoints(this RouteGroupBuilder group)
     {
@@ -70,7 +68,7 @@ public static class MeEndpoints
 
     private static async Task<Results<Created<CreatedAccessTokenDto>, ProblemHttpResult>> CreateTokenAsync(
         CreateAccessTokenRequest request, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext,
-        AccessAudit audit, CancellationToken ct)
+        AccessAudit audit, IOptions<ControlPlaneOptions> options, CancellationToken ct)
     {
         if (!TryGetUserId(httpContext.User, out var userId))
         {
@@ -104,14 +102,23 @@ public static class MeEndpoints
                 detail: "A token's scopes must be a non-empty subset of your own scopes.");
         }
 
-        if (request.ExpiresInDays is { } days && (days < 1 || days > MaxExpiryDays))
+        // A token lives at most as long as the control plane allows (Auth:MaxTokenDays): one asked for longer is refused,
+        // and one asked for with no expiry is given the longest allowed. Only where it sets no limit may a token never
+        // expire, and then an expiry still stops at a decade rather than an accidental thousand-year date.
+        var maxDays = options.Value.Auth.MaxTokenDays;
+        var longest = maxDays > 0 ? maxDays : AuthOptions.LongestTokenDays;
+        if (request.ExpiresInDays is { } days && (days < 1 || days > longest))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest,
-                title: "Invalid expiry", detail: $"Expiry, when set, must be between 1 and {MaxExpiryDays} days.");
+                title: "Invalid expiry",
+                detail: maxDays > 0
+                    ? $"A token on this control plane lives between 1 and {longest} days (ControlPlane:Auth:MaxTokenDays)."
+                    : $"Expiry, when set, must be between 1 and {longest} days.");
         }
 
         var nowUtc = clock.GetUtcNow().UtcDateTime;
-        var expiresUtc = request.ExpiresInDays is { } d ? nowUtc.AddDays(d) : (DateTime?)null;
+        var expiresInDays = request.ExpiresInDays ?? (maxDays > 0 ? maxDays : null);
+        var expiresUtc = expiresInDays is { } d ? nowUtc.AddDays(d) : (DateTime?)null;
         var minted = AccessTokenGenerator.Mint();
         var id = await AccessTokenStore.CreateAsync(
             catalog, userId, name, minted.Hash, minted.DisplayPrefix, string.Join(' ', granted), expiresUtc, nowUtc, ct)

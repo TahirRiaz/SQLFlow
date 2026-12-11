@@ -289,11 +289,31 @@ public sealed class AuthOptions
     /// </summary>
     public string? LocalSignIn { get; set; }
 
+    /// <summary>
+    /// The longest a personal access token may live, in days: a token asked for longer is refused, and one asked for with
+    /// no expiry is given this many days. 0 sets no limit, so a token may also never expire. It bounds the tokens made
+    /// from now on; a token made before keeps its expiry, and a token the control plane's configuration sets (a node's)
+    /// is set there.
+    /// </summary>
+    public int MaxTokenDays { get; set; } = DefaultMaxTokenDays;
+
+    /// <summary>The default <see cref="MaxTokenDays"/>: a year.</summary>
+    public const int DefaultMaxTokenDays = 365;
+
+    /// <summary>The largest <see cref="MaxTokenDays"/>, and the longest a token may live when it sets no limit.</summary>
+    public const int LongestTokenDays = 3650;
+
     public void Validate()
     {
         if (!string.IsNullOrWhiteSpace(LocalSignIn))
         {
             LocalSignInModes.Normalize(LocalSignIn);
+        }
+
+        if (MaxTokenDays is < 0 or > LongestTokenDays)
+        {
+            throw new InvalidOperationException(
+                $"ControlPlane:Auth:MaxTokenDays must be between 0 (no limit) and {LongestTokenDays}; it is {MaxTokenDays}.");
         }
     }
 }

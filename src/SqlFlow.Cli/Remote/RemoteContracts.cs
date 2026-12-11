@@ -54,7 +54,7 @@ internal sealed record AccessTokenDto(
     DateTime? ExpiresUtc, DateTime? LastUsedUtc, DateTime? RevokedUtc);
 
 /// <summary>Creates a personal access token (<c>POST /api/v1/me/tokens</c>); scopes are capped server-side to
-/// the caller's own, and a null expiry means the token never expires.</summary>
+/// the caller's own, and a null expiry gives the longest the control plane allows (never, where it sets no limit).</summary>
 internal sealed record CreateAccessTokenRequest(string Name, IReadOnlyList<string>? Scopes, int? ExpiresInDays);
 
 /// <summary>The one-time response to creating a token: the listing view plus the never-again-retrievable

@@ -116,7 +116,8 @@ public static class AuthEndpoints
             Local: true,
             Bootstrap: !string.IsNullOrEmpty(value.Jwt.BootstrapSecret),
             Entra: entra,
-            LocalSignIn: value.LocalSignInMode));
+            LocalSignIn: value.LocalSignInMode,
+            MaxTokenDays: value.Auth.MaxTokenDays));
     }
 
     /// <summary>The detail every refused password sign-in carries while password sign-in is break-glass only: the same

@@ -43,6 +43,9 @@ export interface AuthProviders {
   /** Who signs in with a password: every local account (`all`), or the administrator's break-glass account alone
    * (`breakGlass`) while everyone else signs in with Microsoft. Absent from a control plane that predates it: `all`. */
   localSignIn?: "all" | "breakGlass";
+  /** The longest a personal access token may live, in days (`ControlPlane:Auth:MaxTokenDays`); 0 for no limit. Absent
+   * from a control plane that predates it: no limit. */
+  maxTokenDays?: number;
 }
 
 // ---- Environments -------------------------------------------------------------------------------------------------

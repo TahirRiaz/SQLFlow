@@ -79,7 +79,9 @@ plane keeps it.
 
 Password and device sign-ins mint a personal access token (`--token-name`, `--expires-days` default 90,
 `--no-expiry`, `--scopes "read operate"` to narrow) and store that, never the password and never the
-expiring session JWT, so the stored credential is always revocable server-side.
+expiring session JWT, so the stored credential is always revocable server-side. A token lives at most as long as the
+control plane allows (`ControlPlane:Auth:MaxTokenDays`, a year by default): a longer `--expires-days` is refused, and
+`--no-expiry` gets the longest allowed, or a token that never expires where the setting is 0.
 
 ```
 sqlflow user reset-password <username> [--db <conn-ref>]   # local-user password reset, direct against the catalog

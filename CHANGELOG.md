@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2026-11-10. Building needs the .NET 10 SDK, the images build on `sdk:10.0` and run on `aspnet:10.0` and
   `runtime:10.0` (Ubuntu 24.04), and a list a catalog query filters by still travels as one parameter, however long
   ([getting started](docs/reference/guides/getting-started.md)).
+- **A personal access token lives at most a year** (`ControlPlane:Auth:MaxTokenDays`, default 365): a longer expiry is
+  refused, a token asked for with none (the GUI's old default, `sqlflow login --no-expiry`) is given the year, and the
+  Access tokens page starts at 90 days and offers no more than the control plane allows. Set it to 0 to allow tokens
+  that never expire again; tokens made before keep their expiry
+  ([personal access tokens](docs/reference/concepts/authentication-and-identity.md)).
 - **Each role does what its scopes allow.** Read, operate and author routes check their scope; registering, editing or
   removing a repository source is an admin's; the GUI offers an action only to a session holding its scope
   ([authentication and identity](docs/reference/concepts/authentication-and-identity.md#tokens-scopes-and-roles)).
