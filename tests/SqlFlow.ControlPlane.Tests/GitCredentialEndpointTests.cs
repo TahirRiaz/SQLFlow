@@ -214,7 +214,8 @@ public sealed class GitCredentialEndpointTests
             ("SQLFLOW_TEST_NEVER_READ", null));
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        // Registering, discovering and checking a remote are an administrator's.
+        var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
         const string remote = "https://git.evil.example/acme/flows.git";
         const string credential = "${env:SQLFLOW_TEST_NEVER_READ}";
         object body = route switch
@@ -241,7 +242,8 @@ public sealed class GitCredentialEndpointTests
             ("SQLFLOW_TEST_GIT_CREDENTIAL", "token-value"));
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        // Registering, discovering and checking a remote are an administrator's.
+        var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
 
         using var response = await PostAsync(client, token, "/api/v1/repos/check",
             new CheckRepoAccessRequest("https://git.invalid/acme/flows.git", "main", "${env:SQLFLOW_TEST_GIT_CREDENTIAL}", null));
