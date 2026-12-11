@@ -260,7 +260,9 @@ a token's redirect, so the bootstrap holds the answer for the session to finish 
 - The hidden frame loads the GUI's origin (the redirect URI the app registration already names), and that page load
   passes the answer on to the page waiting on it (MSAL's redirect bridge) instead of starting the GUI. So the origin
   must never be served with a header that refuses a frame of its own origin (`X-Frame-Options: DENY`,
-  `frame-ancestors 'none'`); `gui/nginx.conf` says so where the GUI is served.
+  `frame-ancestors 'none'`): `gui/nginx.conf` sends `X-Frame-Options: SAMEORIGIN`, and the Content-Security-Policy the
+  GUI's container writes at start (`gui/docker/40-runtime-config.sh`) allows `frame-ancestors 'self'` and the authority
+  (`SQLFLOW_ENTRA_AUTHORITY`) as a frame source.
 - The app registration must hold the API's delegated permission, with consent (an administrator's, where the tenant
   lets no user consent): Entra issues no token for a scope the registration does not list.
 - A page an editor hosts has no Microsoft sign-in of its own, and a session a local account or the bootstrap secret
