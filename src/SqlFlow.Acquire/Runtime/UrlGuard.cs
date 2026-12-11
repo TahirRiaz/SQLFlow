@@ -1,51 +1,104 @@
 using System.Net;
-using System.Net.Sockets;
 using SqlFlow.Core;
 
 namespace SqlFlow.Acquire.Runtime;
 
 /// <summary>
-/// SSRF guard for outbound acquisition requests. A URL must be <c>http</c>/<c>https</c> with a host; a literal-IP
-/// host in a private, loopback, link-local (incl. the cloud metadata address 169.254.169.254), unspecified,
-/// multicast, or unique-local range is always rejected; and when an allowlist is configured the host must match it
-/// (<c>*.suffix</c> matches the bare domain and any subdomain, anything else is an exact host match).
+/// A request the URL guard refused: its scheme, its host, or the address it would connect to is not one a flow may reach.
+/// No retry changes the verdict, so the executor never repeats a refused request.
+/// </summary>
+public sealed class UrlRefusedException : SqlFlowException
+{
+    public UrlRefusedException(string message)
+        : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// SSRF guard for outbound requests. A URL must be <c>http</c>/<c>https</c> with a host; an address written as the host
+/// must be one the <see cref="NetworkPolicy"/> reaches (never link-local, metadata or platform addresses; loopback and
+/// private ranges only when allowed); a name that means loopback everywhere (<c>localhost</c>) is refused unless loopback
+/// is allowed; and when an allowlist is configured the host must match it (<c>*.suffix</c> matches the bare domain and any
+/// subdomain, anything else is an exact host match). The addresses a host name resolves to are checked against the same
+/// policy when the connection opens (<see cref="HttpClientBuilder"/>), and a redirect is followed only to a URL this guard
+/// lets through, never from https to http (<see cref="HttpExecutor"/>).
 /// </summary>
 public sealed class UrlGuard
 {
     private readonly IReadOnlyList<string> _allowlist;
 
+    /// <summary>A guard over the strict policy: public addresses only.</summary>
     public UrlGuard(IReadOnlyList<string> allowlist)
+        : this(allowlist, new NetworkPolicy())
+    {
+    }
+
+    /// <param name="allowlist">The hosts requests may name; empty lets any host through that <paramref name="network"/> reaches.</param>
+    /// <param name="network">The addresses requests may reach.</param>
+    public UrlGuard(IReadOnlyList<string> allowlist, NetworkPolicy network)
     {
         ArgumentNullException.ThrowIfNull(allowlist);
+        ArgumentNullException.ThrowIfNull(network);
         _allowlist = allowlist;
+        Network = network;
     }
+
+    /// <summary>The addresses the guard lets requests reach.</summary>
+    public NetworkPolicy Network { get; }
 
     public void Check(Uri url)
     {
         ArgumentNullException.ThrowIfNull(url);
 
-        if (url.Scheme is not ("http" or "https"))
+        if (!url.IsAbsoluteUri || url.Scheme is not ("http" or "https"))
         {
-            throw new SqlFlowException($"URL '{url}' uses scheme '{url.Scheme}'; only http and https are allowed.");
+            throw new UrlRefusedException(
+                $"URL '{HeaderRedaction.DescribeUrl(url)}' uses scheme '{(url.IsAbsoluteUri ? url.Scheme : "(none)")}'; only http and https are allowed.");
         }
 
         var host = url.Host;
         if (string.IsNullOrEmpty(host))
         {
-            throw new SqlFlowException($"URL '{url}' has no host.");
+            throw new UrlRefusedException($"URL '{HeaderRedaction.DescribeUrl(url)}' has no host.");
         }
 
-        if (IPAddress.TryParse(host, out var ip) && IsDangerous(ip))
+        // A name that means loopback everywhere is refused here, before anything resolves it.
+        if (!Network.AllowLoopback
+            && (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new SqlFlowException($"URL '{url}' targets a blocked address range ({ip}). Private, loopback, link-local, and metadata addresses are not reachable.");
+            throw new UrlRefusedException(
+                $"URL '{HeaderRedaction.DescribeUrl(url)}' targets '{host}', a loopback address, which only a process with {NetworkPolicy.AllowLoopbackVariable}=true reaches.");
+        }
+
+        if (IPAddress.TryParse(url.IdnHost.Trim('[', ']'), out var ip) && Network.Refusal(ip) is { } refusal)
+        {
+            throw new UrlRefusedException($"URL '{HeaderRedaction.DescribeUrl(url)}' targets {ip}, {refusal}.");
         }
 
         if (_allowlist.Count > 0 && !IsAllowed(host))
         {
-            throw new SqlFlowException(
+            throw new UrlRefusedException(
                 $"Host '{host}' is not in the source url allowlist ({string.Join(", ", _allowlist)}). " +
                 "Add it to reliability.urlAllowlist to permit the request.");
         }
+    }
+
+    /// <summary>
+    /// Checks a redirect from <paramref name="from"/> to <paramref name="to"/>: the target passes <see cref="Check"/>, and a
+    /// redirect never leaves https for http.
+    /// </summary>
+    public void CheckRedirect(Uri from, Uri to)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        ArgumentNullException.ThrowIfNull(to);
+        if (from.IsAbsoluteUri && from.Scheme == Uri.UriSchemeHttps && to.IsAbsoluteUri && to.Scheme == Uri.UriSchemeHttp)
+        {
+            throw new UrlRefusedException(
+                $"{HeaderRedaction.DescribeUrl(from)} redirected to {HeaderRedaction.DescribeUrl(to)}; a redirect from https to http is refused.");
+        }
+
+        Check(to);
     }
 
     private bool IsAllowed(string host)
@@ -62,53 +115,6 @@ public sealed class UrlGuard
                 }
             }
             else if (host.Equals(pattern, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsDangerous(IPAddress ip)
-    {
-        if (IPAddress.IsLoopback(ip))
-        {
-            return true;
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = ip.GetAddressBytes();
-            return b[0] switch
-            {
-                0 => true,                          // 0.0.0.0/8 unspecified
-                10 => true,                         // 10.0.0.0/8 private
-                127 => true,                        // loopback (also caught above)
-                169 when b[1] == 254 => true,       // 169.254.0.0/16 link-local (incl. 169.254.169.254 metadata)
-                172 when b[1] >= 16 && b[1] <= 31 => true, // 172.16.0.0/12 private
-                192 when b[1] == 168 => true,       // 192.168.0.0/16 private
-                >= 224 => true,                     // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
-                _ => false,
-            };
-        }
-
-        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            if (ip.IsIPv6LinkLocal || ip.IsIPv6Multicast || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6None))
-            {
-                return true;
-            }
-
-            // Unique-local addresses fc00::/7 (first byte 0xFC or 0xFD).
-            var b = ip.GetAddressBytes();
-            if ((b[0] & 0xFE) == 0xFC)
-            {
-                return true;
-            }
-
-            // IPv4-mapped IPv6 (::ffff:a.b.c.d) must be judged on the embedded v4 address.
-            if (ip.IsIPv4MappedToIPv6 && IsDangerous(ip.MapToIPv4()))
             {
                 return true;
             }

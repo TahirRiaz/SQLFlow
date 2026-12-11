@@ -52,25 +52,28 @@ public sealed class DataverseSourceReader : ISourceReader
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
     private readonly ConditionalWeakTable<SourceSpec, ParkedSlot> _parked = new();
-    private readonly ConcurrentDictionary<int, HttpClient> _clients = new();
+    private readonly NetworkPolicy? _network;
+    private readonly ConcurrentDictionary<(int TimeoutSeconds, NetworkPolicy Network), HttpClient> _clients = new();
     private readonly ConcurrentDictionary<string, TokenCredential> _credentials = new(StringComparer.Ordinal);
 
     /// <summary>Builds the reader the engine registers: secrets through the run's resolver, the ambient Azure identity
-    /// from the host's <c>SQLFLOW_AZURE_AUTH</c>, the real network and clock.</summary>
+    /// from the host's <c>SQLFLOW_AZURE_AUTH</c>, the real network and clock, and the addresses this process's environment
+    /// lets a flow reach (<see cref="NetworkPolicy.FromEnvironment"/>, read at each read).</summary>
     public DataverseSourceReader(ISecretResolver secrets, IAzureCredentialFactory ambient, ILogger<DataverseSourceReader>? logger = null, TimeProvider? time = null)
         : this(secrets, ambient, handler: null, tokens: null, time ?? TimeProvider.System, logger ?? (ILogger)NullLogger.Instance)
     {
     }
 
     /// <summary>The seam the tests use: a scripted service behind <paramref name="handler"/>, a token source that needs no
-    /// identity, and a clock that does not really wait.</summary>
+    /// identity, a clock that does not really wait, and the addresses the reader may reach (the environment's when null).</summary>
     internal DataverseSourceReader(
         ISecretResolver secrets,
         IAzureCredentialFactory? ambient,
         HttpMessageHandler? handler,
         Func<DataverseSourceOptions, IDataverseTokenProvider>? tokens,
         TimeProvider time,
-        ILogger logger)
+        ILogger logger,
+        NetworkPolicy? network = null)
     {
         ArgumentNullException.ThrowIfNull(secrets);
         ArgumentNullException.ThrowIfNull(time);
@@ -81,6 +84,7 @@ public sealed class DataverseSourceReader : ISourceReader
         _tokens = tokens;
         _time = time;
         _logger = logger;
+        _network = network;
     }
 
     public bool CanHandle(string sourceType) => DataverseSourceOptions.IsDataverse(sourceType);
@@ -141,8 +145,9 @@ public sealed class DataverseSourceReader : ISourceReader
     {
         var options = DataverseSourceOptions.Parse(source);
         var tokens = _tokens?.Invoke(options) ?? await TokenProviderAsync(options, ct).ConfigureAwait(false);
+        var network = _network ?? NetworkPolicy.FromEnvironment();
         var executor = new HttpExecutor(
-            HttpClientFor(options.TimeoutSeconds),
+            HttpClientFor(options.TimeoutSeconds, network),
             new RetryPolicy(
                 new AcquireRetry
                 {
@@ -153,7 +158,7 @@ public sealed class DataverseSourceReader : ISourceReader
                 },
                 _time),
             new RateLimiter(0, _time),
-            new UrlGuard([options.Environment.Host]),
+            new UrlGuard([options.Environment.Host], network),
             (long)options.MaxPageMegabytes * 1024 * 1024,
             _time,
             $"Lower the source option '{DataverseSourceOptions.PageSizeOption}' (rows per page), or raise '{DataverseSourceOptions.MaxPageMegabytesOption}'.");
@@ -303,16 +308,17 @@ public sealed class DataverseSourceReader : ISourceReader
         }
     }
 
-    private HttpClient HttpClientFor(int timeoutSeconds)
-        => _clients.GetOrAdd(timeoutSeconds, seconds =>
+    private HttpClient HttpClientFor(int timeoutSeconds, NetworkPolicy network)
+        => _clients.GetOrAdd((timeoutSeconds, network), key =>
         {
             if (_handler is null)
             {
-                // The shared hardened client: keep-alive probes, address racing, decompression, a stable user agent.
-                return HttpClientBuilder.Build(new AcquireReliability { TimeoutSeconds = seconds });
+                // The shared hardened client: keep-alive probes, address racing over the addresses the network policy
+                // reaches, decompression, a stable user agent.
+                return HttpClientBuilder.Build(new AcquireReliability { TimeoutSeconds = key.TimeoutSeconds }, key.Network);
             }
 
-            return new HttpClient(_handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(seconds) };
+            return new HttpClient(_handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(key.TimeoutSeconds) };
         });
 
     private async Task<IDataverseTokenProvider> TokenProviderAsync(DataverseSourceOptions options, CancellationToken ct)

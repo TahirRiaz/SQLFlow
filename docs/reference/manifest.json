@@ -1179,7 +1179,9 @@
         ".sqlflow/env",
         "precedence",
         "sqlflow_azure_auth",
-        "secrets"
+        "secrets",
+        "sqlflow_acquire_private_networks",
+        "ssrf"
       ],
       "related": [
         "concept-connections-and-secrets",
@@ -1201,7 +1203,9 @@
         "deploy/docker/worker-entrypoint.sh",
         "deploy/compose/docker-compose.yml",
         "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs",
-        "src/SqlFlow.SourceControl/GitCredentialHosts.cs"
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs",
+        "src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs"
       ]
     },
     {
@@ -2385,6 +2389,9 @@
         "src/SqlFlow.Acquire/Runtime/AuthResolver.cs",
         "src/SqlFlow.Acquire/Runtime/RetryPolicy.cs",
         "src/SqlFlow.Acquire/Runtime/UrlGuard.cs",
+        "src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpExecutor.cs",
         "src/SqlFlow.Acquire/Runtime/TemplateEngine.cs"
       ]
     },
@@ -4926,6 +4933,8 @@
         "src/SqlFlow.Acquire/Runtime/RetryPolicy.cs",
         "src/SqlFlow.Acquire/Runtime/RateLimiter.cs",
         "src/SqlFlow.Acquire/Runtime/UrlGuard.cs",
+        "src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs",
         "src/SqlFlow.Acquire/Runtime/HttpExecutor.cs",
         "src/SqlFlow.Acquire/Runtime/HeaderRedaction.cs"
       ]

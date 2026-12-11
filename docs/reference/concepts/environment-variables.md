@@ -12,6 +12,8 @@ keywords:
   - precedence
   - sqlflow_azure_auth
   - secrets
+  - sqlflow_acquire_private_networks
+  - ssrf
 related:
   - concept-connections-and-secrets
   - flow-connections
@@ -32,6 +34,8 @@ sourceRefs:
   - deploy/compose/docker-compose.yml
   - src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs
   - src/SqlFlow.SourceControl/GitCredentialHosts.cs
+  - src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs
+  - src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs
 ---
 
 # SQLFLOW_* environment variables and the .sqlflow/env file
@@ -59,6 +63,9 @@ All conventional names are strictly UPPERCASE because environment variables are 
 | `SQLFLOW_GITHUB_APP_API_URL` | workers, control plane | The API root of GitHub Enterprise Server (`https://<host>/api/v3`) or GHE.com; `https://api.github.com` when unset. |
 | `SQLFLOW_AZURE_AUTH` | every Azure access path | Selects the Azure credential mode (see below). |
 | `SQLFLOW_AZURE_STORAGE_ENDPOINT` | every Azure Storage read and write | `auto` (the default), `blob` or `dfs`: which of an account's endpoints its requests go to ([Azure Storage endpoints](azure-storage-endpoints.md)). |
+| `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS` | every HTTP request a flow makes (api, trl, a dataverse source): workers, control plane, CLI | The private ranges those requests may reach, as CIDR ranges or single addresses separated by commas, semicolons or white space (`10.20.0.0/16,fd12:3456::/48`). Empty by default: public addresses only ([below](#acquisition-network-settings)). |
+| `SQLFLOW_ACQUIRE_ALLOW_LOOPBACK` | the same | `true` lets those requests reach a loopback address (a local stub, a test). Off by default. |
+| `SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS` | the same | `true` lets a flow that declares `reliability.verifyTls: false` run in this process. Off by default. |
 | `SQLFLOW_TEST_DB` | this repository's integration tests | The integration-test sink database; the legacy name `SQLFlowSinkConStr` is honored as a fallback in the tests. |
 | `SQLFLOW_WORKER_POOL` | `Dockerfile.worker` entrypoint only | Comma-separated pools the container serves; translated to `--pool`. |
 | `SQLFLOW_WORKER_POLL_SECONDS` | `Dockerfile.worker` entrypoint only | How long each poll waits for work; translated to `--poll-seconds`. |
@@ -117,6 +124,40 @@ reached over whichever of its Blob and Data Lake endpoints this host can reach, 
 every Azure Storage request, naming the variable and the values it takes.
 
 `IS_RUNNING_IN_AZURE=true|false` force-overrides in-Azure detection in both directions. Without the override, the process counts as in-Azure when any of these is non-empty: `WEBSITE_INSTANCE_ID`, `FUNCTIONS_WORKER_RUNTIME`, `AZURE_CONTAINER_INSTANCE_ROOT_PATH`, `KUBERNETES_SERVICE_HOST`, `AZURE_VM_RESOURCE_GROUP`, `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_HEADER`, `APPSETTING_WEBSITE_SITE_NAME`. Off-cloud, the default chain excludes the managed-identity credential (no stall on the IMDS probe) and enables developer credentials (Visual Studio, VS Code, interactive browser, Azure CLI).
+
+## Acquisition network settings
+
+Every HTTP request a flow makes (an api flow's data, token and discovery calls, a translation flow's delivery, a
+`dataverse` source's reads) goes through one guard (src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs), which reads three
+settings from the process environment at each run. A host that runs flows (a worker, the control plane, which also runs
+the GUI's debug runs, and the CLI) needs the same values; with none set, a flow reaches public addresses only.
+
+- `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS` lists the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10`, `fc00::/7`, `fec0::/10`) a flow may reach: what an API behind a private endpoint resolves to, or any
+  target of a host integrated into a private network. It is checked against the address a URL names and against every
+  address a host name resolves to as the connection opens, on every redirect too. Listing a wider range reaches nothing
+  more: loopback, link-local (`169.254.0.0/16`, where the cloud metadata services answer), the Azure wireserver
+  `168.63.129.16` and the other metadata addresses stay unreachable whatever it lists.
+- `SQLFLOW_ACQUIRE_ALLOW_LOOPBACK=true` lets a flow reach `127.0.0.0/8`, `::1` and the names `localhost` and
+  `*.localhost`: a stub API on a developer machine, a test. Never set it where the host runs other services a flow
+  should not reach.
+- `SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS=true` lets a flow that declares `reliability.verifyTls: false` run here. A flow
+  document is a repository file, so turning certificate checks off takes the deployment's agreement as well as the
+  flow's. Trusting the issuing authority on the host is the better fix.
+
+What happens when one is missing or wrong (each fails the run, or the one request, with no retry):
+
+- A private address no listed range covers:
+  `URL 'https://10.1.2.3/orders' targets 10.1.2.3, a private address, which a flow reaches only when the deployment lists its range under SQLFLOW_ACQUIRE_PRIVATE_NETWORKS.`
+  A host name that resolves to one: `'api.internal.example' resolves only to addresses a flow may not reach: 10.1.2.3 (a private address, ...).`
+- A loopback target without its switch: `... a loopback address, which only a process with SQLFLOW_ACQUIRE_ALLOW_LOOPBACK=true reaches.`
+- `verifyTls: false` without its switch:
+  `This flow declares reliability.verifyTls: false, and this deployment verifies every certificate. A deployment that has to reach a target with a self-signed or enterprise-internal certificate sets SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS=true on the hosts that run the flow; the better fix is to trust the issuing authority on those hosts instead.`
+- An entry of `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS` that is neither a range nor an address:
+  `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS lists '<entry>', which is not a CIDR range such as 10.20.0.0/16 or fd12:3456::/48, nor an address.`
+
+The [api flow's reliability settings](../flow/api.md#the-network-policy-redirects-and-tls) say how redirects are
+followed and which headers a redirect to another host keeps.
 
 ## Container and compose contracts
 

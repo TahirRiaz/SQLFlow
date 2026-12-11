@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using SqlFlow.Core;
 using SqlFlow.Core.Acquire;
@@ -46,10 +47,11 @@ public sealed record HttpFetchResult(
 }
 
 /// <summary>
-/// Executes a single HTTP request through the shared reliability stack: rate limit, SSRF guard, bounded retry with
-/// backoff, and a hard response-size cap. Retries rebuild the request from the factory (a message cannot be resent),
-/// so every attempt is a clean request. A 2xx returns the bytes; a non-retryable or exhausted failure throws with
-/// the status and a truncated body preview.
+/// Executes a single HTTP request through the shared reliability stack: rate limit, SSRF guard (on the request and on
+/// every redirect it follows), bounded retry with backoff, and a hard response-size cap. Retries rebuild the request from
+/// the factory (a message cannot be resent), so every attempt is a clean request. A 2xx returns the bytes; a
+/// non-retryable or exhausted failure throws with the status and a truncated body preview. A request the guard or the
+/// network policy refuses is never retried.
 /// </summary>
 public sealed class HttpExecutor
 {
@@ -80,7 +82,7 @@ public sealed class HttpExecutor
     /// <param name="client">The client every attempt is sent with.</param>
     /// <param name="retry">The retry policy for transient failures.</param>
     /// <param name="rateLimiter">The outbound rate cap, awaited before every attempt.</param>
-    /// <param name="urlGuard">The SSRF guard every request URL passes before it is sent.</param>
+    /// <param name="urlGuard">The SSRF guard every request URL, and every redirect, passes before it is sent.</param>
     /// <param name="maxResponseBytes">The hard cap on one response body held in memory.</param>
     /// <param name="time">The clock retries wait on.</param>
     /// <param name="oversizeAdvice">The sentence a response over the cap ends with: what the caller's own settings
@@ -103,7 +105,16 @@ public sealed class HttpExecutor
         _oversizeAdvice = oversizeAdvice;
     }
 
-    /// <param name="requestFactory">Builds a fresh request per attempt.</param>
+    /// <summary>The most redirects one request follows.</summary>
+    public const int MaxRedirects = 5;
+
+    /// <summary>The request headers a redirect to another host keeps: none that could carry a credential.</summary>
+    private static readonly HashSet<string> CarriedAcrossHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "User-Agent",
+    };
+
+    /// <param name="requestFactory">Builds a fresh request per attempt (and per redirect it follows).</param>
     /// <param name="allowStatuses">Non-2xx statuses to return instead of throwing (e.g. a 202 pagination sentinel).</param>
     /// <param name="responseCharset">The response body's ACTUAL charset, overriding the declared one, for
     /// endpoints that label their payload wrongly (see <see cref="AcquireRequest.ResponseCharset"/>).</param>
@@ -120,16 +131,18 @@ public sealed class HttpExecutor
         {
             await _rateLimiter.AcquireAsync(ct).ConfigureAwait(false);
 
-            using var request = requestFactory();
-            if (request.RequestUri is { } uri)
+            using var first = requestFactory();
+            if (first.RequestUri is { } uri)
             {
                 _urlGuard.Check(uri);
             }
 
+            using var hops = new Hops(first);
             HttpResponseMessage? response = null;
             try
             {
-                response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                response = await SendFollowingAsync(hops, requestFactory, allowStatuses, ct).ConfigureAwait(false);
+                var request = hops.Current;
                 var status = response.StatusCode;
                 var code = (int)status;
 
@@ -149,12 +162,18 @@ public sealed class HttpExecutor
 
                 await Task.Delay(decision.Delay, _time, ct).ConfigureAwait(false);
             }
+            catch (HttpRequestException ex) when (Refusal(ex) is { } refused)
+            {
+                // The connection would have opened to an address the network policy does not reach: a verdict on the
+                // URL, which no retry changes.
+                ExceptionDispatchInfo.Throw(refused);
+            }
             catch (HttpRequestException ex)
             {
                 var decision = _retry.Next(attempt, null, null);
                 if (!decision.ShouldRetry)
                 {
-                    throw new SqlFlowException($"HTTP transport failure calling {request.RequestUri}: {ex.Message}", ex);
+                    throw new SqlFlowException($"HTTP transport failure calling {hops.Current.RequestUri}: {ex.Message}", ex);
                 }
 
                 await Task.Delay(decision.Delay, _time, ct).ConfigureAwait(false);
@@ -172,7 +191,7 @@ public sealed class HttpExecutor
                 var decision = _retry.Next(attempt, null, null);
                 if (!decision.ShouldRetry)
                 {
-                    throw new SqlFlowException($"HTTP transport failure reading the response from {request.RequestUri}: {ex.Message}", ex);
+                    throw new SqlFlowException($"HTTP transport failure reading the response from {hops.Current.RequestUri}: {ex.Message}", ex);
                 }
 
                 await Task.Delay(decision.Delay, _time, ct).ConfigureAwait(false);
@@ -183,7 +202,7 @@ public sealed class HttpExecutor
                 var decision = _retry.Next(attempt, null, null);
                 if (!decision.ShouldRetry)
                 {
-                    throw new SqlFlowException($"HTTP request to {request.RequestUri} timed out after {_client.Timeout.TotalSeconds:0}s.", ex);
+                    throw new SqlFlowException($"HTTP request to {hops.Current.RequestUri} timed out after {_client.Timeout.TotalSeconds:0}s.", ex);
                 }
 
                 await Task.Delay(decision.Delay, _time, ct).ConfigureAwait(false);
@@ -191,6 +210,122 @@ public sealed class HttpExecutor
             finally
             {
                 response?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sends the request and follows the redirects it is answered with, at most <see cref="MaxRedirects"/>, the way
+    /// SocketsHttpHandler would (300, 301 and 302 turn a POST into a GET, 303 turns anything but a HEAD into one, 307 and
+    /// 308 keep the method and the body), except that every hop passes the URL guard first (its scheme, host, allowlist and
+    /// address; never from https to http) and a hop to another host carries none of the request's credentials or the
+    /// flow's headers. A redirect status the caller takes as an answer (<paramref name="allowStatuses"/>) and one without a
+    /// <c>Location</c> are not followed.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendFollowingAsync(Hops hops, Func<HttpRequestMessage> factory, IReadOnlySet<int>? allowStatuses, CancellationToken ct)
+    {
+        var response = await _client.SendAsync(hops.Current, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        for (var followed = 0; ; followed++)
+        {
+            var code = (int)response.StatusCode;
+            if (code is not (300 or 301 or 302 or 303 or 307 or 308)
+                || (allowStatuses?.Contains(code) ?? false)
+                || response.Headers.Location is not { } location)
+            {
+                return response;
+            }
+
+            try
+            {
+                var from = hops.Current.RequestUri
+                    ?? throw new SqlFlowException("A redirected request has no URL to resolve its redirect against.");
+                var target = location.IsAbsoluteUri ? location : new Uri(from, location);
+                if (followed == MaxRedirects)
+                {
+                    throw new SqlFlowException(
+                        $"{HeaderRedaction.DescribeUrl(hops.First.RequestUri)} was redirected more than {MaxRedirects} times; " +
+                        $"the last redirect named {HeaderRedaction.DescribeUrl(target)}.");
+                }
+
+                _urlGuard.CheckRedirect(from, target);
+                var next = factory();
+                hops.Add(next);
+                var method = ForcesGet(code, hops.Previous.Method) ? HttpMethod.Get : hops.Previous.Method;
+                if (method != next.Method)
+                {
+                    next.Content?.Dispose();
+                    next.Content = null;
+                    next.Method = method;
+                }
+
+                // Every hop is built by the factory, so it carries what the first request carried for the first host:
+                // whatever host the hops passed through, a hop is judged against that one.
+                next.RequestUri = target;
+                if (!SameAuthority(hops.First.RequestUri ?? from, target))
+                {
+                    foreach (var name in next.Headers.Select(h => h.Key).Where(n => !CarriedAcrossHosts.Contains(n)).ToList())
+                    {
+                        next.Headers.Remove(name);
+                    }
+                }
+            }
+            finally
+            {
+                response.Dispose();
+            }
+
+            response = await _client.SendAsync(hops.Current, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Whether a redirect with <paramref name="status"/> turns a request of <paramref name="method"/> into a GET without a body.</summary>
+    private static bool ForcesGet(int status, HttpMethod method) => status switch
+    {
+        300 or 301 or 302 => method == HttpMethod.Post,
+        303 => method != HttpMethod.Get && method != HttpMethod.Head,
+        _ => false,
+    };
+
+    /// <summary>Whether <paramref name="target"/> is the host <paramref name="origin"/> named, on its port or on https's where the origin was plain http.</summary>
+    private static bool SameAuthority(Uri origin, Uri target)
+        => string.Equals(origin.IdnHost, target.IdnHost, StringComparison.OrdinalIgnoreCase)
+           && (origin.Port == target.Port
+               || (origin.Scheme == Uri.UriSchemeHttp && target.Scheme == Uri.UriSchemeHttps && origin.IsDefaultPort && target.IsDefaultPort));
+
+    /// <summary>The URL guard's refusal a failed connection carries, when that is why it failed.</summary>
+    private static UrlRefusedException? Refusal(Exception failure)
+    {
+        for (var current = failure.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is UrlRefusedException refused)
+            {
+                return refused;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The requests one attempt sent: the first, and one per redirect it followed, each disposed with the attempt.</summary>
+    private sealed class Hops(HttpRequestMessage first) : IDisposable
+    {
+        private readonly List<HttpRequestMessage> _followed = [];
+
+        public HttpRequestMessage First { get; } = first;
+
+        /// <summary>The request in flight.</summary>
+        public HttpRequestMessage Current => _followed.Count == 0 ? First : _followed[^1];
+
+        /// <summary>The request before the one in flight.</summary>
+        public HttpRequestMessage Previous => _followed.Count <= 1 ? First : _followed[^2];
+
+        public void Add(HttpRequestMessage next) => _followed.Add(next);
+
+        public void Dispose()
+        {
+            foreach (var request in _followed)
+            {
+                request.Dispose();
             }
         }
     }

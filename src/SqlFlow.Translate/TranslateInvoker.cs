@@ -26,17 +26,24 @@ internal sealed class TranslateInvoker
     private sealed record Batch(string Body, long Documents, IReadOnlyDictionary<string, object?>? Row, string Label);
 
     private readonly ISecretResolver _secrets;
-    private readonly Func<AcquireReliability, HttpClient> _httpClientFactory;
+    private readonly Func<AcquireReliability, HttpClient>? _httpClientFactory;
     private readonly TimeProvider _time;
+    private readonly NetworkPolicy? _network;
 
-    public TranslateInvoker(ISecretResolver secrets, Func<AcquireReliability, HttpClient> httpClientFactory, TimeProvider time)
+    /// <param name="secrets">Resolves the invoke step's URL, header and auth references.</param>
+    /// <param name="httpClientFactory">Builds the delivery's HTTP client in place of <see cref="HttpClientBuilder"/> (the
+    /// tests' recording handlers); null builds the hardened client over the network policy.</param>
+    /// <param name="time">The clock retries and the rate limit wait on.</param>
+    /// <param name="network">The addresses the delivery may reach; null reads them from the process environment at each
+    /// delivery (<see cref="NetworkPolicy.FromEnvironment"/>).</param>
+    public TranslateInvoker(ISecretResolver secrets, Func<AcquireReliability, HttpClient>? httpClientFactory, TimeProvider time, NetworkPolicy? network = null)
     {
         ArgumentNullException.ThrowIfNull(secrets);
-        ArgumentNullException.ThrowIfNull(httpClientFactory);
         ArgumentNullException.ThrowIfNull(time);
         _secrets = secrets;
         _httpClientFactory = httpClientFactory;
         _time = time;
+        _network = network;
     }
 
     public async Task<(long Sent, long Skipped)> DeliverAsync(
@@ -58,14 +65,16 @@ internal sealed class TranslateInvoker
             return (0, 0);
         }
 
-        using var client = _httpClientFactory(reliability);
+        // One network policy for the delivery: the client's connections and both guards reach the same addresses.
+        var network = _network ?? NetworkPolicy.FromEnvironment();
+        using var client = _httpClientFactory is null ? HttpClientBuilder.Build(reliability, network) : _httpClientFactory(reliability);
         var retry = new RetryPolicy(reliability.Retry, _time);
         // One shared rate limiter, so the token request and the data requests together respect the cap.
         var limiter = new RateLimiter(reliability.RateLimitRps, _time);
-        var dataHttp = new HttpExecutor(client, retry, limiter, new UrlGuard(reliability.UrlAllowlist), reliability.MaxResponseBytes, _time);
-        // The auth/token endpoint keeps the IP-level SSRF guard but not the data-host allowlist, exactly as the
-        // acquisition engine composes it (the token issuer is routinely a different host).
-        var authHttp = new HttpExecutor(client, retry, limiter, new UrlGuard([]), reliability.MaxResponseBytes, _time);
+        var dataHttp = new HttpExecutor(client, retry, limiter, new UrlGuard(reliability.UrlAllowlist, network), reliability.MaxResponseBytes, _time);
+        // The auth/token endpoint keeps the network policy but not the data-host allowlist, exactly as the acquisition
+        // engine composes it (the token issuer is routinely a different host).
+        var authHttp = new HttpExecutor(client, retry, limiter, new UrlGuard([], network), reliability.MaxResponseBytes, _time);
 
         var auth = await new AuthResolver(_secrets).ResolveAsync(
             invoke.Auth, authHttp, new TemplateContext(_time.GetUtcNow()), ct).ConfigureAwait(false);

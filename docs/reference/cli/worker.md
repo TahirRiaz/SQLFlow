@@ -215,6 +215,9 @@ Why this matters: a severed run reports no outcome at all, so it is recovered on
 | `SQLFLOW_WORKER_POOL` | deploy/docker/worker-entrypoint.sh (container image only) | Translated to `--pool`; keeps pool config in the environment. |
 | `SQLFLOW_WORKER_POLL_SECONDS` | deploy/docker/worker-entrypoint.sh (container image only) | Translated to `--poll-seconds`. |
 | `SQLFLOW_WORKER_DRAIN_SECONDS` | deploy/docker/worker-entrypoint.sh (container image only) | Translated to `--drain-seconds`. |
+| `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS` | every HTTP request a flow makes | The private ranges (CIDR ranges or addresses, comma separated) the node's api, translation and `dataverse` requests may reach; empty reaches public addresses only (optional; [acquisition network settings](../concepts/environment-variables.md#acquisition-network-settings)). |
+| `SQLFLOW_ACQUIRE_ALLOW_LOOPBACK` | every HTTP request a flow makes | `true` lets a flow reach a loopback address on this node (optional; off by default). |
+| `SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS` | every HTTP request a flow makes | `true` lets a flow that declares `reliability.verifyTls: false` run on this node (optional; off by default). |
 
 `SQLFLOW_CATALOG_DB` is deliberately absent: a node never connects to the catalog. In addition, every `${env:...}` reference used by the flows themselves (source and target connection strings) must resolve on this node: credentials are resolved at the edge, per node.
 
