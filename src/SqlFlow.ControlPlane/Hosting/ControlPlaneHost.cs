@@ -548,6 +548,9 @@ public static class ControlPlaneHost
             app.UseForwardedHeaders(forwarded);
         }
 
+        // After the forwarded headers, so a request the ingress forwarded as https earns Strict-Transport-Security, and
+        // before the exception handler, so an error answer carries the browser hardening headers too.
+        app.UseMiddleware<SecurityHeadersMiddleware>();
         app.UseExceptionHandler();
         app.UseMiddleware<CorrelationIdMiddleware>();
         // Inside the exception handler, so whatever a request throws once its client has gone reaches it as a cancellation.
@@ -577,7 +580,9 @@ public static class ControlPlaneHost
             .DisableRateLimiting();
         app.MapHealthChecks("/health/startup", new HealthCheckOptions { Predicate = check => check.Tags.Contains(BootstrapReadiness.Tag) })
             .DisableRateLimiting();
-        app.MapOpenApi();
+        // The API's description is for signed-in callers alone: it names every route and its shape, which nobody needs
+        // before signing in.
+        app.MapOpenApi().RequireAuthorization(ControlPlanePolicies.Read);
 
         // The device-authorization approval page (the verificationUri for the RFC 8628 grant). Served at the root so the
         // URL advertised to a headless client resolves without a separate front-end deployment.

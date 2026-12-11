@@ -35,6 +35,8 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs
   - src/SqlFlow.ControlPlane/Infrastructure/CatalogConnectionProvider.cs
   - src/SqlFlow.ControlPlane/Infrastructure/GlobalExceptionHandler.cs
+  - src/SqlFlow.ControlPlane/Infrastructure/SecurityHeadersMiddleware.cs
+  - src/SqlFlow.ControlPlane/Security/DeviceApprovalPage.cs
   - src/SqlFlow.Catalog/RedactedFailure.cs
   - src/SqlFlow.ControlPlane/Infrastructure/FixedWindowLimiter.cs
   - src/SqlFlow.ControlPlane/Infrastructure/RateLimitRejection.cs
@@ -89,7 +91,8 @@ It exists so that a team has one place to observe the estate (repos, pipelines, 
 - The run queue lives in this process: the trigger endpoint journals a `queued` row through `IRunDispatcher` and tells the in-memory dispatcher, which hands work to nodes that poll for it and journals every placement with plain conditional updates (see "The dispatcher" below). Runs survive a restart (the dispatcher rebuilds from the journal) and are visible to the read API from the moment they are queued.
 - Every response passes through `CorrelationIdMiddleware`, and errors are surfaced as RFC problem details (`AddProblemDetails` plus a `GlobalExceptionHandler`). A 500 answers with the correlation id alone and logs the failure server side as `RedactedFailure.Describe` writes it (src/SqlFlow.Catalog/RedactedFailure.cs): the redacted message of the whole inner chain, each exception's type and redacted stack, and a `SqlException`'s error number, state and client connection id. The exception object itself is never handed to the logger, whose text would quote every message unredacted, and the exception handler middleware's own report of the same exception (category `Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware`) is filtered out for the same reason (`AddGlobalExceptionHandler`).
   A request whose client went away is not an error: whatever it throws from then on (a database provider can report its cancelled command as an error of its own, as SqlClient's "Operation cancelled by user" does) ends as a cancellation (`ClientAbortMiddleware`), logged at debug and answered 499.
-- OpenAPI is mapped at `/openapi/v1.json` via `MapOpenApi()`.
+- OpenAPI is mapped at `/openapi/v1.json` via `MapOpenApi()`, for a signed-in caller alone (the `read` policy): without a token it answers 401, since the description names every route and its shape.
+- Every answer, an error included, carries the browser hardening headers `SecurityHeadersMiddleware` writes (src/SqlFlow.ControlPlane/Infrastructure/SecurityHeadersMiddleware.cs), as the response starts and after the forwarded headers are read: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and, for an answer that sets no policy of its own, `Content-Security-Policy: frame-ancestors 'none'; default-src 'none'`. `Strict-Transport-Security: max-age=31536000; includeSubDomains` is added when the request came over https or an ingress that ends TLS forwarded it as https (the first `X-Forwarded-Proto` value); a browser ignores it over plain http, so it is not sent there. The one HTML page, `/device` (src/SqlFlow.ControlPlane/Security/DeviceApprovalPage.cs), sends its own policy: `default-src 'none'`, its inline style and script allowed by their SHA-256 hashes (taken from the page itself, so they always match), `connect-src 'self'` for the sign-in and approval calls, `form-action 'none'`, `base-uri 'none'` and `frame-ancestors 'none'`.
 
 ### Authentication and scopes
 

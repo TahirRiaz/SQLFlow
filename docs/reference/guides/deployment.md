@@ -79,7 +79,7 @@ docker compose up -d --scale worker=3   # more compute, nothing else changes
 ```
 
 - GUI: `http://localhost:8081` (sign in with the bootstrap admin from `.env`)
-- Control plane API: `http://localhost:5000` (OpenAPI at `/openapi/v1.json`)
+- Control plane API: `http://localhost:5000` (OpenAPI at `/openapi/v1.json`, with a bearer token)
 - SQL Server: published on host port `14333` for host-side tooling only
 
 On first start, bootstrap provisioning creates the catalog database, applies EF migrations, seeds the built-in roles, and creates the initial admin from `.env`. Bootstrap is idempotent: restarts converge to the same state and never reset an existing admin's password.
