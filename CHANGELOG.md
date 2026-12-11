@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Each role does what its scopes allow.** Read, operate and author routes check their scope; registering, editing or
+  removing a repository source is an admin's; the GUI offers an action only to a session holding its scope
+  ([authentication and identity](docs/reference/concepts/authentication-and-identity.md#tokens-scopes-and-roles)).
+- **An Entra user's role is the app role Entra assigns them,** mapped through `AzureAd:RoleMapping` at every sign-in
+  and at a renewal with a fresh ID token, and no longer edited on the Users page
+  ([roles from Entra app roles](docs/reference/concepts/authentication-and-identity.md#roles-from-entra-app-roles)).
+- **While Entra signs people in, password sign-in is the break-glass account's alone** (`Auth:LocalSignIn`)
+  ([break-glass only](docs/reference/concepts/authentication-and-identity.md#password-sign-in-is-break-glass-only-with-entra)).
+- **An AI client starts nothing destructive.** Every MCP call carries `X-SqlFlow-Surface`, and a run or route whose
+  operation a kind or module marks destructive is refused to it with 403; a schedule's run-now runs what the schedule
+  defines, for it as for a person
+  ([authentication and identity](docs/reference/concepts/authentication-and-identity.md)).
+- **A git credential goes only to an https remote on the GitHub App's host or one `SQLFLOW_GIT_CREDENTIAL_HOSTS` lists**
+  ([git credentials](docs/reference/concepts/control-plane.md#git-credentials-a-reference-never-a-secret)).
+- **A flow's HTTP requests reach only what the host's network policy allows,** every redirect is checked, and
+  `verifyTls: false` needs `SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS`
+  ([acquisition network settings](docs/reference/concepts/environment-variables.md#acquisition-network-settings)).
+- **The OpenAPI description is served to signed-in callers alone.**
 - A widening that rewrites the table and is not allowed (`schema.allowTableRewrite` unset) no longer fails the run with
   `SchemaRewriteNotPermittedException`: it is reported pending on every run, the table is untouched, and the load still
   runs. A load that would write a staged value into a column of another type in a way that changes it (a fraction into an
@@ -72,6 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **Every sign-in and access change is kept in an access audit,** read on Admin > Access audit, at
+  `GET /api/v1/access-audit` and with the VS Code extension's Open Access Audit, and removed after
+  `ControlPlane:AccessAudit:RetentionDays` (400) ([Access audit](docs/reference/concepts/access-audit.md)).
 - **SQL modules kept in the repository.** A file flow, an ingestion flow and a stored-procedure flow take
   `sqlModules:`, a list of `.sql` files beside the document, each defining one procedure, function or view (in any
   layout, as SQL Server Management Studio scripts it, without its `USE`). Every run keeps them on the flow's own
@@ -293,6 +314,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   durations too ([How long a run took](docs/reference/concepts/shadow-catalog.md#how-long-a-run-took)).
 
 ### Security
+- **A token carrying only the node scope reaches the node protocol and nothing else**
+  ([authentication and identity](docs/reference/concepts/authentication-and-identity.md#tokens-scopes-and-roles)).
+- **Stored errors and log lines are redacted of bearer and Authorization credentials, URL passwords, signed-URL
+  signatures and JSON secret fields,** and an unexpected failure is logged as redacted text
+  ([secret hygiene](docs/reference/concepts/connections-and-secrets.md#secret-hygiene-warnings-and-redaction)).
+- **The control plane and the GUI image send browser hardening headers and a Content-Security-Policy.**
+- **An unzip stops a zip bomb:** an archive past 100,000 entries, 16 GiB extracted or 250 times its compressed size
+  fails its run ([Copy flow](docs/reference/flow/cpy.md#operations)).
 - Setting a limit and cleaning up on the Maintenance page need the admin scope; until now any signed-in user could change
   the SQL statements' retention and delete every statement and run event
   ([Maintenance](docs/reference/concepts/maintenance.md)).
