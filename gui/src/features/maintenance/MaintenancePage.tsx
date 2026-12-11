@@ -223,6 +223,9 @@ function intervalText(seconds: number): string {
 export default function MaintenancePage() {
   const { hasScope } = useAuth();
   const admin = hasScope("admin");
+  // The cleanup panel counts what each area would remove, which takes the operate scope; running a cleanup is an admin's.
+  // A viewer reads the measurements without the panel.
+  const canPreview = hasScope("operate");
   const queryClient = useQueryClient();
   const [filter, setFilter] = useLocalStorageState<string>("maintenance.verdict", "");
   const [groupBy, setGroupBy] = useLocalStorageState<GroupBy>("maintenance.groupBy", "verdict");
@@ -356,7 +359,7 @@ export default function MaintenancePage() {
         header: "",
         width: 40,
         align: "center",
-        render: (row) => row.kind === "area" && row.area.retention !== null
+        render: (row) => canPreview && row.kind === "area" && row.area.retention !== null
           ? (
             <IconAction
               label={`Clean up ${row.area.title.toLowerCase()}`}
@@ -369,7 +372,7 @@ export default function MaintenancePage() {
       },
     );
     return list;
-  }, [groupLargest, grouping, storedBytes, openCleanup]);
+  }, [groupLargest, grouping, storedBytes, openCleanup, canPreview]);
 
   const tableGrouping = useMemo<TableGrouping<Row>>(() => ({
     levels: [{ key: (row) => groupOf(row, grouping), renderHeader: (group) => <GroupHeader group={groupOf(group[0], grouping)} groupBy={grouping} rows={group} /> }],
@@ -400,10 +403,12 @@ export default function MaintenancePage() {
               <RefreshCw className={cn("size-3.5", query.isFetching && "animate-spin")} />
               Measure again
             </Button>
-            <Button size="sm" onClick={() => openCleanup(null)} disabled={report === undefined} data-testid="maintenance-cleanup">
-              <BrushCleaning className="size-3.5" />
-              Clean up
-            </Button>
+            {canPreview && (
+              <Button size="sm" onClick={() => openCleanup(null)} disabled={report === undefined} data-testid="maintenance-cleanup">
+                <BrushCleaning className="size-3.5" />
+                Clean up
+              </Button>
+            )}
           </div>
         )}
       />
@@ -515,7 +520,7 @@ export default function MaintenancePage() {
         cleanupIntervalSeconds={report?.cleanupIntervalSeconds ?? 3600}
         admin={admin}
         onClose={() => setOpenId(null)}
-        onCleanUp={(areaId) => openCleanup(areaId)}
+        onCleanUp={canPreview ? (areaId) => openCleanup(areaId) : undefined}
       />
 
       <CleanupSheet

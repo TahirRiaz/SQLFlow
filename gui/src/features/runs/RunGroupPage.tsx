@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { RunGroupCounts, RunStatus, RunSummary } from "../../api/types";
 import { isApiError } from "../../api/client";
 import { runApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
 import { DataTable } from "../../components/DataTable";
@@ -147,6 +148,9 @@ function RunGroupContent({ groupId }: { groupId: string }) {
   const queryClient = useQueryClient();
   const { track } = useRunDock();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Cancelling and re-running a group take the operate scope; a viewer follows the group without them.
+  const { hasScope } = useAuth();
+  const canOperate = hasScope("operate");
 
   const query = useQuery({
     queryKey: ["run-groups", groupId],
@@ -311,7 +315,7 @@ function RunGroupContent({ groupId }: { groupId: string }) {
             <CountPills counts={liveCounts ?? group.counts} />
           </>
         )}
-        actions={active
+        actions={!canOperate ? undefined : active
           ? (
             <Button
               variant="outline"

@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { isApiError } from "../../api/client";
 import { pipelineApi, runApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { CodeView } from "../../components/CodeView";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -236,6 +237,9 @@ function RunDetailContent({ runId }: { runId: string }) {
   // load, backfill window, file pattern), so the run can be repeated as-is or adjusted before launching. The sheet
   // renders exactly the parameters this flow's kind honors and navigates to the new run on submit.
   const [rerunOpen, setRerunOpen] = useState(false);
+  // Cancelling, re-running and the on-demand runs take the operate scope; a viewer follows the run without them.
+  const { hasScope } = useAuth();
+  const canOperate = hasScope("operate");
 
   // The on-demand execution the Assertions and Health tabs offer: a fresh single-flow run of this run's
   // pipeline against the current code. With assertionsOnly the engine evaluates the flow's declared assertions
@@ -358,25 +362,24 @@ function RunDetailContent({ runId }: { runId: string }) {
               Trace
             </Button>
             {kindRun?.headerActions?.(run)}
-            {cancellable
-              ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => setConfirmOpen(true)}
-                  disabled={cancelling || cancel.isPending}
-                  data-testid="cancel-run"
-                >
-                  {cancelling ? "Cancelling..." : "Cancel run"}
-                </Button>
-              )
-              : (run.repoId !== null && (
-                <Button variant="outline" size="sm" onClick={() => setRerunOpen(true)} data-testid="rerun-run">
-                  <RotateCcw />
-                  Re-run
-                </Button>
-              ))}
+            {canOperate && cancellable && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => setConfirmOpen(true)}
+                disabled={cancelling || cancel.isPending}
+                data-testid="cancel-run"
+              >
+                {cancelling ? "Cancelling..." : "Cancel run"}
+              </Button>
+            )}
+            {canOperate && !cancellable && run.repoId !== null && (
+              <Button variant="outline" size="sm" onClick={() => setRerunOpen(true)} data-testid="rerun-run">
+                <RotateCcw />
+                Re-run
+              </Button>
+            )}
           </>
         )}
         meta={(
@@ -592,7 +595,7 @@ function RunDetailContent({ runId }: { runId: string }) {
           />
         </TabsContent>
         <TabsContent value="assertions" className="flex flex-col gap-2">
-          {run.flowKind === "ing" && run.repoId !== null && (
+          {canOperate && run.flowKind === "ing" && run.repoId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] text-muted-foreground">
                 Run the flow's declared assertions on demand, including mode: manual ones; nothing is loaded.
@@ -622,7 +625,7 @@ function RunDetailContent({ runId }: { runId: string }) {
           />
         </TabsContent>
         <TabsContent value="health-metrics" className="flex flex-col gap-2">
-          {run.flowKind === "hc" && run.repoId !== null && (
+          {canOperate && run.flowKind === "hc" && run.repoId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] text-muted-foreground">
                 Run this health check on demand; manual-mode (mode: manual) checks execute only from here or a direct trigger.
@@ -640,7 +643,7 @@ function RunDetailContent({ runId }: { runId: string }) {
               </Button>
             </div>
           )}
-          {run.flowKind === "ing" && embeddedCheck !== null && run.repoId !== null && (
+          {canOperate && run.flowKind === "ing" && embeddedCheck !== null && run.repoId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] text-muted-foreground">
                 This flow embeds health check '{embeddedCheck}'; it runs on demand and records its metrics on its own runs.

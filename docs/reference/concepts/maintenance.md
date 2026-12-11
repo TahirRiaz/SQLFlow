@@ -111,8 +111,9 @@ keeps and warns when an optional area is ticked, starts a cleanup of each ticked
 to its end ("40 removed"), and a toast says how the whole cleanup ended. Ticking **Keep doing this** first sets the age
 as the limit of the ticked areas, so the automatic cleanup removes what grows older from then on.
 
-Anyone signed in may open the panel and see the counts; cleaning up and setting a limit are an admin's, since what a
-cleanup removes cannot be brought back. Without the admin role the panel says so, and its button stays disabled.
+Anyone signed in reads the measurements. Counting what a cleanup would remove takes the `operate` scope, so a viewer
+sees no **Clean up**; cleaning up and setting a limit are an admin's, since what a cleanup removes cannot be brought
+back. Without the admin role the panel says so, and its button stays disabled.
 
 A limit, once set, shows on the area's sheet with who set it and when; **Remove limit** there takes it off. Its days lie
 between the least and the most the area takes (0 to 36,500 for the run trace), and what the area always keeps (each

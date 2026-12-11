@@ -24,6 +24,7 @@
     "src/embed/controlPlaneAddress.ts",
     "src/embed/environments.ts",
     "src/auth/loginStreamLanes.ts",
+    "src/auth/scopes.ts",
     "src/modules/branding.ts",
     "src/modules/homePrompts.ts",
     "src/modules/lineageDescriptionKind.ts",

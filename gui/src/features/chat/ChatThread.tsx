@@ -11,6 +11,7 @@ import {
 } from "@assistant-ui/react";
 import { Thread } from "@/components/assistant-ui/thread";
 import type { ChatCapabilities, ChatStreamConversation } from "../../api/types";
+import { useAuth } from "../../auth/AuthContext";
 import { AnswerConfirmation } from "./AnswerConfirmation";
 import { answerMarkText, answerModelOf, markedAnswerMarkdown } from "./answerProvenance";
 import { canRecordAudio, createChatModelAdapter, createTranscribeDictationAdapter } from "./chatAdapters";
@@ -84,6 +85,9 @@ export function ChatThread({
   }, [capabilities]);
 
   const runtime = useLocalRuntime(adapter, { initialMessages, adapters });
+  // Running an answer's SQL goes through the DataOps queries, an operate action; a viewer reads the SQL without a Run.
+  const { hasScope } = useAuth();
+  const runQuery = capabilities.runQuery && hasScope("operate");
 
   // The handed-over question is sent once the thread is up, and once only (an effect runs twice in development).
   const asked = useRef(false);
@@ -101,9 +105,9 @@ export function ChatThread({
     AnswerMark,
     disclosure: capabilities.disclosure,
     markExport,
-    runQuery: capabilities.runQuery,
+    runQuery,
     composerPlaceholder,
-  }), [capabilities.questionConfirmation, capabilities.disclosure, capabilities.runQuery, composerPlaceholder]);
+  }), [capabilities.questionConfirmation, capabilities.disclosure, runQuery, composerPlaceholder]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>

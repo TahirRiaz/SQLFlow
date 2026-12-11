@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isApiError } from "../../api/client";
 import { repoSourceApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { Page } from "../../components/Page";
 import { PageHeader } from "../../components/PageHeader";
 import { SubscriberDetails } from "../subscribers/SubscriberDetails";
@@ -49,6 +50,8 @@ export default function CatalogPage() {
     queryFn: () => repoSourceApi.list({ page: 1, pageSize: SOURCE_FETCH_CAP }),
   });
 
+  // A recompute syncs every source now, which takes the operate scope; a viewer browses the catalog without it.
+  const canOperate = useAuth().hasScope("operate");
   const recompute = useMutation({
     mutationFn: async () => {
       const sources = (sourcesQuery.data?.items ?? []).filter((source) => source.enabled);
@@ -104,7 +107,7 @@ export default function CatalogPage() {
       <PageHeader
         title="Catalog"
         subtitle="Every object and flow discovered from the flow YAML and the lineage analysis, as a browsable tree."
-        actions={(
+        actions={canOperate ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <span>
@@ -125,7 +128,7 @@ export default function CatalogPage() {
               the run history. Refreshes when the sync completes.
             </TooltipContent>
           </Tooltip>
-        )}
+        ) : undefined}
       />
 
       {/* The explorer surface: a fixed-width tree column beside the scrollable details area. */}

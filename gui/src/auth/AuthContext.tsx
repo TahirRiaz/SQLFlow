@@ -5,6 +5,7 @@ import type { EntraProviderInfo } from "../api/types";
 import { EntraAccessError, noteEntraAccessFailure, setEntraAccess, takeEntraAccessAnswer } from "./entraAccess";
 import type { EntraSignInState } from "./entraSignIn";
 import { saveLoginPrefs } from "./loginPrefs";
+import { holdsScope } from "./scopes";
 import {
   acquireEntraAccess,
   finishEntraAccessSignIn,
@@ -357,10 +358,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [beginSession]);
 
   const loginBootstrap = useCallback(async (secret: string) => {
-    // The bootstrap secret is the root credential: request everything it grants. A break-glass session is never
-    // persisted across a browser restart, so it always uses the ephemeral (sessionStorage) backer, and it never
-    // rolls: it is meant to lapse and be re-presented deliberately.
-    const scopes = ["read", "operate", "admin"];
+    // The bootstrap secret is the root credential: request every person's scope it grants (the node scope is fleet
+    // traffic, not a person's). A break-glass session is never persisted across a browser restart, so it always uses
+    // the ephemeral (sessionStorage) backer, and it never rolls: it is meant to lapse and be re-presented deliberately.
+    const scopes = ["read", "operate", "author", "admin"];
     const response = await authApi.bootstrapToken(secret, scopes);
     beginSession({
       token: response.accessToken,
@@ -376,17 +377,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(() => ({
     session,
     sessionEndedReason,
-    // The privilege model has two tiers, mirroring the control plane's authorization policies: any authenticated
-    // user gets the whole operational product, and only user administration (the "admin" scope) is fenced off. So
-    // read/operate/author are granted to any live session, and only "admin" consults the token's scopes. This keeps
-    // the UI from hiding a feature the API would in fact allow.
-    hasScope: (scope: string) => {
-      if (session === null) {
-        return false;
-      }
-
-      return scope === "admin" ? session.scopes.includes("admin") : true;
-    },
+    // The session's own scopes, as the control plane's policies read them from its token: a viewer reads, an operator
+    // also runs and authors, and an admin also administers. An action the session's role does not carry is left out
+    // rather than offered and then refused.
+    hasScope: (scope: string) => holdsScope(session?.scopes, scope),
     loginLocal,
     // Starting a sign-in touches no session: the page leaves, and completeLoginEntra begins the session on its return.
     loginEntra: startEntraSignIn,
@@ -441,9 +435,8 @@ export function HostedAuthProvider({ identity, token, onSignOut, children }: {
     return {
       session,
       sessionEndedReason: null,
-      // The same two tiers as a browser's session: any signed-in person has the operational product, and only the
-      // admin surface reads the scopes.
-      hasScope: (scope: string) => session !== null && (scope !== "admin" || session.scopes.includes("admin")),
+      // The scopes the host says the person holds, read as a browser's session reads its own.
+      hasScope: (scope: string) => holdsScope(session?.scopes, scope),
       loginLocal: hostSignsIn,
       loginEntra: hostSignsIn,
       completeLoginEntra: hostSignsIn,

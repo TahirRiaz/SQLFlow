@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { ComboBoxField } from "../../components/ComboBoxField";
 import { isApiError } from "../../api/client";
 import { datasourceApi, questionExampleApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { ConfirmQuestionRequest, ConfirmedQuestion, Datasource, QuestionConfirmationOutcome } from "../../api/types";
 import { MAX_QUESTION_LENGTH, extractSqlBlocks, firstLine, messageText, normalizeQuestion, shortLabel } from "./answerSql";
 
@@ -32,10 +33,13 @@ type Stage = "idle" | "accepting" | "correcting";
 /**
  * Rendered under every assistant answer in the chat thread (the `AnswerFooter` slot). It shows
  * nothing at all unless the answer is finished AND carries at least one SQL block AND the
- * deployment has the example store turned on, so a thread of ordinary prose answers looks exactly
- * as it did before.
+ * deployment has the example store turned on AND the session holds the operate scope (recording a
+ * decision is an operate action), so a thread of ordinary prose answers looks exactly as it did
+ * before.
  */
-export function AnswerConfirmation({ enabled }: { enabled: boolean }) {
+export function AnswerConfirmation({ enabled: storeEnabled }: { enabled: boolean }) {
+  const { hasScope } = useAuth();
+  const enabled = storeEnabled && hasScope("operate");
   const aui = useAui();
   const status = useAuiState((s) => s.message.status?.type);
   const messageId = useAuiState((s) => s.message.id);

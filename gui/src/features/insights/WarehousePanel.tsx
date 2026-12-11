@@ -8,6 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { datasourceApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
+import { scopeNeeded } from "../../auth/scopes";
 import type {
   ComputeOperation,
   ExpensiveQuery,
@@ -147,6 +149,8 @@ function ProbeTab<TOp extends ProbeOperation>({ operation, description, referenc
   const queryClient = useQueryClient();
   const compute = useCompute<ProbeResults[TOp]>();
   const [selectedSql, setSelectedSql] = useState<string | null>(null);
+  // A fresh probe runs on a worker node, which takes the operate scope; anyone signed in reads the stored results.
+  const canOperate = useAuth().hasScope("operate");
 
   // The newest stored result for this probe against this datasource: the panel opens with data (and its age)
   // instead of an empty pane demanding a click.
@@ -248,12 +252,14 @@ function ProbeTab<TOp extends ProbeOperation>({ operation, description, referenc
               Measured <RelativeTime value={measuredUtc} />
             </span>
           )}
-          <Button size="sm" onClick={() => void run()} disabled={compute.running} data-testid={`warehouse-run-${operation}`}>
-            {compute.running
-              ? <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              : <Play className="size-3.5" aria-hidden />}
-            {compute.running ? "Analyzing..." : "Analyze now"}
-          </Button>
+          {canOperate && (
+            <Button size="sm" onClick={() => void run()} disabled={compute.running} data-testid={`warehouse-run-${operation}`}>
+              {compute.running
+                ? <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                : <Play className="size-3.5" aria-hidden />}
+              {compute.running ? "Analyzing..." : "Analyze now"}
+            </Button>
+          )}
         </div>
       </div>
       {compute.error !== null && <p className="text-[13px] text-destructive">{compute.error}</p>}
@@ -264,7 +270,9 @@ function ProbeTab<TOp extends ProbeOperation>({ operation, description, referenc
           : (
             <EmptyState
               title="Not measured yet"
-              description="Run the analysis to probe the warehouse's management views from a worker node."
+              description={canOperate
+                ? "Run the analysis to probe the warehouse's management views from a worker node."
+                : scopeNeeded("Probing the warehouse's management views from a worker node", "operate")}
             />
           )}
       {selectedSql !== null && (

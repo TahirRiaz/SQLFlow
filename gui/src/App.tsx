@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import LoginPage from "./auth/LoginPage";
 import { TopProgressBar } from "./components/TopProgressBar";
-import { RequireAuth, RequireScope } from "./auth/RequireAuth";
+import { RequireAuth, RequireScope, ScopedContent } from "./auth/RequireAuth";
 import AppShell from "./layout/AppShell";
 import WindowFrame from "./layout/WindowFrame";
 import { lazyRoute } from "./lib/lazyRoute";
@@ -101,10 +101,32 @@ export function workbenchPages() {
       <Route path="/integrations" element={<IntegrationsPage />} />
       {/* The Integrations page briefly shipped as "REST APIs"; keep the old path working for bookmarks. */}
       <Route path="/rest-apis" element={<Navigate to="/integrations" replace />} />
-      <Route path="/datasources/browse" element={<DatasourceBrowsePage />} />
-      <Route path="/discover" element={<DiscoverPage />} />
+      {/* The tools whose every use runs on a node take the operate scope: a viewer is told so in place of the page. */}
+      <Route
+        path="/datasources/browse"
+        element={(
+          <ScopedContent scope="operate" what="Browsing a datasource live" testId="datasource-browse-no-scope">
+            <DatasourceBrowsePage />
+          </ScopedContent>
+        )}
+      />
+      <Route
+        path="/discover"
+        element={(
+          <ScopedContent scope="operate" what="Discovering a source" testId="discover-no-scope">
+            <DiscoverPage />
+          </ScopedContent>
+        )}
+      />
       {/* Top-level path (not under /datasources) so the sidebar's startsWith selection stays unambiguous. */}
-      <Route path="/key-detection" element={<UniqueKeyDetectionPage />} />
+      <Route
+        path="/key-detection"
+        element={(
+          <ScopedContent scope="operate" what="Detecting a key" testId="key-detection-no-scope">
+            <UniqueKeyDetectionPage />
+          </ScopedContent>
+        )}
+      />
       {/* Repo sources merged into the Repos page; keep the old path working for bookmarks. */}
       <Route path="/repo-sources" element={<Navigate to="/repos" replace />} />
       {/* The explorer tree over every catalog object and flow, with per-node details. */}

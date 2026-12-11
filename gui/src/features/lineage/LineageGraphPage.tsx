@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { downloadText } from "@/lib/download";
 import { isApiError } from "../../api/client";
 import { dataStreamApi, lineageApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { DataStream, RunScope, StreamStatus } from "../../api/types";
 import { CodeView } from "../../components/CodeView";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -212,6 +213,7 @@ export default function LineageGraphPage() {
   const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [scriptTarget, setScriptTarget] = useState<{ key: string; view?: "object" } | null>(null);
   const [runDialog, setRunDialog] = useState<{ flowName: string; scope: RunScope } | null>(null);
+  const canOperate = useAuth().hasScope("operate");
   const [centerRequest, setCenterRequest] = useState<CenterRequest | null>(null);
   const [previewWaves, setPreviewWaves] = useState<ReadonlySet<number> | null>(null);
   // The data-streams board owns these two preferences; the graph reads them rather than keeping its own, so a
@@ -899,7 +901,8 @@ export default function LineageGraphPage() {
   const menuNode = nodeMenu === null ? null : view?.nodes.find((node) => node.id === nodeMenu.id) ?? null;
   const menuFlow = menuNode !== null && menuNode.type === "flow" ? flowById.get(menuNode.id) ?? null : null;
   // A lineage description is a step another system runs: nothing here can run it, so it is offered no run.
-  const menuCanRun = menuFlow !== null && params.repoId !== "" && menuFlow.repoId === params.repoId
+  // Running one takes the operate scope, so a viewer's menu holds the navigation actions only.
+  const menuCanRun = canOperate && menuFlow !== null && params.repoId !== "" && menuFlow.repoId === params.repoId
     && !isLineageDescription(menuFlow.kind);
   const menuFolder = menuNode !== null && menuNode.type === "flow" ? base?.nodes.get(menuNode.id)?.folderId ?? null : null;
   const kindOf = (id: string) => flowById.get(id)?.kind;
