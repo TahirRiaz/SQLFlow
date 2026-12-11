@@ -375,7 +375,7 @@ Scheduled runs are enqueued untargeted (the dispatcher hands them to any node se
 
 ## The schedule API
 
-The control plane also manages schedules directly (src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs). All routes are mounted under `/api/v1`. Reads are mapped under the `read` policy and mutations under `operate`; both admit any signed-in caller, since only user administration checks a scope (see [authentication and identity](../concepts/authentication-and-identity.md)). The CLI drives the same routes with `sqlflow schedules list|show|create|run|pause|resume|delete` (see [control-plane verbs](../cli/control-plane.md)).
+The control plane also manages schedules directly (src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs). All routes are mounted under `/api/v1`. Reads are mapped under the `read` policy and mutations under `operate`, so a viewer lists and reads schedules and an operator or admin also creates, fires, pauses, resumes and deletes them (see [authentication and identity](../concepts/authentication-and-identity.md)). The CLI drives the same routes with `sqlflow schedules list|show|create|run|pause|resume|delete` (see [control-plane verbs](../cli/control-plane.md)).
 
 | Endpoint | Description |
 | --- | --- |

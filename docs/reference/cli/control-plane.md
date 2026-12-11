@@ -123,12 +123,12 @@ sqlflow schedules list | show <id> | create --repo r --flow f (--cron "0 6 * * *
                  [--timezone Europe/Oslo] [--disabled] [--catchup]
                  | pause <id> | resume <id> | delete <id>
 sqlflow repos list | show <name> | sync <name>     # git source sync-now, or local-path re-sync
-sqlflow repos register --name bb --remote-url https://... --credential-ref '${env:GIT_TOKEN}'
+sqlflow repos register --name bb --remote-url https://... --credential-ref '${env:GIT_TOKEN}'   # admin
                  [--branch main] [--interval 3600] [--credential-user git] [--disabled]
 sqlflow repos register --name bb --local-path C:\flows [--interval 60]
                  # a directory the control plane reads live on its interval, no git step: uncommitted and
                  # untracked files sync as they sit on disk; the control plane must run where the directory is
-sqlflow repos discover --remote-url https://...    # preview a remote's flows without importing
+sqlflow repos discover --remote-url https://...    # admin: preview a remote's flows without importing
 sqlflow repos auto-sync <name> on|off            # admin: sync on its interval, or only when a trigger request
                  # or 'repos sync' asks, holding its commit until then (concepts/repository-auto-sync.md)
 sqlflow pipelines list [--repo r --kind ing --active true] | show <id> [--yaml|--definition]

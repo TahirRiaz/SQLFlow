@@ -410,7 +410,7 @@ public sealed class LineageDescribedApiTests : IDisposable
 
             // ---- Nothing queues a run of a description: not a trigger, not as the anchor of a node scope, and a
             // schedule does not take one as a member.
-            var operate = await IssueTokenAsync(client, ["operate"]);
+            var operate = await IssueTokenAsync(client, ["read", "operate"]);
             using (var trigger = await SendAsync(
                        client, operate, HttpMethod.Post, "/api/v1/runs", new RunTriggerRequest(repoId, Curate)))
             {

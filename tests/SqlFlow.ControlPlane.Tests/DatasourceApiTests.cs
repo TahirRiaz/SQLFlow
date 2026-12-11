@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Security;
 using SqlFlow.Core.Identity;
 using Xunit;
 
@@ -21,19 +22,21 @@ namespace SqlFlow.ControlPlane.Tests;
 public sealed class DatasourceApiTests
 {
     [Fact]
-    public async Task TriggerTask_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task TriggerTask_WithAReadOnlyToken_IsRefusedForTheOperateScope()
     {
-        // Ad-hoc compute against a live source is part of the operational product every authenticated user gets:
-        // only user administration is scope-gated. A token WITHOUT the operate scope therefore passes authorization
-        // and reaches the endpoint's body validation, which rejects an operation outside the closed set with a 400
-        // (proving it was not fenced off at 403).
+        // Ad-hoc compute against a live source reads the source with the deployment's identity, so it needs the operate
+        // scope: a viewer's token is refused at authorization, before the body validation would have answered the
+        // operation outside the closed set with a 400.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
         var token = await IssueTokenAsync(client, ["read"]);
 
         using var response = await PostTaskAsync(client, token, new { reference = "${env:X}", operation = "dropDatabase" });
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'operate' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -56,7 +59,7 @@ public sealed class DatasourceApiTests
         // Every rejection here runs before any catalog query, so no database is needed.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri("/api/v1/datasources/tasks", UriKind.Relative))
         {
@@ -78,7 +81,7 @@ public sealed class DatasourceApiTests
 
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostTaskAsync(client, token, new
         {
@@ -165,7 +168,7 @@ public sealed class DatasourceApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             // Routed to a pool the in-process worker does not serve, so it stays deterministically queued.
             Guid taskId;
@@ -253,7 +256,7 @@ public sealed class DatasourceApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             Guid taskId;
             using (var response = await PostTaskAsync(client, token, new
@@ -343,7 +346,7 @@ public sealed class DatasourceApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             // 1. The listing: the known Sakila table must be in it.
             var listing = await RunTaskToCompletionAsync(client, token, new

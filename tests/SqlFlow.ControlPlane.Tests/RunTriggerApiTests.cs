@@ -6,6 +6,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Security;
 using SqlFlow.Core.Identity;
 using Xunit;
 
@@ -13,7 +14,7 @@ namespace SqlFlow.ControlPlane.Tests;
 
 /// <summary>
 /// The run-trigger surface (<c>POST /api/v1/runs</c>) end to end through the in-memory host. The authorization
-/// tests (any authenticated token is accepted, since only user administration is scope-gated; a blank flow name is
+/// tests (a token needs the operate scope, so a viewer's is refused with 403 and an operator's accepted; a blank flow name is
 /// a 400) need no database: authorization runs before the endpoint, and the flow-name guard runs before any catalog
 /// query, so both resolve against the placeholder connection. The
 /// 202 (a seeded active pipeline is accepted, with a runId and a Location header) and the 404 (an unknown pipeline)
@@ -24,14 +25,29 @@ namespace SqlFlow.ControlPlane.Tests;
 public sealed class RunTriggerApiTests
 {
     [Fact]
-    public async Task TriggerRun_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task TriggerRun_WithAReadOnlyToken_IsRefusedForTheOperateScope()
     {
-        // Triggering a run is part of the operational product every authenticated user gets: only user
-        // administration is scope-gated. A token WITHOUT the operate scope therefore passes authorization and reaches
-        // the endpoint's flow-name guard, which rejects a blank name with a 400 (proving it was not fenced at 403).
+        // Triggering a run needs the operate scope: a viewer's token (read alone) is refused at authorization, before
+        // the endpoint's flow-name guard would have answered the blank name with a 400, and the refusal names the scope.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
         var token = await IssueTokenAsync(client, ["read"]);
+
+        using var response = await PostTriggerAsync(client, token, new RunTriggerRequest(Guid.NewGuid(), "  "));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'operate' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TriggerRun_WithAnOperatorsScopes_IsAuthorized()
+    {
+        // An operator's scopes (read operate author) pass authorization and reach the flow-name guard.
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        var token = await IssueTokenAsync(client, ["read", "operate", "author"]);
 
         using var response = await PostTriggerAsync(client, token, new RunTriggerRequest(Guid.NewGuid(), "  "));
 
@@ -45,7 +61,7 @@ public sealed class RunTriggerApiTests
         // a blank name is a 400 against the placeholder connection (no database needed).
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostTriggerAsync(client, token, new RunTriggerRequest(Guid.NewGuid(), "   "));
 
@@ -90,7 +106,7 @@ public sealed class RunTriggerApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostTriggerAsync(client, token, new RunTriggerRequest(repoId, flowName));
 
@@ -123,7 +139,7 @@ public sealed class RunTriggerApiTests
 
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         // A repo + flow that were never seeded: the pipeline existence check fails, so it is a 404 ProblemDetails.
         using var response = await PostTriggerAsync(
@@ -205,7 +221,7 @@ public sealed class RunTriggerApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             Guid runId;
             using (var response = await PostTriggerAsync(client, token, new RunTriggerRequest(repoId, flowName)))
@@ -340,19 +356,20 @@ public sealed class RunTriggerApiTests
     }
 
     [Fact]
-    public async Task CancelRun_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task CancelRun_WithAReadOnlyToken_IsRefusedForTheOperateScope()
     {
-        // Cancelling a run is part of the operational product every authenticated user gets, like triggering: only
-        // user administration is scope-gated. A token WITHOUT the operate scope therefore clears authorization
-        // (the response is neither 401 nor 403); the run lookup itself happens past that boundary.
+        // Cancelling a run needs the operate scope, like triggering one: a viewer's token is refused before the run
+        // lookup.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
         var token = await IssueTokenAsync(client, ["read"]);
 
         using var response = await PostCancelAsync(client, token, Guid.NewGuid());
 
-        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'operate' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
 
     [SkippableFact]
@@ -364,7 +381,7 @@ public sealed class RunTriggerApiTests
 
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostCancelAsync(client, token, Guid.NewGuid());
 
@@ -415,7 +432,7 @@ public sealed class RunTriggerApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostCancelAsync(client, token, runId);
 
@@ -473,7 +490,7 @@ public sealed class RunTriggerApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostTriggerAsync(client, token, new RunTriggerRequest(repoId, flowName, pool));
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);

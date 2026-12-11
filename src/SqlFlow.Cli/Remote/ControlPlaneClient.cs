@@ -850,7 +850,7 @@ internal sealed class ControlPlaneClient : IDisposable
         }
         else if (status == HttpStatusCode.Forbidden)
         {
-            message.Append(" (the credential lacks the required scope; only user administration is restricted, and it needs 'admin')");
+            message.Append(" (the credential lacks a scope this needs: reading needs 'read', running and changing things 'operate', proposing pull requests 'author', administration 'admin'; an account's role grants them, so check yours with 'sqlflow whoami')");
         }
 
         if (!string.IsNullOrWhiteSpace(correlationId))

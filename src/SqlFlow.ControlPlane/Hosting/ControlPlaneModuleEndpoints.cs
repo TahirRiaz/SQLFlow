@@ -24,13 +24,13 @@ public sealed class ControlPlaneModuleEndpoints
     /// <summary>The built application's root service provider.</summary>
     public IServiceProvider Services { get; }
 
-    /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Read"/> policy: any signed-in user.</summary>
+    /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Read"/> policy: reading, the <c>read</c> scope.</summary>
     public RouteGroupBuilder Read { get; }
 
-    /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Operate"/> policy: running and changing things.</summary>
+    /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Operate"/> policy: running and changing things, the <c>operate</c> scope.</summary>
     public RouteGroupBuilder Operate { get; }
 
-    /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Author"/> policy: authoring changes for review.</summary>
+    /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Author"/> policy: authoring changes for review, the <c>author</c> scope.</summary>
     public RouteGroupBuilder Author { get; }
 
     /// <summary><c>/api/v1</c> under the <see cref="ControlPlanePolicies.Admin"/> policy: the <c>admin</c> scope only.</summary>

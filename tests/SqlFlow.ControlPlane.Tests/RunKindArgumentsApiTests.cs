@@ -62,7 +62,7 @@ public sealed class RunKindArgumentsApiTests
     {
         await using var factory = Host();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostAsync(
             client, token, "/api/v1/runs",
@@ -86,7 +86,7 @@ public sealed class RunKindArgumentsApiTests
         {
             await SeedAsync(cs, repoId, (flowName, "ops"));
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostAsync(client, token, "/api/v1/runs", new RunTriggerRequest(
                 repoId, flowName, Operation: "verify",
@@ -145,7 +145,7 @@ public sealed class RunKindArgumentsApiTests
         {
             await SeedAsync(cs, repoId, (flowName, kind));
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostAsync(client, token, "/api/v1/runs", new RunTriggerRequest(
                 repoId, flowName, Operation: operation,
@@ -215,7 +215,7 @@ public sealed class RunKindArgumentsApiTests
         {
             await SeedAsync(cs, repoId, (ops, "ops"), (ing, "ing"));
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using (var refused = await PostAsync(client, token, "/api/v1/schedules", new CreateScheduleRequest(
                        repoId, [ing], "0 6 1 1 *", null, "UTC", true, Name: "refused_" + suffix, Operation: "verify")))

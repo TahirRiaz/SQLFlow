@@ -6,8 +6,8 @@ namespace SqlFlow.ControlPlane.Security;
 
 /// <summary>
 /// The credential the control plane itself issues to a worker it starts (<see cref="TokenIssuer.IssueNodeCredential"/>),
-/// and the fences around it. Every signed-in principal may read and operate the product (the two-tier privilege model),
-/// so a worker's credential is marked with <see cref="ClaimType"/> and refused everywhere but the node protocol
+/// and the fences around it. It carries the node scope alone, which no policy but the node protocol's accepts; it is also
+/// marked with <see cref="ClaimType"/>, so it is refused everywhere but the node protocol with an answer that says why
 /// (<see cref="NodeCredentialMiddleware"/>), and it is bound to the node it was issued for (<see cref="NodeClaimType"/>):
 /// the node header and every node name in a node protocol request must be that node's (<see cref="BindingFilter"/>). A
 /// credential that lives in one worker's environment can poll for that worker's work and report it, and nothing else.
@@ -80,8 +80,9 @@ public static class NodeCredential
 }
 
 /// <summary>Refuses a worker's issued credential on every route outside the node protocol (<c>/api/v1/node</c>), and on
-/// the node protocol when its node header names any other node than the one it was issued for. Runs after authorization,
-/// so the principal is resolved; every other request passes straight through.</summary>
+/// the node protocol when its node header names any other node than the one it was issued for. Runs before authorization,
+/// once authentication has resolved the principal, so the refusal says why rather than naming a missing scope; every other
+/// request passes straight through.</summary>
 public sealed class NodeCredentialMiddleware
 {
     /// <summary>The problem title a refused call answers with.</summary>

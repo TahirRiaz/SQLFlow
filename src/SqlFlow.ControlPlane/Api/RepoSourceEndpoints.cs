@@ -98,9 +98,11 @@ public sealed record RepoSourceRegistered(Guid Id);
 
 /// <summary>
 /// The managed-sync surface: register a git repo the control plane keeps the catalog synced from, list the tracked
-/// sources (with their last commit and any error), and force a sync now. Reads are mapped under the "read" scope;
-/// the mutations under "operate". A credential to pull a private remote is never accepted here - the control plane
-/// resolves it from its own environment.
+/// sources (with their last commit and any error), and force a sync now. Reads are mapped under the "read" scope and a
+/// sync of a registered source under "operate"; registering, editing and removing a source, and the routes that reach a
+/// remote the request names with a credential the request names (discover, access checks), under "admin", since they
+/// decide which code reaches the catalog and spend the deployment's git credentials. A credential to pull a private remote
+/// is never accepted here: the control plane resolves it from its own environment.
 /// </summary>
 public static class RepoSourceEndpoints
 {
@@ -117,28 +119,35 @@ public static class RepoSourceEndpoints
         return group;
     }
 
-    public static RouteGroupBuilder MapRepoSourceWriteEndpoints(this RouteGroupBuilder group)
+    /// <summary>
+    /// The operator's part of the managed sync: syncing a registered source now, from the remote and branch it was
+    /// registered with. Mapped under the "operate" scope.
+    /// </summary>
+    public static RouteGroupBuilder MapRepoSourceSyncEndpoints(this RouteGroupBuilder group)
     {
         ArgumentNullException.ThrowIfNull(group);
-        group.MapPost("/repos/sources", RegisterSourceAsync).WithTags("RepoSources").WithName("RegisterRepoSource");
         group.MapPost("/repos/sources/{id:guid}/sync", SyncNowAsync).WithTags("RepoSources").WithName("SyncRepoSourceNow");
-        group.MapDelete("/repos/sources/{id:guid}", DeleteSourceAsync).WithTags("RepoSources").WithName("DeleteRepoSource");
-        // Preview-first scan: clone a remote and list its flows without importing (nothing reaches the catalog until
-        // a sync). Under "operate" because it clones a remote using the deployment's git credential.
-        group.MapPost("/repos/discover", DiscoverRepoAsync).WithTags("RepoSources").WithName("DiscoverRepoFlows");
-        // Access checks read a remote's branch tip, and the host App's details, with the deployment's credentials.
-        group.MapPost("/repos/check", CheckRepoAccessAsync).WithTags("RepoSources").WithName("CheckRepoAccess");
-        group.MapPost("/repos/credentials/github-app/check", CheckGitHubAppAsync).WithTags("RepoSources").WithName("CheckGitHubApp");
         return group;
     }
 
     /// <summary>
-    /// The administrator's part of the managed sync: whether each source syncs on its own or only when asked. Mapped under
-    /// the "admin" scope, since it decides when merged changes reach the catalog, and so the estate's runs.
+    /// The administrator's part of the managed sync, mapped under the "admin" scope: registering (or editing) and removing
+    /// a source, which decide which code reaches the catalog and so the estate's runs; the routes that clone or read a
+    /// remote the request names with a credential the request names (discover, the access check) or ask GitHub about the
+    /// host's App, which spend the deployment's git credentials; and whether each source syncs on its own or only when
+    /// asked.
     /// </summary>
     public static RouteGroupBuilder MapRepoSourceAdminEndpoints(this RouteGroupBuilder group)
     {
         ArgumentNullException.ThrowIfNull(group);
+        group.MapPost("/repos/sources", RegisterSourceAsync).WithTags("RepoSources").WithName("RegisterRepoSource");
+        group.MapDelete("/repos/sources/{id:guid}", DeleteSourceAsync).WithTags("RepoSources").WithName("DeleteRepoSource");
+        // Preview-first scan: clone a remote and list its flows without importing (nothing reaches the catalog until
+        // a sync).
+        group.MapPost("/repos/discover", DiscoverRepoAsync).WithTags("RepoSources").WithName("DiscoverRepoFlows");
+        // Access checks read a remote's branch tip, and the host App's details, with the deployment's credentials.
+        group.MapPost("/repos/check", CheckRepoAccessAsync).WithTags("RepoSources").WithName("CheckRepoAccess");
+        group.MapPost("/repos/credentials/github-app/check", CheckGitHubAppAsync).WithTags("RepoSources").WithName("CheckGitHubApp");
         group.MapPut("/repos/sources/{id:guid}/auto-sync", SetAutoSyncAsync).WithTags("RepoSources").WithName("SetRepoSourceAutoSync");
         return group;
     }

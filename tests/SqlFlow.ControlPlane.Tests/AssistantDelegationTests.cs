@@ -168,7 +168,7 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
 
     private string DelegatedToken()
         => Issuer().IssueAssistantDelegation(
-            Caller("chat-user", Guid.NewGuid(), "Operator", "read operate"), TimeSpan.FromMinutes(4), DateTime.UtcNow)
+            Caller("chat-user", Guid.NewGuid(), "Operator", "read operate author"), TimeSpan.FromMinutes(4), DateTime.UtcNow)
             .Token;
 
     private static ClaimsPrincipal Caller(string subject, Guid userId, string role, string scope)
@@ -209,10 +209,10 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
     [InlineData("POST", "/api/v1/me/tokens")]
     public async Task AnyCredential_OnACallMarkedAsTheAssistants_IsRefused_WhereARunIsNot(string method, string path)
     {
-        // The Slack bot runs on a personal access token, which the read, operate and author policies admit wherever a
-        // signed-in principal is; the MCP server marks its calls, and the mark holds them to an assistant run's surface.
+        // The Slack bot runs on a personal access token, whose owner's scopes (an operator's here) admit it to the
+        // operate and author routes; the MCP server marks its calls, and the mark holds them to an assistant run's surface.
         using var client = _factory.CreateClient();
-        var token = Issuer().Issue("slack-bot-owner", ["read", "operate"], DateTime.UtcNow, "Operator", Guid.NewGuid(), DateTime.UtcNow).Token;
+        var token = Issuer().Issue("slack-bot-owner", ["read", "operate", "author"], DateTime.UtcNow, "Operator", Guid.NewGuid(), DateTime.UtcNow).Token;
 
         using var marked = await SendAsync(client, token, method, path, assistant: true);
         using var unmarked = await SendAsync(client, token, method, path);

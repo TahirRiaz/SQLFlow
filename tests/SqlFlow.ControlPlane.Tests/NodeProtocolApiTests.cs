@@ -92,7 +92,7 @@ public sealed class NodeProtocolApiTests
         {
             using var factory = NewFactory(cs);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["node", "operate"]);
+            var token = await IssueTokenAsync(client, ["read", "node", "operate"]);
             using var transport = NewTransport(factory, token);
             await WaitForActiveDispatcherAsync(client, token);
 

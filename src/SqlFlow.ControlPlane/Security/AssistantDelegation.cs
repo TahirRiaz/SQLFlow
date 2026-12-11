@@ -91,8 +91,8 @@ public sealed class AssistantAccess
 /// <summary>
 /// Refuses an AI assistant run on any endpoint it has not been explicitly opened to. A run is one either way it can
 /// reach the control plane: with a delegated token (the GUI chat's), or with any other credential on a call the MCP
-/// server marked as the assistant's (<see cref="AssistantScope"/>; the Slack bot's personal access token, whose read,
-/// operate and author policies only ask for a signed-in principal). The MCP server lists every tool to every client, so
+/// server marked as the assistant's (<see cref="AssistantScope"/>; the Slack bot's personal access token, whose scopes
+/// may well include operate). The MCP server lists every tool to every client, so
 /// this fence, not a tool list, is what keeps a model answering for a channel or a chat from starting work. Runs after
 /// authorization, so the principal is resolved and an anonymous or otherwise unauthorized request has already been
 /// answered by the normal policies; every other request passes straight through.

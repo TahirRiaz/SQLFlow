@@ -32,6 +32,7 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Api/EnvironmentEndpoints.cs
   - src/SqlFlow.ControlPlane/Configuration/EnvironmentsOptions.cs
   - src/SqlFlow.ControlPlane/Program.cs
+  - src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs
   - src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs
   - src/SqlFlow.ControlPlane/Infrastructure/CatalogConnectionProvider.cs
   - src/SqlFlow.ControlPlane/Infrastructure/GlobalExceptionHandler.cs
@@ -98,16 +99,18 @@ It exists so that a team has one place to observe the estate (repos, pipelines, 
 
 JWT bearer validation pins the algorithm to HS256 only (`ValidAlgorithms = [HmacSha256]`), validates issuer, audience, lifetime, and signing key, uses a 30 second `ClockSkew`, and sets `MapInboundClaims = false` so the `sub` and `scope` claim types stay as issued.
 
-Four authorization policies gate the surface, driven by a space-delimited `scope` claim:
+Six authorization policies gate the surface, each driven by the space-delimited `scope` claim (src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs):
 
 | Policy | Requirement |
 | --- | --- |
-| `read` | Any authenticated user |
-| `operate` | Any authenticated user (see below) |
+| `read` | `scope` claim contains `read` |
+| `operate` | `scope` claim contains `operate` |
+| `author` | `scope` claim contains `author` |
 | `admin` | `scope` claim contains `admin` |
+| `trigger-requests` | `scope` claim contains `operate`, or the caller is an external trigger's credential |
 | `node` | `scope` claim contains `node`; the node protocol under `/api/v1/node` only |
 
-The privilege model has two tiers for people: any authenticated user gets the operational product, and only user administration is fenced behind `admin`. The `node` scope is fleet traffic, not a person's session: it is carried by the personal access token a compute node presents, and the built-in `admin` role holds it so an admin can mint one.
+A role grants its scopes: `viewer` holds `read`, `operator` `read operate author`, and `admin` all of them and `node`. A caller refused for a missing scope gets 403 `Scope required`, naming the scope the route needs and the ones it carries. The `node` scope is fleet traffic, not a person's session: it is carried by the personal access token a compute node presents, and the built-in `admin` role holds it so an admin can mint one.
 
 The sign-in surface under `/api/v1/auth` maps `GET /auth/providers` and `POST /auth/login` always, `POST /auth/exchange` only when `AzureAd:Enabled` is true, and the break-glass `POST /auth/token` only when `Jwt:BootstrapSecret` is set. See ./authentication-and-identity.md for token issuance, local users, and Entra SSO.
 
@@ -160,7 +163,6 @@ Read surface (policy `read`):
 | `GET /dataops/capabilities` | Whether the data-operations surface is enabled here, the operations available, and the linked servers a baseline comparison may name (concept-data-operations) |
 | `GET /maintenance/storage`, `GET /maintenance/areas/{areaId}/cleanups` | What the catalog's database holds, area by area, with each area's verdict, size, limit and cleanups, and one area's cleanup log ([Maintenance](maintenance.md)); closed to an assistant run's delegated token |
 | `GET /environments` | The estate's environments, which the title bar names and opens: the one this control plane is, and every one in the configured order with the address of its GUI ([Environments](environments.md#the-api)); closed to an assistant run's delegated token |
-| `GET /trigger-requests`, `GET /trigger-requests/{id}`, `/events`, `/summary`, `/runs/{runId}/trace` | Trigger requests: the list, one request with its runs read live, its trace after a cursor, its Markdown summary, and a run's trace as text; an external trigger's credential reaches only its own ([External triggers](external-triggers.md#following-a-request)) |
 
 Operate surface (policy `operate`):
 
@@ -171,10 +173,8 @@ Operate surface (policy `operate`):
 | `POST /runs/{runId}/cancel` | Cancel a run (200 `cancelled` from queued; 202 `cancelling` while running) |
 | `POST /runs/groups/{groupId}/cancel` | Cancel a whole run group (queued members cancelled, running members requested) |
 | `POST /schedules`, `POST /schedules/{id}/pause`, `POST /schedules/{id}/resume`, `DELETE /schedules/{id}` | Ad-hoc schedule management |
-| `POST /repos/sources` | Register or update a managed repo source (upsert) |
-| `POST /repos/sources/{id}/sync` | Force a sync now |
-| `POST /repos/discover` | Preview a repo's flows without importing (the selective-scan wizard) |
-| `POST /repos/sources/{id}/proposals` | Propose pipelines to a source as a pull request (`author` scope) |
+| `POST /repos/sources/{id}/sync` | Force a sync now of a registered source |
+| `POST /repos/{id}/sync` | Sync a repository the CLI synced from a local path |
 | `POST /datasources/tasks` | Enqueue an ad-hoc compute task against a datasource: browse/introspect, detect a unique key, the warehouse-health DMV probes, and (behind `DataOps:Enabled`) `duplicateKeys` and `compareBaseline`. `runQuery` is refused here: a query runs only through a prepared plan. `reportQuery` is refused too: a report's query is queued by the report route below. So is `scanSourceColumns`: a file flow's source scan is queued by the pipeline route below. References only; the executing node resolves the credential |
 | `POST /datasources/tasks/{taskId}/cancel` | Cancel a queued or running compute task |
 | `POST /pipelines/{id}/source-columns` | Queue a scan of a file flow's source (202 with the task to read the answer from): the newest files' headers set against the table the flow loads into. The body names how many files, the columns to answer and the pool, never a location: the task carries the flow's stored document and the values its repository's runs are supplied with, and a node reads the files as a run of the flow does ([scanning a flow's source](file-discovery-and-lifecycle.md#scanning-a-flows-source)) |
@@ -182,7 +182,31 @@ Operate surface (policy `operate`):
 | `POST /dataops/queries/prepare` | Validate an ad-hoc SELECT and mint a one-time plan token; nothing runs. Behind `AiContext:Enabled` |
 | `POST /dataops/queries/{planId}/run` | Redeem an approved plan token and queue the query. Takes a token, never a statement, so the confirmation cannot be skipped |
 | `POST /maintenance/areas/{areaId}/preview` | What a cleanup of a storage area at the days named would remove; changes nothing ([Maintenance](maintenance.md)) |
-| `POST /trigger-requests`, `POST /trigger-requests/{id}/cancel` | Sync a repository and fire a selection of its schedules (202, or 200 with the request already made for a repeated `requestKey`), and cancel a request; open to an external trigger's credential for its own repository and schedules ([External triggers](external-triggers.md#trigger-requests)) |
+
+
+Trigger requests (policy `trigger-requests`: the `operate` scope, or an external trigger's credential, which reaches these routes alone and only its own requests):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /trigger-requests`, `POST /trigger-requests/{id}/cancel` | Sync a repository and fire a selection of its schedules (202, or 200 with the request already made for a repeated `requestKey`), and cancel a request ([External triggers](external-triggers.md#trigger-requests)) |
+| `GET /trigger-requests`, `GET /trigger-requests/{id}`, `/events`, `/summary`, `/runs/{runId}/trace` | The list, one request with its runs read live, its trace after a cursor, its Markdown summary, and a run's trace as text ([External triggers](external-triggers.md#following-a-request)) |
+
+Author surface (policy `author`):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /repos/sources/{id}/proposals` | Propose pipelines to a source as a pull request |
+
+Repository sources on the admin surface (policy `admin`), since they decide which code reaches the catalog and spend the deployment's git credentials:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /repos/sources` | Register or update a managed repo source (upsert) |
+| `DELETE /repos/sources/{id}` | Remove a managed repo source |
+| `DELETE /repos/{id}` | Delete a repository with everything attributed to it, and the git source registered under its name |
+| `POST /repos/discover` | Preview a repo's flows without importing (the selective-scan wizard) |
+| `POST /repos/check`, `POST /repos/credentials/github-app/check` | Read a remote's branch tip with the credential a source would name; ask GitHub about the host's App |
+| `PUT /repos/sources/{id}/auto-sync` | Whether a source syncs on its own |
 
 Admin surface (policy `admin`): `GET/POST /users`, `POST /users/{id}/role` `/activate` `/deactivate` `/password`, and `GET /roles` (src/SqlFlow.ControlPlane/Api/UserEndpoints.cs); the [access audit](access-audit.md) of sign-ins, tokens, devices and user changes, `GET /access-audit`; a storage area's limit and cleanup, `PUT /maintenance/areas/{areaId}/retention` and `POST /maintenance/areas/{areaId}/cleanup` ([Maintenance](maintenance.md)); and the external triggers, `GET/POST /external-triggers`, `GET /external-triggers/setup`, `GET/PUT/DELETE /external-triggers/{id}` and `POST /external-triggers/{id}/enable` `/disable` `/key` ([External triggers](external-triggers.md)).
 
@@ -337,12 +361,12 @@ API:
 
 - `GET /repos/sources` (read): paged list of `RepoSourceDto` with fields `id`, `name`, `remoteUrl`, `branch`, `enabled`, `syncIntervalSeconds`, `nextSyncUtc`, `lastSyncUtc`, `lastSyncedSha`, `lastError`, `credentialReference`, `credentialUsername`, `credential` (what the source reads with, as configured: `kind` `none`, `reference`, `github-app` or `host-token`, `fromHost`, a `summary` in words, and the `problem` that keeps it from being used, if any; never a secret), `excludedFlowPaths`, `createdUtc`, `updatedUtc`, `syncRequestedUtc` (the latest sync-now), `syncStartedUtc` (the start of the latest attempt), `syncPending` (a sync-now not yet answered, or an attempt running, either younger than `ManagedSync:SyncAbandonedAfterMinutes`; `RepoSourceStore.IsSyncPending`), `configuredBy`, and `autoSync` with `autoSyncConfiguredBy`, `autoSyncUpdatedBy` and `autoSyncUpdatedUtc`. The GUI shows a source as syncing, and keeps its "Sync now" button busy, while `syncPending` is true.
 - `PUT /repos/sources/{id}/auto-sync` (admin): body `{autoSync}`; turns the source's automatic sync on (due at once) or off (its next periodic sync cancelled), recording who and when, and answers 200 with the `RepoSourceDto`. 400 without `autoSync`, 404 for an unknown source, 409 when `Bootstrap:Repositories:<name>:AutoSync` sets it ([Automatic sync of a repository](repository-auto-sync.md#turning-it-on-or-off)).
-- `POST /repos/sources` (operate): upsert with body `{name, remoteUrl, branch?, syncIntervalSeconds?, enabled?, credentialReference?, credentialUsername?, excludedFlowPaths?}`; `branch` defaults to `main`, `syncIntervalSeconds` to 300, `enabled` to true, and an omitted `excludedFlowPaths` imports every flow. A blank `name` or `remoteUrl`, or a `credentialReference` that is not a `${...}` reference, is 400, and so is a `credentialReference` for a remote its credential may not go to (`Credential host not allowed`, naming the host and `SQLFLOW_GIT_CREDENTIAL_HOSTS`). Returns 201 Created with the source id.
+- `POST /repos/sources` (admin): upsert with body `{name, remoteUrl, branch?, syncIntervalSeconds?, enabled?, credentialReference?, credentialUsername?, excludedFlowPaths?}`; `branch` defaults to `main`, `syncIntervalSeconds` to 300, `enabled` to true, and an omitted `excludedFlowPaths` imports every flow. A blank `name` or `remoteUrl`, or a `credentialReference` that is not a `${...}` reference, is 400, and so is a `credentialReference` for a remote its credential may not go to (`Credential host not allowed`, naming the host and `SQLFLOW_GIT_CREDENTIAL_HOSTS`). Returns 201 Created with the source id.
 - `POST /repos/sources/{id}/sync` (operate): makes the source due now (recording `syncRequestedUtc` and a full lineage recompute) and wakes the sync loop so the sync starts at once, then waits up to `ManagedSync:SyncNowWaitSeconds` for the attempt that answers the request: one that started at or after it and has recorded an outcome (`RepoSourceStore.IsSyncAnswered`; an attempt already running at the request may have cloned before the commit asked for, so it does not count). 200 with the `RepoSourceDto` once answered: `lastSyncedSha` is the commit runs started from then on are pinned to, and a non-null `lastError` means the sync failed. 202 with the source still `syncPending` when the sync outlasted the wait. 404 for an unknown or disabled source ("No enabled repo source '{id}'."). A source that syncs only on request moves to its branch's tip, and the sync's trace names who asked.
-- `POST /repos/discover` (operate): body `{remoteUrl, branch?, credentialReference?, credentialUsername?}`; clones and returns the flow list for the selection wizard. Read-only; nothing is written to the catalog. A clone or credential failure is a 400 with a redacted message, and a `credentialReference` for a remote its credential may not go to a 400 `Credential host not allowed` before anything is resolved.
-- `POST /repos/check` (operate): body `{remoteUrl, branch?, credentialReference?, credentialUsername?}`; resolves the credential a source naming that reference would read with, through the same path as a sync, and reads the branch tip with a `git ls-remote` (nothing is cloned or written). 200 with `{credential, branch, commitSha}`; a `credentialReference` for a remote its credential may not go to is a 400 `Credential host not allowed`, a credential that cannot be resolved a 400 `Credential unavailable`, and a remote that refuses or lacks the branch a 400 `Repository unreachable` naming the credential it was read with.
+- `POST /repos/discover` (admin): body `{remoteUrl, branch?, credentialReference?, credentialUsername?}`; clones and returns the flow list for the selection wizard. Read-only; nothing is written to the catalog. A clone or credential failure is a 400 with a redacted message, and a `credentialReference` for a remote its credential may not go to a 400 `Credential host not allowed` before anything is resolved.
+- `POST /repos/check` (admin): body `{remoteUrl, branch?, credentialReference?, credentialUsername?}`; resolves the credential a source naming that reference would read with, through the same path as a sync, and reads the branch tip with a `git ls-remote` (nothing is cloned or written). 200 with `{credential, branch, commitSha}`; a `credentialReference` for a remote its credential may not go to is a 400 `Credential host not allowed`, a credential that cannot be resolved a 400 `Credential unavailable`, and a remote that refuses or lacks the branch a 400 `Repository unreachable` naming the credential it was read with.
 - `GET /repos/credentials` (read): what this control plane supplies to a source naming no reference: `gitHubApp` (`configured`, `appId`, `keySource` (a variable name, a path or a reference, never the key), `apiUrl`, `host`, `problem`) and `hostToken` (`configured`, `username`). It is this host's environment; each worker reads its own.
-- `POST /repos/credentials/github-app/check` (operate): asks GitHub, as the host's App, for the App's `name`, `slug`, `owner` and `htmlUrl` and its `installations` (`id`, `account`, `accountType`, `repositorySelection`, `suspendedUtc`; at most 100, `moreInstallations` when there are more). 409 when the host has no App or a misconfigured one, 400 `GitHub App check failed` when GitHub refuses it (the message says what to check).
+- `POST /repos/credentials/github-app/check` (admin): asks GitHub, as the host's App, for the App's `name`, `slug`, `owner` and `htmlUrl` and its `installations` (`id`, `account`, `accountType`, `repositorySelection`, `suspendedUtc`; at most 100, `moreInstallations` when there are more). 409 when the host has no App or a misconfigured one, 400 `GitHub App check failed` when GitHub refuses it (the message says what to check).
 - `POST /repos/sources/{id}/proposals` (author): propose pipelines to the source's repo as a pull request. Body `{title, body?, baseBranch?, headBranch?, files:[{path, content}]}`; `baseBranch` defaults to the source's tracked branch and `headBranch` to a content-derived `sqlflow/proposal-*` name. The control plane pushes the files onto a fresh branch off the base and opens a pull request using the source's own stored credential (github.com or bitbucket.org over HTTPS); it never writes the catalog directly, so a human reviews and merges before the managed sync imports the flows. `files[].path` must be repo-relative and end in `.yaml`/`.yml`/`.sql`/`.json`/`.md`; a bad path, an unsupported remote host, or a source with no configured credential is a 400. Returns 201 with `{pullRequestUrl, pullRequestNumber, headBranch, commitSha, filesChanged}`. Feed `commitSha` to `POST /runs` (`commitSha`) to test the proposal pinned to the pull-request commit before it merges. If the branch pushes but the pull request cannot be opened, the branch is rolled back and the response is 502. The git clone is staged in a throwaway temp directory deleted when the request finishes; the whole staging root (`{temp}/sqlflow/proposals`) is also swept on control-plane startup and shutdown, so a staged clone never outlives the session and a crash leak is reclaimed on the next start.
 
 ### What a repository holds, and its page

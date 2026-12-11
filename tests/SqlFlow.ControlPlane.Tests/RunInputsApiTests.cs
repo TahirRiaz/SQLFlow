@@ -108,7 +108,7 @@ public sealed class RunInputsApiTests
             await SeedAsync(cs, repoId, (flow, "params", Document));
             var id = CatalogIdentity.Pipeline(repoId, flow);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using (var choices = await PostJsonAsync(client, token, $"/api/v1/pipelines/{id}/parameters/region/values", new { search = "NOR" }))
             {
@@ -177,7 +177,7 @@ public sealed class RunInputsApiTests
             await SeedAsync(cs, repoId, (flow, "params", Document));
             var id = CatalogIdentity.Pipeline(repoId, flow);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using (var fine = await PostJsonAsync(client, token, $"/api/v1/pipelines/{id}/parameters/explain", new
                    {
@@ -233,7 +233,7 @@ public sealed class RunInputsApiTests
             await SeedAsync(cs, repoId, (flow, "params", Document + "\nparameterOperations: [send]\n"));
             var id = CatalogIdentity.Pipeline(repoId, flow);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             // verify reads no rows the parameters scope: region, required for send, is asked of it neither when left out nor
             // when given a value send would refuse.

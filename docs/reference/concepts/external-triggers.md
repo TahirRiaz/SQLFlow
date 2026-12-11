@@ -124,8 +124,9 @@ The exchange issues an HS256 token signed like every other SQLFlow token (`Token
 `ControlPlane:ExternalTriggers:TokenMinutes` (60 by default, 5 to 1440). A caller that follows a request longer exchanges
 again: a GitHub job can ask GitHub for a new token at any time during the job.
 
-Every signed-in principal may read and operate the product, so `ExternalTriggerCredentialMiddleware` refuses this
-credential (403, `Not available to an external trigger`) on every endpoint not opened to it. The ones opened are the
+The credential carries no scope, so no policy admits it but the trigger requests' (`trigger-requests`, which takes the
+`operate` scope or this credential), and `ExternalTriggerCredentialMiddleware`, before authorization, refuses it (403,
+`Not available to an external trigger`) on every endpoint not opened to it, saying why. The ones opened are the
 trigger request endpoints below, and each of them reads only the requests the trigger itself made: another trigger's
 request answers 404. The credential cannot renew itself, read the catalog or the runs, fire a schedule directly, mint a
 personal access token or reach an admin endpoint. The rate limiter gives each issued credential a window of its own, so
@@ -136,8 +137,8 @@ carries on, and stays readable with a credential issued before.
 
 ## Trigger requests
 
-`POST /api/v1/trigger-requests` makes a request. An external trigger and a person (any signed-in user, who may name any
-repository and schedule) make them the same way:
+`POST /api/v1/trigger-requests` makes a request. An external trigger and a person (one holding the `operate` scope, who
+may name any repository and schedule) make them the same way:
 
 | Field | Meaning |
 | --- | --- |

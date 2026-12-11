@@ -56,8 +56,19 @@ public static class CatalogEndpoints
 
         var repos = group.MapGroup("/repos").WithTags("Repositories");
         repos.MapPost("/{id:guid}/sync", SyncRepoAsync).WithName("SyncRepository");
-        repos.MapDelete("/{id:guid}", DeleteRepoAsync).WithName("DeleteRepository");
 
+        return group;
+    }
+
+    /// <summary>
+    /// The catalog's administrative mutation, mapped under the "admin" scope: deleting a repo with everything attributed to
+    /// it, which also drops the git source registered under its name, as removing that source does.
+    /// </summary>
+    public static RouteGroupBuilder MapCatalogAdminEndpoints(this RouteGroupBuilder group)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        group.MapGroup("/repos").WithTags("Repositories")
+            .MapDelete("/{id:guid}", DeleteRepoAsync).WithName("DeleteRepository");
         return group;
     }
 
@@ -65,7 +76,7 @@ public static class CatalogEndpoints
     /// Deletes a repo and everything attributed to it: its pipelines, run history (and the runs' drill-down detail),
     /// run groups, lineage (edges, object relationships, flow dependencies), schedules, and transform columns, plus
     /// any managed git source registered under the same name (dropped so the background sync cannot recreate the
-    /// repo). Irreversible, so it is an explicit operator action rather than a side effect of a sync. Global objects
+    /// repo). Irreversible, so it is an explicit administrator action rather than a side effect of a sync. Global objects
     /// the repo only contributed to are left in place (they can be shared by other repos). Returns the counts removed,
     /// or 404 when no repo has the given id.
     /// </summary>

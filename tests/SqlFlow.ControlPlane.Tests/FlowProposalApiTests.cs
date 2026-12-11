@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Security;
 using Xunit;
 
 namespace SqlFlow.ControlPlane.Tests;
@@ -19,15 +21,32 @@ public sealed class FlowProposalApiTests
     private static readonly Guid SourceId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
     [Fact]
-    public async Task Propose_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task Propose_WithoutTheAuthorScope_IsRefused()
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        // Authoring pull-request proposals is part of the product every authenticated user gets: only user
-        // administration is scope-gated. A token WITHOUT any authoring scope therefore reaches the authoring
-        // surface, whose title guard rejects a blank title with a 400 before any repo or git work (proving it was
-        // not fenced off at 403).
-        var token = await IssueTokenAsync(client, ["read"]);
+        // Proposing pipelines as a pull request pushes a branch under the source's credential, so it needs the author
+        // scope: a token carrying read and operate alone is refused at authorization, before the title guard would have
+        // answered the blank title with a 400.
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
+
+        using var response = await PostAsync(client, token,
+            new ProposeFlowsRequest("   ", null, null, null,
+                [new ProposeFlowsFile("flows/orders.01_pre.flow.yaml", "name: x")]));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'author' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Propose_WithAnOperatorsScopes_IsAuthorized()
+    {
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        // An operator's scopes (read operate author) reach the title guard, which answers the blank title with a 400.
+        var token = await IssueTokenAsync(client, ["read", "operate", "author"]);
 
         using var response = await PostAsync(client, token,
             new ProposeFlowsRequest("   ", null, null, null,
@@ -57,7 +76,7 @@ public sealed class FlowProposalApiTests
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["author"]);
+        var token = await IssueTokenAsync(client, ["read", "author"]);
 
         using var response = await PostAsync(client, token,
             new ProposeFlowsRequest("   ", null, null, null,
@@ -72,7 +91,7 @@ public sealed class FlowProposalApiTests
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["author"]);
+        var token = await IssueTokenAsync(client, ["read", "author"]);
 
         using var response = await PostAsync(client, token,
             new ProposeFlowsRequest("Add flows", null, null, null, []));
@@ -89,7 +108,7 @@ public sealed class FlowProposalApiTests
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["author"]);
+        var token = await IssueTokenAsync(client, ["read", "author"]);
 
         using var response = await PostAsync(client, token,
             new ProposeFlowsRequest("Add flows", null, null, null,
@@ -103,7 +122,7 @@ public sealed class FlowProposalApiTests
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["author"]);
+        var token = await IssueTokenAsync(client, ["read", "author"]);
 
         using var response = await PostAsync(client, token,
             new ProposeFlowsRequest("Add flows", null, null, "bad branch name",
@@ -145,7 +164,7 @@ public sealed class FlowProposalApiTests
         {
             await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["author"]);
+            var token = await IssueTokenAsync(client, ["read", "author"]);
 
             using var response = await PostAsync(client, token,
                 new ProposeFlowsRequest("Add broken flow", null, null, null,

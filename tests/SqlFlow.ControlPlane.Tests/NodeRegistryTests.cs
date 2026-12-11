@@ -114,7 +114,7 @@ public sealed class NodeRegistryTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var request = new HttpRequestMessage(
                 HttpMethod.Delete, new Uri("/api/v1/nodes/offline", UriKind.Relative));

@@ -495,3 +495,10 @@ address a host name resolves to as the connection opens (`NetworkPolicy.cs`, `Ht
 are followed by the executor and checked hop by hop (`HttpExecutor.cs`), why private ranges became a deployment's list
 rather than always refused, and why `verifyTls: false` takes the deployment's switch. What was built is documented in
 `flow-api` and `concept-environment-variables`.
+
+## [2026-12-11] ingest | Running a report takes the operate scope
+
+The control plane now checks the read, operate and author scopes, so
+[reports-are-documents-run-on-demand](decisions/reports-are-documents-run-on-demand.md) says a person holding `operate`,
+not any signed-in person, runs a report without the approval step. What each policy needs is documented in
+`concept-authentication-and-identity`.

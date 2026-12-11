@@ -354,7 +354,7 @@ Outputs:
 After deploy:
 
 - Run the catalog migration once against the catalog connection: `sqlflow db migrate --db "<connection>"` (the `db` subcommands are `migrate|sync|status`; see `src/SqlFlow.Cli/Program.cs`).
-- Register git repos as managed sources via `POST /api/v1/repos/sources` (body: `name`, `remoteUrl`, optional `branch` defaulting to `main`, optional `syncIntervalSeconds` defaulting to 300, optional `enabled` defaulting to true) so the catalog stays synced from git. A credential to pull a private remote is never accepted on this endpoint; the control plane resolves it from its own environment.
+- Register git repos as managed sources via `POST /api/v1/repos/sources`, with the `admin` scope (body: `name`, `remoteUrl`, optional `branch` defaulting to `main`, optional `syncIntervalSeconds` defaulting to 300, optional `enabled` defaulting to true) so the catalog stays synced from git. A credential to pull a private remote is never accepted on this endpoint; the control plane resolves it from its own environment.
 
 ### 3. Import the ADF pipeline
 

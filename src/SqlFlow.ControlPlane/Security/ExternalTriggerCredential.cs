@@ -6,11 +6,11 @@ namespace SqlFlow.ControlPlane.Security;
 /// <summary>
 /// The credential an external trigger (a GitHub workflow, a key holder) gets from an exchange
 /// (<see cref="TokenIssuer.IssueTriggerCredential"/>), and the fence around it.
-/// <para>Every signed-in principal may read and operate the whole product (the two-tier privilege model), so a trigger's
-/// credential is marked with <see cref="ClaimType"/> and refused on every endpoint that has not opted in with
-/// <see cref="AllowExternalTrigger"/> (<see cref="ExternalTriggerCredentialMiddleware"/>). The few that have (making a
-/// trigger request, and reading the requests the trigger made) check the trigger's id (<see cref="TriggerIdClaim"/>)
-/// themselves. The credential carries no scope, no role, no user and no <c>auth_time</c>, so it cannot be renewed, mint a
+/// <para>The credential carries no scope, so no policy but the trigger requests' (which admits it beside the operate
+/// scope) accepts it; it is also marked with <see cref="ClaimType"/> and refused, with an answer that says why, on every
+/// endpoint that has not opted in with <see cref="AllowExternalTrigger"/> (<see cref="ExternalTriggerCredentialMiddleware"/>).
+/// The few that have (making a trigger request, and reading the requests the trigger made) check the trigger's id
+/// (<see cref="TriggerIdClaim"/>) themselves. The credential carries no scope, no role, no user and no <c>auth_time</c>, so it cannot be renewed, mint a
 /// personal access token, approve a device sign-in, or reach anything else.</para>
 /// </summary>
 public static class ExternalTriggerCredential
@@ -70,8 +70,9 @@ public sealed class ExternalTriggerAccess
 }
 
 /// <summary>Refuses an external trigger's credential on every endpoint not opened to it with
-/// <see cref="ExternalTriggerCredential.AllowExternalTrigger"/>. Runs after authorization, so the principal is resolved;
-/// every other request passes straight through.</summary>
+/// <see cref="ExternalTriggerCredential.AllowExternalTrigger"/>. Runs before authorization, once authentication has resolved
+/// the principal, so the refusal says why rather than naming a missing scope; every other request passes straight
+/// through.</summary>
 public sealed class ExternalTriggerCredentialMiddleware
 {
     private readonly RequestDelegate _next;

@@ -41,6 +41,7 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs
   - src/SqlFlow.ControlPlane/Program.cs
   - src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs
+  - src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs
   - src/SqlFlow.Catalog/UserStore.cs
   - src/SqlFlow.Catalog/CatalogEntities.cs
   - src/SqlFlow.ControlPlane/Security/ExternalTriggerCredential.cs
@@ -104,7 +105,18 @@ The call is authenticated by the very token it replaces, so there is no second l
 
 Renewal is refused outright (403) for any credential with no `auth_time`: a personal access token (which already carries its own lifetime), the break-glass bootstrap token, an assistant run's delegated token (see [Assistant run tokens](#assistant-run-tokens)), and a device token approved by one of those. A device token approved from an interactive session carries that session's `auth_time` and rolls like it.
 
-Authorization has exactly two tiers, defined in src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs and mirrored by the GUI's `hasScope` (gui/src/auth/AuthContext.tsx), which grants every page and action to a live session and checks only `admin`. Any authenticated caller gets the whole operational product: reading (catalog, runs, lineage, search, schedules, nodes, repo sources, summary), triggering and cancelling runs, schedule and repo-source writes, and proposing pipelines to a repo source as a pull request. Only user and role administration is fenced off, behind the `admin` scope. So the `read`, `operate`, and `author` policies all resolve to "authenticated", and `admin` alone consults the token's `scope` claim. This is deliberate: a signed-in user is never stuck unable to use a feature the UI shows them, and elevating an account is only ever needed to let it administer other accounts. The `operate` and `author` scopes still exist on tokens and roles (a token minted with only `read` is perfectly usable across the operational surface), but no policy other than `admin` enforces a scope.
+Every authorization policy is a scope, defined in src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs (`ControlPlanePolicies`, src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs) and mirrored by the GUI's `hasScope` (gui/src/auth/AuthContext.tsx), which reads the session's own scopes: an action the session's role does not carry is left out of the page rather than offered and refused.
+
+| Policy | Needs | What it covers |
+| --- | --- | --- |
+| `read` | the `read` scope | Reading the catalog, runs, lineage, search, schedules, nodes, repo sources and everything else the GUI shows, and the caller's own tokens, notifications and chats |
+| `operate` | the `operate` scope | Running things and changing what runs: triggering and cancelling runs, managing schedules, syncing a registered repository, compute tasks against a datasource, running a report's query, scaling pools |
+| `author` | the `author` scope | Proposing pipelines to a repo source as a pull request |
+| `admin` | the `admin` scope | Users and roles, registering, editing and removing repo sources (and deleting a repository), the external triggers, and the estate's settings |
+| `trigger-requests` | the `operate` scope, or an external trigger's credential | Making and following trigger requests |
+| `node` | the `node` scope | The node protocol under `/api/v1/node` |
+
+The scopes are independent: `operate` does not imply `read`, which is why every built-in role that holds `operate` holds `read` too. A signed-in caller refused for a missing scope gets 403 with the title `Scope required` and a detail naming the scope the route needs and the ones the credential carries (`ScopeDeniedResultHandler`), which the CLI prints.
 
 ## Assistant run tokens
 
@@ -115,7 +127,7 @@ The GUI chat assistant's model runs at a third party (Azure AI Foundry, OpenAI, 
 - no `auth_time`, so `/auth/renew` refuses it
 - an expiry of `ControlPlane:Assistant:RunTimeoutSeconds` plus 60 seconds
 
-Because `read`, `operate`, and `author` all resolve to "authenticated", cutting scopes alone would fence nothing, so the fence is an explicit, default-deny middleware. `AssistantDelegationMiddleware`, registered right after authorization, refuses an assistant run with 403 (`Not available to an assistant run`) on every endpoint that has not opted in with `AllowAssistantRead()` or `AllowAssistantWrite()` metadata. A request is an assistant run when it carries a delegated token, or when the MCP server marked it as the assistant's (`X-SqlFlow-Surface: assistant`, which the server adds to every call of a session opened with `?surface=assistant`), whatever credential it carries: that is how the Slack bot's personal access token is held to the same surface, and the model cannot drop the marker, since the address is the gateway's. The MCP server lists tools by the session's mode, not by who calls, so this fence, not a tool list, is what stops an assistant run from starting work. A new endpoint is therefore closed to the assistant until someone decides otherwise.
+Cutting `admin` and `node` keeps a delegated token off administration and the fleet, but an operator's run would still carry `operate` and `author`, so the fence is an explicit, default-deny middleware. `AssistantDelegationMiddleware`, registered right after authorization, refuses an assistant run with 403 (`Not available to an assistant run`) on every endpoint that has not opted in with `AllowAssistantRead()` or `AllowAssistantWrite()` metadata. A request is an assistant run when it carries a delegated token, or when the MCP server marked it as the assistant's (`X-SqlFlow-Surface: assistant`, which the server adds to every call of a session opened with `?surface=assistant`), whatever credential it carries: that is how the Slack bot's personal access token is held to the same surface, and the model cannot drop the marker, since the address is the gateway's. The MCP server lists tools by the session's mode, not by who calls, so this fence, not a tool list, is what stops an assistant run from starting work. A new endpoint is therefore closed to the assistant until someone decides otherwise.
 
 - **The read surface** (catalog, runs, lineage, search, schedules, nodes, datasources, insights, dispatch) opts in for safe methods only (GET, HEAD, OPTIONS), so its few writes (repository sync and delete, node pool scaling and restarts) stay closed.
 - **The self-service surface** (`/me/tokens`, notification subscriptions, maintenance, chat conversations) does not opt in, apart from `GET /me`, which the MCP server uses to verify a bearer.
@@ -127,7 +139,7 @@ Roles are catalog rows mapping a name to a scope string. `BootstrapProvisioningS
 
 | Role | Scopes |
 | --- | --- |
-| `admin` | `read operate admin author` |
+| `admin` | `read operate admin author node` |
 | `operator` | `read operate author` |
 | `viewer` | `read` |
 
@@ -161,7 +173,7 @@ each operation, and the MCP server's `list_flow_kinds` passes it on, so a model 
 
 ## Worker credentials the control plane issues
 
-A launcher that starts managed workers on the control plane's own machine (managed workers, [guide-deployment](../guides/deployment.md)) gives each worker a credential from `TokenIssuer.IssueNodeCredential` instead of a personal access token: the `node` scope only, no role, no user, no `auth_time` (so it can never be renewed), valid for the worker's lifetime plus its drain window, marked `token_use: node`, and bound to the worker's name (`node_name`). Because every signed-in principal may read and operate the product, `NodeCredentialMiddleware` (src/SqlFlow.ControlPlane/Security/NodeCredential.cs), registered right after the assistant fence, refuses such a credential with 403 (`Not available to a worker's credential`) on every route outside the node protocol (`/api/v1/node`) and when its `X-SqlFlow-Node` header names another node, and the node protocol's endpoint filter refuses it when a request body names another node. It travels only in the started worker's environment, never on a command line, in a log line or in a launch request a platform stores; a worker on another machine takes its node token from its platform's secret store.
+A launcher that starts managed workers on the control plane's own machine (managed workers, [guide-deployment](../guides/deployment.md)) gives each worker a credential from `TokenIssuer.IssueNodeCredential` instead of a personal access token: the `node` scope only, no role, no user, no `auth_time` (so it can never be renewed), valid for the worker's lifetime plus its drain window, marked `token_use: node`, and bound to the worker's name (`node_name`). Its one scope keeps it off every policy but the node protocol's; `NodeCredentialMiddleware` (src/SqlFlow.ControlPlane/Security/NodeCredential.cs), registered after authentication and before authorization, so that its answer says why rather than naming a missing scope, refuses such a credential with 403 (`Not available to a worker's credential`) on every route outside the node protocol (`/api/v1/node`) and when its `X-SqlFlow-Node` header names another node, and the node protocol's endpoint filter refuses it when a request body names another node. It travels only in the started worker's environment, never on a command line, in a log line or in a launch request a platform stores; a worker on another machine takes its node token from its platform's secret store.
 
 ## Local login
 
@@ -209,7 +221,7 @@ and environment) or `POST /api/v1/auth/trigger/key` for a key of the form `sqlft
 answers a token from `TokenIssuer.IssueTriggerCredential`: subject `trigger:<name>`, `token_use: trigger`, the trigger's
 id, no scope, no role, no user and no `auth_time` (so `/auth/renew` refuses it), valid for
 `ControlPlane:ExternalTriggers:TokenMinutes`. `ExternalTriggerCredentialMiddleware` (src/SqlFlow.ControlPlane/Security/ExternalTriggerCredential.cs),
-registered after the worker fence, refuses it with 403 (`Not available to an external trigger`) on every endpoint not
+registered after the worker fence and before authorization, refuses it with 403 (`Not available to an external trigger`) on every endpoint not
 opened to it; the trigger request endpoints are, and each reads only the requests the trigger made.
 
 ## Microsoft Entra ID single sign-on

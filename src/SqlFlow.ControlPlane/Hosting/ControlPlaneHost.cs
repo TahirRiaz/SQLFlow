@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
@@ -410,23 +411,26 @@ public static class ControlPlaneHost
 
         builder.Services.AddAuthorization(authz =>
         {
-            // The privilege model has exactly two tiers: any authenticated user gets the whole operational product
-            // (reading, running and cancelling flows, managing schedules and repo sources, scaling pools, and authoring
-            // pull-request proposals), and only user administration (creating accounts and granting roles) is fenced off
-            // behind the admin scope. So read, operate, and author all resolve to "signed in", and admin alone checks a
-            // scope. This is deliberate: a signed-in user is never stuck unable to use a feature the UI shows them.
-            authz.AddPolicy(ControlPlanePolicies.Read, policy => policy.RequireAuthenticatedUser());
-            authz.AddPolicy(ControlPlanePolicies.Operate, policy => policy.RequireAuthenticatedUser());
-            authz.AddPolicy(ControlPlanePolicies.Author, policy => policy.RequireAuthenticatedUser());
-            authz.AddPolicy(ControlPlanePolicies.Admin, policy => policy
+            // Every policy is a scope: reading needs read, running and changing things operate, proposing pull requests
+            // author, administration admin, and the node protocol node. A role grants its scopes (viewer read; operator
+            // read operate author; admin all of them), so what a person may do at the API is what their role says, and the
+            // GUI's hasScope shows them exactly that.
+            authz.AddPolicy(ControlPlanePolicies.Read, policy => ScopePolicy(policy, ControlPlanePolicies.Read));
+            authz.AddPolicy(ControlPlanePolicies.Operate, policy => ScopePolicy(policy, ControlPlanePolicies.Operate));
+            authz.AddPolicy(ControlPlanePolicies.Author, policy => ScopePolicy(policy, ControlPlanePolicies.Author));
+            authz.AddPolicy(ControlPlanePolicies.Admin, policy => ScopePolicy(policy, ControlPlanePolicies.Admin));
+            // An external trigger's credential carries no scope: making and following trigger requests is the one thing it
+            // does, so that policy admits it beside the operate scope.
+            authz.AddPolicy(ControlPlanePolicies.TriggerRequests, policy => policy
                 .RequireAuthenticatedUser()
-                .RequireAssertion(context => HasScope(context.User, "admin")));
+                .AddRequirements(new ScopeRequirement(ControlPlanePolicies.Operate, admitsTriggerCredential: true)));
             // The node protocol is fleet traffic, not a person's session: only a credential minted with the node scope
             // (an admin's personal access token, or a bootstrap token asking for it) may poll for and report work.
-            authz.AddPolicy(NodeProtocol.Scope, policy => policy
-                .RequireAuthenticatedUser()
-                .RequireAssertion(context => HasScope(context.User, NodeProtocol.Scope)));
+            authz.AddPolicy(NodeProtocol.Scope, policy => ScopePolicy(policy, NodeProtocol.Scope));
         });
+        builder.Services.AddSingleton<IAuthorizationHandler, ScopeRequirementHandler>();
+        // A refusal for a missing scope says which scope the route needs and which the credential carries.
+        builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, ScopeDeniedResultHandler>();
 
         // ---- Cross-cutting: problem details, OpenAPI, compression, health, rate limiting, CORS -----------------------
         builder.Services.AddProblemDetails();
@@ -482,7 +486,7 @@ public static class ControlPlaneHost
 
                 if (subject is not null
                     && context.Request.Path.StartsWithSegments(NodeProtocol.RoutePrefix)
-                    && HasScope(context.User, NodeProtocol.Scope))
+                    && ControlPlaneScopes.Has(context.User, NodeProtocol.Scope))
                 {
                     var nodeName = context.Request.Headers[NodeProtocol.NodeHeader].ToString();
                     return RateLimitPartition.Get("node:" + subject + "/" + nodeName, _ => new FixedWindowLimiter(
@@ -566,16 +570,17 @@ public static class ControlPlaneHost
 
         app.UseAuthentication();
         app.UseRateLimiter(); // after authentication so the partition can key on the subject
-        app.UseAuthorization();
-        // After authorization, so the principal is resolved: refuses an assistant run's delegated token on every endpoint not
-        // explicitly opened to it (default-deny; see AssistantDelegation), and any AI client on an endpoint that starts a
-        // destructive operation (see DestructiveOperations).
-        app.UseMiddleware<AssistantDelegationMiddleware>();
-        // Likewise refuses a credential the control plane issued to a worker it started on every route but the node
-        // protocol (see NodeCredential).
+        // Before authorization, once the principal is resolved: a credential the control plane issued to a worker it started,
+        // and any token carrying the node scope alone, are refused on every route but the node protocol (see NodeCredential),
+        // and an external trigger's credential on every endpoint not opened to it (see ExternalTriggerCredential), each with
+        // an answer saying so rather than a missing scope.
         app.UseMiddleware<NodeCredentialMiddleware>();
-        // And refuses an external trigger's credential on every endpoint not opened to it (see ExternalTriggerCredential).
         app.UseMiddleware<ExternalTriggerCredentialMiddleware>();
+        app.UseAuthorization();
+        // After authorization, so an unauthorized request has been answered by the policies: refuses an assistant run on
+        // every endpoint not explicitly opened to it (default-deny; see AssistantDelegation), and any AI client on an
+        // endpoint that starts a destructive operation (see DestructiveOperations).
+        app.UseMiddleware<AssistantDelegationMiddleware>();
 
         // Liveness has no dependencies; readiness probes the catalog database. Probes are exempt from the rate limiter
         // so a shared egress IP's traffic can never throttle a liveness/readiness check into a false negative.
@@ -644,8 +649,8 @@ public static class ControlPlaneHost
         v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Read)
             .MapRepoFileEndpoints();
 
-        // The operate surface: triggering/cancelling a run and managing schedules are privileged operations, so they live
-        // under the "operate" scope rather than the read group.
+        // The operate surface: triggering/cancelling a run, managing schedules and syncing a registered repository are
+        // privileged operations, so they live under the "operate" scope rather than the read group.
         v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Operate)
             .MapCatalogWriteEndpoints()
             .MapRunTriggerEndpoints()
@@ -657,15 +662,15 @@ public static class ControlPlaneHost
             .MapQueryEndpoints()
             .MapQuestionExampleEndpoints()
             .MapScheduleWriteEndpoints()
-            .MapRepoSourceWriteEndpoints()
+            .MapRepoSourceSyncEndpoints()
             .MapSourceDiscoverEndpoints()
             .MapNodeControlEndpoints()
             .MapIntegrationDebugEndpoints()
             .MapMaintenanceOperateEndpoints();
 
         // Trigger requests: a repository sync and a selection of its schedules, made by an external trigger (whose
-        // credential reaches only these endpoints, and only its own requests) or by a person.
-        v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Operate)
+        // credential reaches only these endpoints, and only its own requests) or by a person holding the operate scope.
+        v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.TriggerRequests)
             .MapTriggerRequestEndpoints();
 
         // The author surface: proposing pipelines to a source repo as a pull request pushes a branch under the source's own
@@ -673,12 +678,14 @@ public static class ControlPlaneHost
         v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Author)
             .MapFlowProposalEndpoints();
 
-        // The admin surface: user and role administration requires the "admin" scope (the admin role, or a bootstrap
-        // token that requested it).
+        // The admin surface: user and role administration, repository sources and the estate's settings require the
+        // "admin" scope (the admin role, or a bootstrap token that requested it).
         v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Admin)
             .MapUserEndpoints()
             // The access audit: who signed in from where, and who changed whose access.
             .MapAccessAuditEndpoints()
+            // Deleting a repo with its history, and the git source registered under its name.
+            .MapCatalogAdminEndpoints()
             // The AI contexts files propose: where each stands, what approving it would change, approve and revoke.
             .MapAiContextEndpoints()
             .MapColumnPolicyEndpoints()
@@ -691,7 +698,8 @@ public static class ControlPlaneHost
             .MapMaintenanceAdminEndpoints()
             // The External triggers page: the GitHub workflows and keys that may sync a repository and fire its schedules.
             .MapExternalTriggerEndpoints()
-            // Its Repositories tab: whether each repository syncs on its own, or only when a trigger or a person asks.
+            // Repository sources: registering, editing and removing one, previewing or checking a remote with a credential
+            // the request names, and (the External triggers page's Repositories tab) whether each syncs on its own.
             .MapRepoSourceAdminEndpoints();
 
         // The node protocol: compute nodes poll for work and report outcomes here, under the "node" scope. This is the
@@ -705,10 +713,9 @@ public static class ControlPlaneHost
         return app;
     }
 
-    private static bool HasScope(System.Security.Claims.ClaimsPrincipal user, string scope)
-        => user.FindFirst("scope")?.Value
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Contains(scope) == true;
+    /// <summary>A policy met by a signed-in caller that carries <paramref name="scope"/>.</summary>
+    private static void ScopePolicy(AuthorizationPolicyBuilder policy, string scope)
+        => policy.RequireAuthenticatedUser().AddRequirements(new ScopeRequirement(scope));
 
     /// <summary>The environment variable a host sets to false to keep the local development env file from being read.</summary>
     public const string LocalEnvFileVariable = "SQLFLOW_LOCAL_ENV_FILE";

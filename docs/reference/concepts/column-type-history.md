@@ -138,7 +138,7 @@ repository, and the Maintenance page counts them in its Schema changes area ([Ma
 
 ## The API
 
-Both routes are on the read surface (any signed-in caller; open to an assistant run's delegated token) and page like
+Both routes are on the read surface (the `read` scope, which every role holds; open to an assistant run's delegated token) and page like
 every list (`page`, `pageSize`, at most 200 a page), answering `{items, page, pageSize, total}`.
 
 | Route | What it answers |
