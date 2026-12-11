@@ -70,6 +70,10 @@ public sealed record IngestionRunResult
     /// <summary>Surrogate-key generation outcomes (empty in without-database mode or when none are declared).</summary>
     public IReadOnlyList<SurrogateKeyResult> SurrogateKeys { get; init; } = [];
 
+    /// <summary>What the key match (deleted-row detection) came to: the threshold it was held to, what it compared, and
+    /// whether it acted or withheld its action; null when the flow runs no key match or the run stopped before it.</summary>
+    public MatchKeyOutcome? MatchKeys { get; init; }
+
     /// <summary>Every SQL statement the run generated, in execution order, populated on success AND failure
     /// (the trace captured up to the failure point). This is the run's debugging surface.</summary>
     public IReadOnlyList<SqlTraceEntry> SqlTrace { get; init; } = [];
@@ -307,6 +311,7 @@ public sealed class IngestionFlowRunner
             // here (the universal path for YAML, control-DB, and legacy sources) rather than silently ignored.
             EnsureSupportedFeatures(flow);
             EnsureConsolidationGate(flow, resolvedSource.Kind);
+            EnsureMatchKeysThresholdApplies(flow, options.Parameters);
             var sqlModules = SqlModuleFile.Loaded(flow.SqlModules);
 
             Info("run.start",
@@ -763,6 +768,7 @@ public sealed class IngestionFlowRunner
             // mutually exclusive by validation, so these never double-count).
             long rowsDeleted = rowsPurged;
             RelationalObject? matchKeyTable = null;
+            MatchKeyOutcome? matchKeys = null;
             if (flow.Load.MatchKeysInSourceAndTarget)
             {
                 matchKeyTable = new RelationalObject
@@ -771,8 +777,10 @@ public sealed class IngestionFlowRunner
                     Schema = StagingSchemaName,
                     Name = CanonicalWorkTableName("mkey", flow),
                 };
-                rowsDeleted = await RunMatchKeysAsync(
-                    flow, resolvedSource, targetConnectionString, matchKeyTable, nameMap, projections, sourceDialect, Info, Dbg, Trace, ct).ConfigureAwait(false);
+                matchKeys = await RunMatchKeysAsync(
+                    flow, options, runId, resolvedSource, targetConnectionString, matchKeyTable, nameMap, projections, sourceDialect,
+                    new MatchKeyLog(Info, Dbg, Warn, Trace), ct).ConfigureAwait(false);
+                rowsDeleted = matchKeys.AffectedRows;
             }
 
             // 7.5. Apply the declared (trgDesiredIndex) indexes, only on the run that created the target (the
@@ -950,6 +958,7 @@ public sealed class IngestionFlowRunner
                 FlowRate = flowRate,
                 Assertions = assertionResults,
                 SurrogateKeys = surrogateResults,
+                MatchKeys = matchKeys,
                 SqlTrace = trace,
                 TransformView = transformView,
                 Incremental = BuildIncrementalSummary(flow, options, window),
@@ -1247,21 +1256,30 @@ public sealed class IngestionFlowRunner
         => columnName.EndsWith("_DW", StringComparison.OrdinalIgnoreCase)
            || NonSuffixedSystemColumns.Contains(columnName);
 
+    /// <summary>Where the key match reports: the run's info, debug and warning events, and its SQL trace.</summary>
+    private sealed record MatchKeyLog(
+        Action<string, string> Info, Action<string, string> Debug, Action<string, string> Warning, Action<string, string?> Trace);
+
     // The key-match pass (legacy MatchKeysInSrcTrg, re-engineered): the comparison runs in SQL on the target
     // (an anti-join against the landed source key set), not in a client-side stream, so it cannot misalign.
-    private async Task<long> RunMatchKeysAsync(
+    // A withheld action is a run warning, so the run still succeeds (the threshold did its job) and says so in its
+    // warning count; and it leaves a note on the target (MatchKeyNote) until a later key match acts, so whoever reads
+    // the table's deleted marks can tell they are incomplete.
+    private async Task<MatchKeyOutcome> RunMatchKeysAsync(
         IngestionFlow flow,
+        IngestionRunOptions options,
+        Guid runId,
         ResolvedConnection resolvedSource,
         string targetConnectionString,
         RelationalObject keyTable,
         IReadOnlyDictionary<string, string> nameMap,
         IReadOnlyList<SourceProjection> projections,
         ISourceSqlDialect sourceDialect,
-        Action<string, string> info,
-        Action<string, string> dbg,
-        Action<string, string?> traceSql,
+        MatchKeyLog log,
         CancellationToken ct)
     {
+        Action<string, string> dbg = log.Debug;
+        Action<string, string?> traceSql = log.Trace;
         var policy = flow.MatchKeys;
         var sourceKeys = EffectiveKeyColumns(flow);
         if (sourceKeys.Count == 0)
@@ -1317,11 +1335,20 @@ public sealed class IngestionFlowRunner
         var keysCopied = await BulkCopyAsync(resolvedSource, keySelect, targetConnectionString, keyTable, keyPairs, flow.Load, ct).ConfigureAwait(false);
         dbg("matchkeys", $"{keysCopied} distinct source key(s) landed in {SchemaQualified(keyTable)}");
 
+        // The run's own threshold, when it was given one, stands in for the document's on this run alone.
+        var runThreshold = options.Parameters.MatchKeysThresholdPercent;
+        var threshold = runThreshold ?? policy.ActionThresholdPercent;
+        if (runThreshold is { } given)
+        {
+            log.Info("matchkeys", $"this run's own threshold: {given}% (the flow's matchKeys.thresholdPercent is {policy.ActionThresholdPercent}%)");
+        }
+
         var script = MatchKeyGenerator.Generate(flow.Target.Table, keyTable, new MatchKeyScriptOptions
         {
             KeyColumns = targetKeys,
             Action = policy.Action,
-            ActionThresholdPercent = policy.ActionThresholdPercent,
+            ActionThresholdPercent = threshold,
+            WithholdWhenSourceEmpty = runThreshold is not null,
             IgnoreDeletedRowsAfterMonths = policy.IgnoreDeletedRowsAfterMonths,
             DateColumn = windowDateColumn,
             TargetFilter = policy.TargetFilter,
@@ -1332,22 +1359,103 @@ public sealed class IngestionFlowRunner
         traceSql("matchkeys.apply", script);
 
         var counters = await ExecuteMatchKeyScriptAsync(targetConnectionString, script, ct).ConfigureAwait(false);
+        var action = policy.Action == MatchKeyAction.Delete ? "delete" : "tag";
+        // A run given its own threshold that read no source key was held by the empty read, whatever the share; any other
+        // withheld action was held by the threshold.
+        var withheld = !counters.ThresholdBreached
+            ? null
+            : runThreshold is not null && counters.SourceEmpty
+                ? MatchKeyWithheldReasons.EmptySource
+                : MatchKeyWithheldReasons.Threshold;
+        var outcome = new MatchKeyOutcome
+        {
+            Action = action,
+            ThresholdPercent = threshold,
+            FlowThresholdPercent = policy.ActionThresholdPercent,
+            ThresholdFromRun = runThreshold is not null,
+            SourceKeys = keysCopied,
+            TotalRows = counters.TotalRows,
+            CandidateRows = counters.CandidateRows,
+            AffectedRows = counters.AffectedRows,
+            ResurrectedRows = counters.ResurrectedRows,
+            Withheld = withheld,
+        };
+
         var verb = policy.Action == MatchKeyAction.Delete ? "deleted" : "tagged deleted";
         var resurrected = policy.Action == MatchKeyAction.Tag ? $", {counters.ResurrectedRows} resurrected" : string.Empty;
-        if (counters.ThresholdBreached)
+        if (withheld is not null)
         {
-            var percent = counters.TotalRows > 0 ? counters.CandidateRows * 100.0 / counters.TotalRows : 0;
-            info("matchkeys",
-                $"WARNING: action SKIPPED - {counters.CandidateRows} of {counters.TotalRows} target row(s) ({percent:0.#}%) " +
-                $"would be {verb}, above the {policy.ActionThresholdPercent}% threshold{resurrected}. A mass key " +
-                "disappearance is usually a broken source read; raise matchKeys.thresholdPercent to proceed.");
+            var whose = runThreshold is null ? "the" : "this run's own";
+            var why = withheld == MatchKeyWithheldReasons.EmptySource
+                ? "the source's key read landed no key, which a run's own threshold never lets through: it is more often a broken read than a source that removed everything"
+                : string.Create(CultureInfo.InvariantCulture, $"above {whose} {threshold}% threshold");
+            var remedy = runThreshold is null
+                ? "raise matchKeys.thresholdPercent, or give one run its own threshold (matchKeysThresholdPercent, the Trigger run dialog's Run settings) to let it through"
+                : "check the source's read, then run again";
+            log.Warning("matchkeys", string.Create(CultureInfo.InvariantCulture,
+                $"action SKIPPED - {counters.CandidateRows} of {counters.TotalRows} target row(s) ({outcome.CandidatePercent:0.#}%) " +
+                $"would be {verb}, {why}{resurrected}. A mass key disappearance is usually a broken source read; nothing was " +
+                $"{verb} and the deleted marks of {flow.Target.Table.QualifiedName} stay incomplete until a key match acts: {remedy}."));
         }
         else
         {
-            info("matchkeys", $"{counters.AffectedRows} row(s) {verb} ({counters.CandidateRows} candidate(s) of {counters.TotalRows}){resurrected}");
+            log.Info("matchkeys", $"{counters.AffectedRows} row(s) {verb} ({counters.CandidateRows} candidate(s) of {counters.TotalRows}){resurrected}");
         }
 
-        return counters.AffectedRows;
+        await KeepNoteAsync(flow, runId, targetConnectionString, outcome, counters.NoteFound, log, ct).ConfigureAwait(false);
+        return outcome;
+    }
+
+    /// <summary>
+    /// Keeps the target's note in step with the key match (<see cref="MatchKeyNote"/>): a key match that withheld its action leaves
+    /// one, and one that acted takes off a note an earlier run left. Changing it needs ALTER on the table; a refusal is a warning
+    /// naming the table, the run's load and key match stand, and the note stays as it was.
+    /// </summary>
+    private static async Task KeepNoteAsync(
+        IngestionFlow flow, Guid runId, string targetConnectionString, MatchKeyOutcome outcome, bool noteFound, MatchKeyLog log, CancellationToken ct)
+    {
+        string? sql;
+        if (outcome.Withheld is { } reason)
+        {
+            sql = MatchKeyGenerator.WriteNote(flow.Target.Table, new MatchKeyNote
+            {
+                Flow = flow.SysAlias ?? flow.Target.Table.Name,
+                RunId = runId,
+                AtUtc = DateTime.UtcNow,
+                Action = outcome.Action,
+                Reason = reason,
+                CandidateRows = outcome.CandidateRows,
+                TotalRows = outcome.TotalRows,
+                ThresholdPercent = outcome.ThresholdPercent,
+                ThresholdFromRun = outcome.ThresholdFromRun,
+            });
+        }
+        else
+        {
+            sql = noteFound ? MatchKeyGenerator.ClearNote(flow.Target.Table) : null;
+        }
+
+        if (sql is null)
+        {
+            return;
+        }
+
+        log.Trace("matchkeys.note", sql);
+        try
+        {
+            await ExecuteAsync(targetConnectionString, sql, ct).ConfigureAwait(false);
+            log.Debug("matchkeys", outcome.Withheld is null
+                ? $"took off the note {MatchKeyNote.PropertyName} an earlier key match left on {flow.Target.Table.QualifiedName}"
+                : $"left the note {MatchKeyNote.PropertyName} on {flow.Target.Table.QualifiedName}, saying its deleted marks are incomplete");
+        }
+        catch (SqlException ex)
+        {
+            log.Warning("matchkeys", outcome.Withheld is null
+                ? $"the note {MatchKeyNote.PropertyName} an earlier key match left on {flow.Target.Table.QualifiedName} could not be taken off ({SecretHygiene.RedactedMessage(ex)}): " +
+                  "a reader of the table's deleted marks is told they are incomplete until it is; grant the flow's target login ALTER on the table, or drop the extended property by hand."
+                : $"the note {MatchKeyNote.PropertyName} could not be left on {flow.Target.Table.QualifiedName} ({SecretHygiene.RedactedMessage(ex)}): " +
+                  "a reader of the table's deleted marks is not told they are incomplete; grant the flow's target login ALTER on the table.");
+        }
     }
 
     private static async Task<MatchKeyCounters> ExecuteMatchKeyScriptAsync(string connectionString, string script, CancellationToken ct)
@@ -1368,6 +1476,8 @@ public sealed class IngestionFlowRunner
             AffectedRows = reader.GetInt64(2),
             ResurrectedRows = reader.GetInt64(3),
             ThresholdBreached = reader.GetBoolean(4),
+            SourceEmpty = reader.GetBoolean(5),
+            NoteFound = reader.GetBoolean(6),
         };
     }
 
@@ -1426,6 +1536,22 @@ public sealed class IngestionFlowRunner
         => flow.Load.MatchKeysInSourceAndTarget && flow.MatchKeys.KeyColumns.Count > 0
             ? flow.MatchKeys.KeyColumns
             : flow.Load.KeyColumns;
+
+    /// <summary>
+    /// Refuses a run given a key match threshold of its own (<see cref="RunParameters.MatchKeysThresholdPercent"/>) when the flow
+    /// runs no key match: the threshold would apply to nothing, and a caller who meant to let marks through would be told nothing.
+    /// Checked before any data work.
+    /// </summary>
+    private static void EnsureMatchKeysThresholdApplies(IngestionFlow flow, RunParameters parameters)
+    {
+        if (parameters.MatchKeysThresholdPercent is { } threshold && !flow.Load.MatchKeysInSourceAndTarget)
+        {
+            throw new SqlFlowException(
+                $"The run was given a key match threshold of {threshold}% (matchKeysThresholdPercent), but flow " +
+                $"'{flow.SysAlias ?? flow.Target.Table.Name}' runs no key match (load.matchKeysInSourceAndTarget is off), so it has " +
+                "nothing to apply to. Run it without the threshold.");
+        }
+    }
 
     // Combinations the engine refuses, checked before any data work so a run fails fast instead of doing half
     // the job. The YAML loader rejects the same combinations at parse time; this is the equivalent gate for the

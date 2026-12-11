@@ -25,12 +25,15 @@ namespace SqlFlow.ControlPlane.Api;
 /// <para><c>operation</c>, <c>values</c> and <c>payload</c> are the kind arguments of a flow of a registered kind (the
 /// operation it performs, its parameter values, and a JSON object the kind owns); the pipeline's kind validates them,
 /// and every other kind refuses them. They apply to a single flow.</para>
+/// <para><c>matchKeysThresholdPercent</c> (0 to 100, ingestion flows that run the key match only) is the share of the
+/// target this run's key match may mark or delete, in place of the document's <c>matchKeys.thresholdPercent</c>; it
+/// applies to a single flow, is kept on the run with who asked, and is refused to an AI client.</para>
 public sealed record RunTriggerRequest(
     Guid RepoId, string FlowName, string? Pool = null, string? CommitSha = null,
     bool FullLoad = false, DateTime? BackfillFrom = null, DateTime? BackfillTo = null, string? FilePattern = null,
     string? Scope = null, string? Batch = null, bool AssertionsOnly = false, string? SourceFilter = null,
     bool IncludeAll = false, string? Operation = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
-    System.Text.Json.JsonElement? Payload = null);
+    System.Text.Json.JsonElement? Payload = null, int? MatchKeysThresholdPercent = null);
 
 /// <summary>The accepted-run acknowledgement: the minted run id and its queued status. The run executes
 /// asynchronously; poll <c>GET /api/v1/runs/{runId}</c> (the <c>Location</c> header) for the outcome.</summary>
@@ -145,6 +148,7 @@ public static class RunTriggerEndpoints
             FilePattern = string.IsNullOrWhiteSpace(request.FilePattern) ? null : request.FilePattern.Trim(),
             AssertionsOnly = request.AssertionsOnly,
             SourceFilter = string.IsNullOrWhiteSpace(request.SourceFilter) ? null : request.SourceFilter.Trim(),
+            MatchKeysThresholdPercent = request.MatchKeysThresholdPercent,
             Operation = string.IsNullOrWhiteSpace(request.Operation) ? null : request.Operation.Trim(),
             Values = request.Values is { Count: > 0 } values
                 ? new Dictionary<string, string>(values, StringComparer.Ordinal)
@@ -171,7 +175,7 @@ public static class RunTriggerEndpoints
         // run is never queued for something the estate no longer exposes. The kind is carried onto the queued run.
         var pipeline = await db.Pipelines.AsNoTracking()
             .Where(p => p.Id == pipelineId && p.RepoId == request.RepoId)
-            .Select(p => new { p.Active, p.Kind })
+            .Select(p => new { p.Active, p.Kind, p.Yaml })
             .FirstOrDefaultAsync(ct).ConfigureAwait(false);
         if (pipeline is not { Active: true })
         {
@@ -189,6 +193,34 @@ public static class RunTriggerEndpoints
                 detail: $"assertionsOnly applies only to ingestion flows; '{flowName}' is a '{pipeline.Kind}' flow.",
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Invalid run parameters");
+        }
+
+        // A key match threshold of the run's own applies to an ingestion flow that runs the key match, read from its document
+        // as the engine reads it; anywhere else it would apply to nothing, so it is refused before anything is queued. It lets
+        // the key match mark or delete more of the target than the flow allows, so an AI client is refused it, as it is any
+        // run that destroys what earlier runs wrote.
+        if (parameters.MatchKeysThresholdPercent is { } threshold)
+        {
+            var flowThreshold = string.Equals(pipeline.Kind, "ing", StringComparison.OrdinalIgnoreCase)
+                ? FlowLoadProfiles.FromYaml(pipeline.Yaml, documents).MatchKeysThresholdPercent
+                : null;
+            if (flowThreshold is null)
+            {
+                return TypedResults.Problem(
+                    detail: $"matchKeysThresholdPercent applies only to an ingestion flow that runs the key match "
+                            + $"(load.matchKeysInSourceAndTarget); '{flowName}' is a '{pipeline.Kind}' flow that runs none.",
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Invalid run parameters");
+            }
+
+            if (refuseDestructive)
+            {
+                return TypedResults.Problem(
+                    detail: Security.DestructiveOperations.Explain(
+                        $"A run of '{flowName}' with a key match threshold of its own ({threshold}%, the flow's is {flowThreshold}%)"),
+                    statusCode: StatusCodes.Status403Forbidden,
+                    title: Security.DestructiveOperations.RefusedTitle);
+            }
         }
 
         // The pipeline's kind decides whether it takes kind arguments, and which: the loader's one rule, shared with
@@ -264,6 +296,11 @@ public static class RunTriggerEndpoints
         if (!string.IsNullOrWhiteSpace(request.SourceFilter))
         {
             singleFlowOnly.Add("sourceFilter");
+        }
+
+        if (request.MatchKeysThresholdPercent is not null)
+        {
+            singleFlowOnly.Add("matchKeysThresholdPercent");
         }
 
         if (singleFlowOnly.Count > 0)

@@ -386,6 +386,9 @@ export interface RunDetail extends RunSummary {
   filePattern: string | null;
   /** The raw predicate this run appended to the source read, in the source's own dialect, or null. */
   sourceFilter: string | null;
+  /** The key match threshold this run gave itself in place of its flow's matchKeys.thresholdPercent (given by
+   * requestedBy); null for a run held to the flow's. Absent from a control plane that predates it. */
+  matchKeysThresholdPercent?: number | null;
   /** True when this run evaluated the flow's data-quality assertions (manual-mode ones included) against the
    * current target without loading anything (the on-demand assertion run). */
   assertionsOnly: boolean;
@@ -689,16 +692,23 @@ export interface RunHealthCheckMetric {
   error: string | null;
 }
 
-export type RunParameterInput = "Toggle" | "DateRange" | "Glob" | "SqlPredicate";
+export type RunParameterInput = "Toggle" | "DateRange" | "Glob" | "SqlPredicate" | "WholeNumber";
 
 /** One run parameter that applies to a flow, with the metadata the trigger form renders from. `key` maps back to
  *  the trigger request: "fullLoad", "backfillWindow" (backfillFrom/backfillTo), "filePattern", "sourceFilter",
- *  "assertionsOnly". */
+ *  "assertionsOnly", "matchKeysThresholdPercent". One that stands in for a setting of the flow's document says where the
+ *  document writes it and the value it gives. */
 export interface RunParameterDescriptor {
   key: string;
   input: RunParameterInput;
   label: string;
   help: string;
+  /** Where the flow's document writes the setting it stands in for (`matchKeys.thresholdPercent`); absent for none. */
+  documentKey?: string | null;
+  /** The value the flow's document gives that setting; absent when it gives none. */
+  documentValue?: string | null;
+  minimum?: number | null;
+  maximum?: number | null;
 }
 
 /** The run parameters that apply to a pipeline, driven by its kind and definition (the same per-kind rules the
@@ -818,6 +828,9 @@ export interface RunTriggerRequest {
   /** Evaluate the flow's data-quality assertions (manual-mode ones included) against the current target and
    * load nothing. Ingestion flows only; single-flow scope only. */
   assertionsOnly?: boolean;
+  /** The share of the target, 0 to 100, this run's key match may mark deleted (or delete) before it withholds its action,
+   * in place of the flow's matchKeys.thresholdPercent. Ingestion flows that run the key match; single-flow scope only. */
+  matchKeysThresholdPercent?: number | null;
   /** The execution scope: one flow (default), a flow and its descendants (node), or a whole batch (batch). */
   scope?: RunScope;
   /** Node scope's "find all": include mode: manual and mode: disabled descendants in the group. False (the

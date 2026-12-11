@@ -96,6 +96,8 @@ external identity provider, not the catalog. A `--db` value that embeds a litera
 
 ```
 sqlflow trigger --repo bb --flow load_orders [--pool p] [--commit sha] [--full|--from d --to d|--file-pattern g]
+sqlflow trigger --repo bb --flow load_orders --match-keys-threshold 100
+                                                  # one run's own key match threshold (ing flows that run the key match)
 sqlflow trigger --repo bb --flow load_orders --scope node --preview   # the flow + descendants, shown, not enqueued
 sqlflow trigger --repo bb --flow load_orders --scope node [--from d --to d] --follow
                                                   # the flow + descendants, live-streamed; only a window applies

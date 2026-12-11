@@ -378,10 +378,11 @@ public sealed class MatchKeyEdgeCaseTests
 
         Assert.StartsWith("SET NOCOUNT ON;", sql, StringComparison.Ordinal);
         var trimmed = sql.TrimEnd();
-        Assert.EndsWith(
-            "SELECT @Total AS TotalRows, @Candidates AS CandidateRows, @Affected AS AffectedRows, @Resurrected AS ResurrectedRows, @Breached AS ThresholdBreached;",
+        Assert.Contains(
+            "SELECT @Total AS TotalRows, @Candidates AS CandidateRows, @Affected AS AffectedRows, @Resurrected AS ResurrectedRows, @Breached AS ThresholdBreached,",
             trimmed,
             StringComparison.Ordinal);
+        Assert.EndsWith("AS NoteFound;", trimmed, StringComparison.Ordinal);
     }
 
     [Fact]

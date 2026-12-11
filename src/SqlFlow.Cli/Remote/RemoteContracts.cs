@@ -67,7 +67,7 @@ internal sealed record RunTriggerRequest(
     bool FullLoad = false, DateTime? BackfillFrom = null, DateTime? BackfillTo = null, string? FilePattern = null,
     string? Scope = null, string? Batch = null, bool AssertionsOnly = false, string? SourceFilter = null,
     bool IncludeAll = false, string? Operation = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
-    System.Text.Json.JsonElement? Payload = null);
+    System.Text.Json.JsonElement? Payload = null, int? MatchKeysThresholdPercent = null);
 
 /// <summary>The accepted-run acknowledgement for a single-flow trigger.</summary>
 internal sealed record RunTriggerAccepted(Guid RunId, string Status);
@@ -108,7 +108,7 @@ internal sealed record RunDetailDto(
     string? Operation = null, string? RequestedBy = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
     System.Text.Json.JsonElement? Payload = null, Guid? FanOutRoot = null, int? FanOutSlot = null, int? FanOutCount = null,
     string? ResultJson = null, RunStartedByDto? StartedBy = null, IReadOnlyList<RunCauseDto>? Causes = null,
-    int WarningCount = 0);
+    int WarningCount = 0, int? MatchKeysThresholdPercent = null);
 
 /// <summary>What started a run, as the control plane words it (<c>startedBy</c> on a run, a run list row and a group).</summary>
 internal sealed record RunStartedByDto(

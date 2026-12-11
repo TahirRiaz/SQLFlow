@@ -276,6 +276,12 @@ public class CatalogRun
     /// auditable from the history.</summary>
     public bool ReprocessFromSourceMin { get; set; }
 
+    /// <summary>Per-run substitution: the share of the target, 0 to 100, an ingestion flow's key match was allowed to mark or
+    /// delete on this run in place of the document's <c>matchKeys.thresholdPercent</c>
+    /// (<c>RunParameters.MatchKeysThresholdPercent</c>); null for a run held to the document's. Kept on the run with
+    /// <see cref="RequestedBy"/>, so who loosened (or tightened) a key match, and to what, is read from the history.</summary>
+    public int? MatchKeysThresholdPercent { get; set; }
+
     /// <summary>The run group this run belongs to when it was enqueued as one member of a multi-flow execution
     /// (a Node run: a flow and its descendants; or a Batch run: a whole data source), or null for a standalone
     /// single-flow run. Members of a group share this id and are ordered by <see cref="GroupWave"/>: the queue

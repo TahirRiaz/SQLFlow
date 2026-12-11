@@ -48,7 +48,8 @@ and every place that starts a run or shows one before it starts reads that same 
 that fill its lists, a run form's check as the operator types, and a schedule's preview of what each flow it runs is
 given. One rule resolves the values, so what a screen shows is what the run takes. SQLFlow's built-in kinds declare no
 run inputs; their runs take the substitution parameters the control plane documents (`fullLoad`, a backfill window,
-`filePattern`, `sourceFilter`).
+`filePattern`, `sourceFilter`, and for an ingestion flow that runs the key match `matchKeysThresholdPercent`, shown under
+the Trigger run dialog's Run settings with the flow's own value: [the key match's threshold](../flow/ing-match-keys-threshold.md)).
 
 ## What a flow describes
 

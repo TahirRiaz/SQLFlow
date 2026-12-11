@@ -194,7 +194,7 @@ Overrides `load.keyColumns` for the match comparison; empty inherits them. When 
 
 ### matchKeys.thresholdPercent
 
-A value outside 0 to 100 fails validation: `'matchKeys.thresholdPercent' must be 0 to 100, got <n>.` At run time, when more than this percentage of the target would be affected, the action is skipped and a warning is logged (`WARNING: action SKIPPED ...` with the candidate count and percentage); a mass disappearance is more often a broken source read than a real mass delete. Resurrection still runs.
+A value outside 0 to 100 fails validation: `'matchKeys.thresholdPercent' must be 0 to 100, got <n>.` At run time, when more than this percentage of the target would be affected, the action is withheld and the run, still `succeeded`, raises a warning (`action SKIPPED ...` with the candidate count and percentage), which its warning count includes; a mass disappearance is more often a broken source read than a real mass delete. Resurrection still runs. The run's `run.json` keeps what the key match came to (`result.matchKeys`), the target carries a note saying its marks are incomplete until a key match acts, and one run may give the key match a threshold of its own (`matchKeysThresholdPercent`, the Trigger run dialog's Run settings): [the key match's threshold](ing-match-keys-threshold.md).
 
 ### matchKeys.ignoreDeletedRowsAfterMonths and matchKeys.dateColumn
 

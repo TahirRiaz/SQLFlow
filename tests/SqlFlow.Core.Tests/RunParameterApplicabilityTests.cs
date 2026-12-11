@@ -83,4 +83,20 @@ public sealed class RunParameterApplicabilityTests
             }
         }
     }
+
+    [Fact]
+    public void Ingestion_OffersTheKeyMatchThreshold_OnlyWhenItRunsTheKeyMatch_WithTheFlowsValue()
+    {
+        Assert.DoesNotContain(RunParameterApplicability.For("ing", hasIncrementalDateColumn: false), p => p.Key == "matchKeysThresholdPercent");
+
+        var threshold = Assert.Single(
+            RunParameterApplicability.For("ing", hasIncrementalDateColumn: false, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdPercent");
+        Assert.Equal(RunParameterInput.WholeNumber, threshold.Input);
+        Assert.Equal(("matchKeys.thresholdPercent", "20", 0L, 100L), (threshold.DocumentKey, threshold.DocumentValue, threshold.Minimum, threshold.Maximum));
+
+        foreach (var kind in new[] { "cpy", "file", "exp", "api", "sftp" })
+        {
+            Assert.DoesNotContain(RunParameterApplicability.For(kind, hasIncrementalDateColumn: true, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdPercent");
+        }
+    }
 }

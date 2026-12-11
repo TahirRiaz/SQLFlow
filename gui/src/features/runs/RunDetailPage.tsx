@@ -489,6 +489,21 @@ function RunDetailContent({ runId }: { runId: string }) {
         </Alert>
       )}
 
+      {run.matchKeysThresholdPercent !== null && run.matchKeysThresholdPercent !== undefined && (
+        <Alert data-testid="run-match-keys-threshold">
+          <Info />
+          <AlertDescription>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">Key match:</span>
+              <Badge variant="secondary" className="font-mono">{`threshold ${run.matchKeysThresholdPercent}%`}</Badge>
+              <span>
+                {`the run's own, in place of the flow's matchKeys.thresholdPercent${run.requestedBy ? `, given by ${run.requestedBy}` : ""}.`}
+              </span>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {run.incrementalMode && (
         <Card className="gap-2 rounded-lg p-3" data-testid="run-incremental">
           <div className="flex items-center gap-2">
@@ -736,6 +751,7 @@ function RunDetailContent({ runId }: { runId: string }) {
             filePattern: run.filePattern,
             sourceFilter: run.sourceFilter,
             assertionsOnly: run.assertionsOnly,
+            matchKeysThresholdPercent: run.matchKeysThresholdPercent ?? null,
           }}
         />
       )}

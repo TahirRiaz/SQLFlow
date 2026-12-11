@@ -221,4 +221,44 @@ public sealed class RunParametersTests
         var error = Assert.Throws<SqlFlowException>(parameters.Validate);
         Assert.Contains("reprocessFromSourceMin", error.Message, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(20)]
+    [InlineData(100)]
+    public void MatchKeysThreshold_TakesAShareFrom0To100_AndIsAnOverride(int threshold)
+    {
+        var parameters = new RunParameters { MatchKeysThresholdPercent = threshold };
+        parameters.Validate();
+        Assert.False(parameters.IsDefault);
+        Assert.Contains($"key match threshold {threshold}%", parameters.Describe(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(101)]
+    public void MatchKeysThreshold_RefusesAShareOutside0To100(int threshold)
+    {
+        var error = Assert.Throws<SqlFlowException>(new RunParameters { MatchKeysThresholdPercent = threshold }.Validate);
+        Assert.Contains($"matchKeysThresholdPercent is {threshold}", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MatchKeysThreshold_CannotBeCombinedWithAssertionsOnly()
+    {
+        var error = Assert.Throws<SqlFlowException>(new RunParameters { MatchKeysThresholdPercent = 50, AssertionsOnly = true }.Validate);
+        Assert.Contains("runs no key match", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheCommandLine_GivesARunItsOwnKeyMatchThreshold_AndRefusesOneThatIsNotAShare()
+    {
+        Assert.Equal(100, SqlFlow.Cli.Program.ParseRunParameters(["run", "f.yaml", "--match-keys-threshold", "100"]).MatchKeysThresholdPercent);
+        Assert.Null(SqlFlow.Cli.Program.ParseRunParameters(["run", "f.yaml"]).MatchKeysThresholdPercent);
+        foreach (var value in new[] { "lots", "101", "12.5" })
+        {
+            var refused = Assert.Throws<SqlFlowException>(() => SqlFlow.Cli.Program.ParseRunParameters(["run", "f.yaml", "--match-keys-threshold", value]));
+            Assert.Contains($"--match-keys-threshold '{value}' is not a whole number from 0 to 100", refused.Message, StringComparison.Ordinal);
+        }
+    }
 }

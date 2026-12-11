@@ -25,7 +25,8 @@ import { RunParameterFields } from "./RunParameterFields";
 import { RunSettingFields } from "./RunSettingFields";
 import { useRunDock } from "./RunDockContext";
 import {
-  parametersFor, parameterValuesToSend, settingsFor, settingsToPayload, type ParameterFieldValues, type SettingFieldValues,
+  descriptorSetting, parametersFor, parameterValuesToSend, settingsFor, settingsToPayload, wholeNumberSetting, type ParameterFieldValues,
+  type SettingFieldValues,
 } from "./runInputs";
 import { usePipelineParameters, useRunExplanation } from "./useRunInputs";
 
@@ -40,6 +41,8 @@ export interface TriggerRunParameterValues {
   filePattern?: string | null;
   sourceFilter?: string | null;
   assertionsOnly?: boolean;
+  /** The key match threshold the run being repeated gave itself; null or absent for one held to the flow's. */
+  matchKeysThresholdPercent?: number | null;
 }
 
 export interface TriggerRunDialogProps {
@@ -147,6 +150,8 @@ export function TriggerRunDialog({
   // for the settings of its document a run may change. Empty fields leave the document's own to the run.
   const [parameterFields, setParameterFields] = useState<ParameterFieldValues>({});
   const [settingFields, setSettingFields] = useState<SettingFieldValues>({});
+  // A built-in kind's run settings (an ingestion flow's key match threshold): the text each field holds, empty for the flow's.
+  const [builtInSettingFields, setBuiltInSettingFields] = useState<SettingFieldValues>({});
 
   // A batch-locked launch (from the status board) carries no flow: force batch scope and keep it there.
   const batchLocked = batch !== undefined;
@@ -160,6 +165,12 @@ export function TriggerRunDialog({
       setFilePattern(initialParameters?.filePattern ?? "");
       setSourceFilter(initialParameters?.sourceFilter ?? "");
       setAssertionsOnly(initialParameters?.assertionsOnly ?? false);
+      // A Re-run opens with the key match threshold the repeated run gave itself, in view, for the operator to keep or reset.
+      setBuiltInSettingFields(
+        initialParameters?.matchKeysThresholdPercent !== null && initialParameters?.matchKeysThresholdPercent !== undefined
+          ? { matchKeysThresholdPercent: String(initialParameters.matchKeysThresholdPercent) }
+          : {},
+      );
       setIncludeAll(false);
       setOperation(initialOperation ?? null);
       setKindBody({ error: null });
@@ -245,6 +256,20 @@ export function TriggerRunDialog({
     () => (paramsScope === "node" ? applicable.filter((p) => p.key === "backfillWindow") : applicable),
     [applicable, paramsScope],
   );
+  // The settings of the flow's document a single run of a built-in kind may change for itself (an ingestion flow's key match
+  // threshold), shown under Run settings with the flow's own value, apart from the one-off overrides above them.
+  const builtInSettings = useMemo(
+    () => (paramsScope === "flow" ? renderable.filter((p) => p.input === "WholeNumber").map(descriptorSetting) : []),
+    [renderable, paramsScope],
+  );
+  const builtInSettingValues = useMemo(
+    () => Object.fromEntries(builtInSettings.map((setting) => [setting.key, wholeNumberSetting(setting, builtInSettingFields[setting.key])])),
+    [builtInSettings, builtInSettingFields],
+  );
+  const builtInSettingError = builtInSettings
+    .filter((setting) => builtInSettingValues[setting.key] === null)
+    .map((setting) => `${setting.label} is a whole number from ${setting.minimum ?? 0} to ${setting.maximum ?? 100}, or empty for the flow's value.`)[0] ?? null;
+  const givesMatchKeysThreshold = typeof builtInSettingValues.matchKeysThresholdPercent === "number";
 
   // The schedule(s) this flow is a member of: firing one runs the whole source in dependency order (the V3
   // "whole batch"). Membership is the selector, so this asks the API by pipeline id.
@@ -341,7 +366,9 @@ export function TriggerRunDialog({
     ? null
     : assertionsOnly && (fullLoad || hasWindow || hasPattern)
       ? "Assertions-only cannot be combined with full load, a window, or a file pattern."
-      : trimmedTo !== "" && trimmedFrom === ""
+      : assertionsOnly && givesMatchKeysThreshold
+        ? "Assertions-only runs no key match: leave the key match threshold empty, or turn assertions-only off."
+        : trimmedTo !== "" && trimmedFrom === ""
         ? "An end date needs a start date."
         : fullLoad && hasWindow
           ? "Full load and a backfill window are mutually exclusive."
@@ -378,7 +405,7 @@ export function TriggerRunDialog({
   } = useRunExplanation(effectiveFlowId ?? null, effectiveOperation, runValues, runPayload, explainsInputs);
 
   const canSubmit = Boolean(effectiveRepoId) && hasTarget && windowError === null && kindError === null && groupReady
-    && !inputsRefused && !trigger.isPending;
+    && builtInSettingError === null && !inputsRefused && !trigger.isPending;
 
   const submit = () => {
     // A single flow sends every parameter its kind honors; a node run sends only the backfill window (the server
@@ -399,6 +426,9 @@ export function TriggerRunDialog({
       filePattern: applies("filePattern") && hasPattern ? filePattern.trim() : null,
       sourceFilter: applies("sourceFilter") && hasSourceFilter ? sourceFilter.trim() : null,
       assertionsOnly: applies("assertionsOnly") ? assertionsOnly : false,
+      matchKeysThresholdPercent: applies("matchKeysThresholdPercent") && givesMatchKeysThreshold
+        ? builtInSettingValues.matchKeysThresholdPercent as number
+        : null,
       includeAll: selectedScope === "node" ? includeAll : false,
       // A module kind's single-flow run: the operation in effect, the values its fields and the flow's parameters hold, and
       // the payload its fields and the flow's settings make.
@@ -418,7 +448,7 @@ export function TriggerRunDialog({
         const isFull = desc.key === "fullLoad";
         const checked = isFull ? fullLoad : assertionsOnly;
         const onChange = isFull ? setFullLoad : setAssertionsOnly;
-        const disabled = isFull ? assertionsOnly : (fullLoad || hasWindow || hasPattern || hasSourceFilter);
+        const disabled = isFull ? assertionsOnly : (fullLoad || hasWindow || hasPattern || hasSourceFilter || givesMatchKeysThreshold);
         return (
           <div key={desc.key} className="flex flex-col gap-1">
             <Label className="flex items-center gap-2 text-[13px] font-normal">
@@ -788,7 +818,23 @@ export function TriggerRunDialog({
                   <p className="text-xs text-muted-foreground">
                     One-off overrides applied to this run only. The flow definition in git is unchanged.
                   </p>
-                  {renderable.map(renderParameter)}
+                  {renderable.filter((p) => p.input !== "WholeNumber").map(renderParameter)}
+                  {builtInSettings.length > 0 && (
+                    <div className="flex flex-col gap-2" data-testid="trigger-run-settings">
+                      <span className="text-[13px] font-medium">Run settings</span>
+                      <RunSettingFields
+                        settings={builtInSettings}
+                        values={builtInSettingFields}
+                        onChange={(key, text) => setBuiltInSettingFields((was) => ({ ...was, [key]: text }))}
+                        prefix="trigger"
+                      />
+                      {builtInSettingError !== null && (
+                        <p className="text-xs font-medium text-destructive" data-testid="trigger-run-settings-error">
+                          {builtInSettingError}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {paramsScope === "node" && (
                     <p className="text-xs text-muted-foreground" data-testid="trigger-node-backfill-note">
                       The parent applies this window, as do file descendants dated by file name or path; relational

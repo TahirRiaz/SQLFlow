@@ -1,4 +1,4 @@
-import type { DeclaredRunParameter, FlowRunInputs, ResolvedRunValue, RunSetting, RunValue } from "../../api/types.ts";
+import type { DeclaredRunParameter, FlowRunInputs, ResolvedRunValue, RunParameterDescriptor, RunSetting, RunValue } from "../../api/types.ts";
 
 // A run form's inputs for a registered kind's flow (FlowRunInputs on the control plane): the parameters its document
 // declares and the settings of its document a run may change. A field left empty is a value the run does not give, so the
@@ -155,4 +155,46 @@ export function defaultText(parameter: DeclaredRunParameter): string | null {
   }
 
   return typeof value === "string" ? value : value.join(", ");
+}
+
+/**
+ * A built-in kind's run parameter that stands in for a setting of the flow's document (an ingestion flow's key match
+ * threshold, `matchKeysThresholdPercent`), as the Run settings fields render it: its label and help, where the document
+ * writes the setting and the value it gives, and the bounds of the whole number it takes.
+ */
+export function descriptorSetting(descriptor: RunParameterDescriptor): RunSetting {
+  return {
+    key: descriptor.key,
+    label: descriptor.label,
+    input: "WholeNumber",
+    help: descriptor.help,
+    documentKey: descriptor.documentKey ?? null,
+    documentValue: descriptor.documentValue ?? null,
+    minimum: descriptor.minimum ?? null,
+    maximum: descriptor.maximum ?? null,
+    choices: [],
+    operations: [],
+  };
+}
+
+/**
+ * What a built-in kind's whole-number setting field holds: undefined when it is empty (the run keeps the flow's value),
+ * the number when it is a whole number within the setting's bounds, and null otherwise. A built-in kind's run is not
+ * explained by the control plane as the form is filled in, so the form says what it would refuse before the round trip;
+ * the control plane checks it again when the run is triggered.
+ */
+export function wholeNumberSetting(setting: RunSetting, text: string | undefined): number | null | undefined {
+  const trimmed = text?.trim() ?? "";
+  if (trimmed === "") {
+    return undefined;
+  }
+
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+
+  const value = Number(trimmed);
+  const low = setting.minimum ?? Number.MIN_SAFE_INTEGER;
+  const high = setting.maximum ?? Number.MAX_SAFE_INTEGER;
+  return Number.isSafeInteger(value) && value >= low && value <= high ? value : null;
 }

@@ -2811,6 +2811,47 @@
       ]
     },
     {
+      "id": "flow-ing-match-keys-threshold",
+      "corpus": "reference",
+      "path": "flow/ing-match-keys-threshold.md",
+      "title": "The key match's threshold: a withheld action, the note it leaves on the target, and a run's own threshold",
+      "type": "flow-reference",
+      "summary": "A key match withheld above matchKeys.thresholdPercent: the run warning, run.json's matchKeys, the note on the target, and a run's own threshold.",
+      "keywords": [
+        "thresholdPercent",
+        "matchKeysThresholdPercent",
+        "match-keys-threshold",
+        "key match threshold",
+        "action skipped",
+        "withheld",
+        "mass delete",
+        "mass key disappearance",
+        "deleted marks incomplete",
+        "SqlFlow_MatchKeysWithheld",
+        "extended property",
+        "warningCount",
+        "run settings"
+      ],
+      "yamlPath": "matchKeys.thresholdPercent (flowType: ing)",
+      "related": [
+        "flow-ing-load",
+        "concept-upsert-and-change-detection",
+        "concept-run-inputs",
+        "concept-control-plane"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
+        "src/SqlFlow.SqlServer/Schema/MatchKeyGenerator.cs",
+        "src/SqlFlow.Core/Ingestion/MatchKeyOutcome.cs",
+        "src/SqlFlow.Core/Runs/RunParameters.cs",
+        "src/SqlFlow.Core/Runs/RunParameterApplicability.cs",
+        "src/SqlFlow.Catalog/FlowLoadProfiles.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.Cli/Program.cs",
+        "gui/src/features/runs/TriggerRunDialog.tsx"
+      ]
+    },
+    {
       "id": "flow-ing-quality",
       "corpus": "reference",
       "path": "flow/ing-quality.md",

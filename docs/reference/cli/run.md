@@ -37,6 +37,7 @@ sourceRefs:
 sqlflow run <pipeline.flow.yaml>
             [--json] [--show-sql] [--log-level <info|debug|trace>]
             [--full] [--from <date>] [--to <date>] [--file-pattern <glob>] [--assertions-only]
+            [--match-keys-threshold <0-100>]
             [--retrain] [--fail-on-anomaly]
             [--dry-run] [--no-push]
             [--db <conn-ref>] [--repo <name>] [--repo-url <url>] [--no-db-sync]
@@ -71,6 +72,7 @@ Every run writes durable artifacts to a `.sqlflow/runs/` folder next to the flow
 | `--to <date>` | date | none | Backfill: high bound of the window. Requires `--from` and must be after it. |
 | `--file-pattern <glob>` | glob | none | Backfill: narrow a file flow's discovery to one glob for this run, for example `orders_2023-01*.csv`. 1 to 200 characters, no control characters. |
 | `--assertions-only` | switch | off | ing only: evaluate the flow's declared data-quality assertions (auto and manual alike) against the current target and do nothing else, no source read, no staging, no load. Any other kind refuses the run. Mutually exclusive with `--full`, `--from`/`--to`, and `--file-pattern`. |
+| `--match-keys-threshold <0-100>` | int | the flow's | ing only, for a flow that runs the key match: the share of the target this run's key match may mark deleted (or delete) before it withholds its action, in place of `matchKeys.thresholdPercent`, for this run alone. A source read that lands no key is still withheld. Refused with `--assertions-only`, and before any data work for a flow that runs no key match ([the key match's threshold](../flow/ing-match-keys-threshold.md)). |
 | `--retrain` | switch | off | hc only: train fresh anomaly models this run (sets the flow's training mode to `Always`). |
 | `--fail-on-anomaly` | switch | off | hc only: exit 2 when the check succeeds but finds anomalies (CI gating). |
 | `--dry-run` | switch | off | scm only: script the database and write the working tree without committing. |
