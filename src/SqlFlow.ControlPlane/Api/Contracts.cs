@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using SqlFlow.Catalog;
+using SqlFlow.ControlPlane.Configuration;
 using SqlFlow.Core.Runs;
 
 namespace SqlFlow.ControlPlane.Api;
@@ -320,8 +321,10 @@ public sealed record RenewRequest(string? IdToken);
 /// design (a SPA's client id and tenant id ship in its bundle); secrets never appear here.</summary>
 public sealed record EntraProviderDto(bool Enabled, string? ClientId, string? Authority);
 
-/// <summary>Which sign-in methods this control plane offers, so the login page renders only what works.</summary>
-public sealed record AuthProvidersDto(bool Local, bool Bootstrap, EntraProviderDto Entra);
+/// <summary>Which sign-in methods this control plane offers, so the login page renders only what works.
+/// <see cref="LocalSignIn"/> says who may sign in with a password: <c>all</c> local accounts, or <c>breakGlass</c>, the
+/// administrator's break-glass account alone, while everyone else signs in with Microsoft Entra ID.</summary>
+public sealed record AuthProvidersDto(bool Local, bool Bootstrap, EntraProviderDto Entra, string LocalSignIn = LocalSignInModes.All);
 
 /// <summary>A control-plane user as the admin surface lists it. Never carries the password hash.</summary>
 public sealed record UserDto(

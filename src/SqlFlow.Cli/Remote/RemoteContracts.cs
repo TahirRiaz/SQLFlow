@@ -18,6 +18,11 @@ internal sealed record RepoDto(
 /// <summary>A local sign-in request (<c>POST /api/v1/auth/login</c>).</summary>
 internal sealed record LoginRequest(string Username, string Password);
 
+/// <summary>Which sign-in methods a control plane offers (<c>GET /api/v1/auth/providers</c>): <see cref="LocalSignIn"/> is
+/// <c>all</c>, or <c>breakGlass</c> when password sign-in is the administrator's break-glass account alone; null from a
+/// control plane that predates it.</summary>
+internal sealed record AuthProvidersResponse(bool Local, bool Bootstrap, string? LocalSignIn);
+
 /// <summary>A signed-in session: the bearer token plus the identity facts.</summary>
 internal sealed record SessionResponse(
     string AccessToken, string TokenType, int ExpiresIn, string Subject, string Role, IReadOnlyList<string> Scopes);

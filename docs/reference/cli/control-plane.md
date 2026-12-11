@@ -55,6 +55,7 @@ raw API shapes. Exit codes: 0 success, 1 error or a followed run that did not su
 sqlflow login --url https://sqlflow.example.com                      # opens the browser: sign in as in the GUI, then approve
 sqlflow login --device                                               # the same, printing the link, for a machine with no browser
 sqlflow login --username tahir                                       # a local account: password from a hidden prompt / piped stdin
+                                                                     # (with Entra on, the break-glass admin alone)
 sqlflow login --with-token                                           # paste an existing sqlf_ personal access token
 sqlflow login --username ci-bot --no-store                           # print the minted secret once (CI bootstrap)
 sqlflow logout                                                       # revoke the stored token and remove it

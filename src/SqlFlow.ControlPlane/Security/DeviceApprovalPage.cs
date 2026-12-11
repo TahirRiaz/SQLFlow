@@ -14,8 +14,10 @@ namespace SqlFlow.ControlPlane.Security;
 /// address it answers with a self-contained page that signs the user in against <c>/api/v1/auth/login</c> and then calls
 /// <c>/api/v1/auth/device/approve</c> with the entered code, so a human can approve a headless client (the MCP server)
 /// without any separate front-end deployment. That page is inlined, has no external dependencies, and takes a local
-/// account's password, so it cannot serve an account that signs in with Entra alone; it is sent with a policy of its own
-/// (<see cref="ContentSecurityPolicy"/>) that runs its inline style and script and nothing else.
+/// account's password, so it cannot serve an account that signs in with Entra alone; while password sign-in is the
+/// break-glass account's alone (<see cref="ControlPlaneOptions.LocalSignInMode"/>) it says so, and shows the control
+/// plane's refusal for any other account. It is sent with a policy of its own (<see cref="ContentSecurityPolicy"/>) that
+/// runs its inline style and script and nothing else.
 /// </summary>
 public static class DeviceApprovalPage
 {
@@ -113,12 +115,14 @@ public static class DeviceApprovalPage
     button:disabled { opacity: .6; cursor: default; }
     .msg { margin-top: 16px; font-size: .9rem; min-height: 1.2em; }
     .ok { color: #4ade80; } .err { color: #f87171; }
+    .note { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: #0f172a; color: #cbd5e1; font-size: .85rem; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Approve device sign-in</h1>
     <p class="sub">Sign in to authorize a SQLFlow client (such as the MCP server) to act with your read/operate access.</p>
+    <p id="breakglass" class="note" hidden>Password sign-in here is the administrator's break-glass account only. Everyone else signs in with Microsoft, which this page cannot do: approve the client from the product's own sign-in.</p>
     <form id="f">
       <label for="code">Device code</label>
       <input id="code" name="code" required autocomplete="off" />
@@ -136,6 +140,10 @@ public static class DeviceApprovalPage
     if (qs.get('code')) { codeEl.value = qs.get('code'); }
     const msg = document.getElementById('msg');
     const btn = document.getElementById('btn');
+    fetch('/api/v1/auth/providers')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((p) => { if (p && p.localSignIn === 'breakGlass') { document.getElementById('breakglass').hidden = false; } })
+      .catch((e) => console.warn('The sign-in options could not be read; a refused sign-in still says why.', e));
     document.getElementById('f').addEventListener('submit', async (e) => {
       e.preventDefault();
       msg.className = 'msg'; msg.textContent = 'Signing in…'; btn.disabled = true;
@@ -144,7 +152,10 @@ public static class DeviceApprovalPage
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ username: document.getElementById('user').value, password: document.getElementById('pass').value })
         });
-        if (!login.ok) { throw new Error('Sign-in failed (' + login.status + ')'); }
+        if (!login.ok) {
+          const problem = await login.json().catch(() => ({}));
+          throw new Error(problem.detail || problem.title || ('Sign-in failed (' + login.status + ')'));
+        }
         const session = await login.json();
         const approve = await fetch('/api/v1/auth/device/approve', {
           method: 'POST',

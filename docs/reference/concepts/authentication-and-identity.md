@@ -58,11 +58,11 @@ The control plane offers several ways to sign in and issues one predominant kind
 
 | Endpoint | Who | Availability |
 | --- | --- | --- |
-| `POST /api/v1/auth/login` | A local SQLFlow user (username and password held in the catalog) | Always mapped |
+| `POST /api/v1/auth/login` | A local SQLFlow user (username and password held in the catalog); while Entra is on, the break-glass account alone ([Password sign-in is break-glass only with Entra](#password-sign-in-is-break-glass-only-with-entra)) | Always mapped |
 | `POST /api/v1/auth/exchange` | Microsoft Entra ID single sign-on (the SPA exchanges an Entra ID token) | Mapped when Entra is enabled (automatic once `AllowedTenantIds` and `ClientId` are set) |
 | `POST /api/v1/auth/token` | The break-glass bootstrap secret | Mapped only when `ControlPlane:Jwt:BootstrapSecret` is set |
 
-`GET /api/v1/auth/providers` is anonymous and tells the login page which of these are available. It returns `{ local, bootstrap, entra }`; when Entra is enabled, the `entra` object carries the `clientId` and resolved `authority` (see [More than one tenant](#more-than-one-tenant) for which authority that is) so the login page can configure MSAL without any client-side configuration file. All sign-in responses are sent with `Cache-Control: no-store` and `Pragma: no-cache` so an intermediary can never cache a bearer token.
+`GET /api/v1/auth/providers` is anonymous and tells the login page which of these are available. It returns `{ local, bootstrap, entra, localSignIn }`, `localSignIn` saying who signs in with a password (`all`, or `breakGlass`); when Entra is enabled, the `entra` object carries the `clientId` and resolved `authority` (see [More than one tenant](#more-than-one-tenant) for which authority that is) so the login page can configure MSAL without any client-side configuration file. All sign-in responses are sent with `Cache-Control: no-store` and `Pragma: no-cache` so an intermediary can never cache a bearer token.
 
 Two further sign-in surfaces exist for clients that cannot drive an interactive login page:
 
@@ -75,7 +75,8 @@ Two further sign-in surfaces exist for clients that cannot drive an interactive 
   character (typed or pasted in any case, with or without its dash), the account the client will act as with a way to use
   another (signing out brings the person back to the same code), and what the client may do. Approving takes a click on a
   code the person compares with the client's. Without a GUI address the control
-  plane answers with a page of its own, which takes a local account's password.
+  plane answers with a page of its own, which takes a local account's password; while password sign-in is break-glass
+  only it says so, and shows the control plane's refusal for any other account.
 - **Personal access tokens (PATs)** are a distinct, long-lived bearer credential for headless clients (the CLI, the VSCode extension, automation), rather than a short-lived session token. A PAT and an HS256 token share one `Authorization: Bearer` header; a policy scheme (`PersonalAccessTokenDefaults.PolicyScheme`) inspects the presented token and forwards it to the right validator by shape, so authorization downstream sees one authenticated principal type regardless of which credential arrived (src/SqlFlow.ControlPlane/Program.cs:123-140,280). PATs are self-managed: any authenticated user creates, lists, and revokes their own through the `/me` endpoints, with each token's scopes capped server-side to the caller's own and the secret shown exactly once at creation and never retrievable again (src/SqlFlow.ControlPlane/Api/Contracts.cs:103-114).
 
 ## Tokens, scopes, and roles
@@ -181,6 +182,19 @@ Any other token whose scopes are `node` and nothing else is fenced the same way:
 
 ## Local login
 
+### Password sign-in is break-glass only with Entra
+
+`ControlPlane:Auth:LocalSignIn` says who signs in with a password: `all` (every local account) or `breakGlass` (the break-glass account alone, the initial admin `ControlPlane:Bootstrap:AdminUsername` names, whose password `AdminPasswordReference` seeds). Unset, it is `breakGlass` while Entra single sign-on is on and `all` otherwise, so a deployment that signs people in with Microsoft needs no setting; any other value fails startup validation (src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs, `LocalSignInMode`). Under `breakGlass`:
+
+- `POST /auth/login` signs in the break-glass account (its name compared without regard to case). Another local account is refused with 403 `Sign in with Microsoft` once its password is proved, and every refused attempt (401 `Invalid username or password`) carries the same detail, that password sign-in is the administrator's break-glass account only, so a refusal never tells which name is the break-glass account's.
+- `GET /auth/providers` answers `localSignIn: "breakGlass"`; the GUI's login page leads with Microsoft's sign-in and keeps the password form behind an expander, **Administrator: break-glass sign-in**.
+- `POST /users` and `POST /users/{id}/password` for any account but the break-glass one answer 409 `Password sign-in is break-glass only`: the product creates no other password, and a person has an account from their first Microsoft sign-in. The Users page shows **Create user** disabled, saying why.
+- `sqlflow login --username` and the control plane's own device approval page show the refusal and where everyone else signs in.
+
+Everything that signs in as the initial admin keeps working, such as a deployment script or a local development tool that uses the admin's password, and so does the bootstrap secret (`POST /auth/token`), which is not a password sign-in.
+
+### Signing in
+
 `POST /api/v1/auth/login` takes `{ "username": "...", "password": "..." }` and returns a session:
 
 ```json
@@ -230,7 +244,7 @@ opened to it; the trigger request endpoints are, and each reads only the request
 
 ## Microsoft Entra ID single sign-on
 
-Entra single sign-on turns on automatically once `ControlPlane:AzureAd:AllowedTenantIds` (at least one entry) and `ControlPlane:AzureAd:ClientId` are configured: supplying both credentials is the whole switch, with no separate enable flag to remember. (Set `ControlPlane:AzureAd:Enabled` explicitly only to override the default: `true` requires SSO and fails startup if a credential is missing, `false` forces it off even when credentials are present.) Local username/password sign-in is always available alongside it; enabling Entra only adds the "Sign in with Microsoft" option. When enabled, the SPA signs the user in against Entra with MSAL (authorization code + PKCE) in the same tab: the page goes to Microsoft's sign-in and Entra answers at the GUI origin, where the login page finishes the sign-in and goes on to the page it was asked for from. When the login form's Username holds an email address, the SPA sends it to Entra as the login hint, so Entra signs that account in without asking which account to use (the form keeps the last sign-in's name, so a returning user signs straight in); without one, Entra asks only when the browser holds more than one Microsoft account. The SPA then posts the resulting ID token to `POST /api/v1/auth/exchange` as `{ "token": "..." }`. The control plane validates the Entra token and issues its own SQLFlow session token, so downstream API calls use one token type regardless of sign-in method.
+Entra single sign-on turns on automatically once `ControlPlane:AzureAd:AllowedTenantIds` (at least one entry) and `ControlPlane:AzureAd:ClientId` are configured: supplying both credentials is the whole switch, with no separate enable flag to remember. (Set `ControlPlane:AzureAd:Enabled` explicitly only to override the default: `true` requires SSO and fails startup if a credential is missing, `false` forces it off even when credentials are present.) Enabling it also makes password sign-in the break-glass account's alone, unless `ControlPlane:Auth:LocalSignIn` is `all` ([Password sign-in is break-glass only with Entra](#password-sign-in-is-break-glass-only-with-entra)). When enabled, the SPA signs the user in against Entra with MSAL (authorization code + PKCE) in the same tab: the page goes to Microsoft's sign-in and Entra answers at the GUI origin, where the login page finishes the sign-in and goes on to the page it was asked for from. When the login form's Username holds an email address, the SPA sends it to Entra as the login hint, so Entra signs that account in without asking which account to use (the form keeps the last sign-in's name, so a returning user signs straight in); without one, Entra asks only when the browser holds more than one Microsoft account. The SPA then posts the resulting ID token to `POST /api/v1/auth/exchange` as `{ "token": "..." }`. The control plane validates the Entra token and issues its own SQLFlow session token, so downstream API calls use one token type regardless of sign-in method.
 
 ### Tokens a GUI module asks for on the person's behalf
 
@@ -352,6 +366,7 @@ All settings live in the `ControlPlane` configuration section (appsettings or en
 | `ControlPlane:AzureAd:ClientId` | none | The SPA app registration; the required token audience; setting this and `AllowedTenantIds` auto-enables SSO |
 | `ControlPlane:AzureAd:Authority` | `https://login.microsoftonline.com` | The authority host. Override only for sovereign clouds (e.g. `https://login.microsoftonline.us`) |
 | `ControlPlane:AzureAd:DefaultRole` | `viewer` | The role of an Entra user none of whose app roles is mapped |
+| `ControlPlane:Auth:LocalSignIn` | `breakGlass` with Entra on, `all` otherwise | Who signs in with a password: `all` local accounts, or `breakGlass`, the initial admin alone |
 | `ControlPlane:AzureAd:RoleMapping:<app role>` | `SqlFlow.Admin` `admin`, `SqlFlow.Operator` `operator`, `SqlFlow.Viewer` `viewer` | Maps an Entra app role value to a role; entries add to the defaults or remap them |
 | `ControlPlane:Bootstrap:ApplyMigrations` | `true` | Whether startup applies pending catalog migrations |
 | `ControlPlane:Bootstrap:AdminUsername` | unset | Initial admin sign-in name; set with the password reference |

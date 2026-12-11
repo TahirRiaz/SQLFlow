@@ -79,8 +79,17 @@ public static class UserEndpoints
 
     private static async Task<Results<Created<UserDto>, ProblemHttpResult>> CreateAsync(
         CreateUserRequest request, CatalogDbContext catalog, IPasswordHasher<CatalogUser> hasher,
-        TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
+        TimeProvider clock, IOptions<ControlPlaneOptions> options, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
+        if (options.Value.PasswordSignInIsBreakGlass)
+        {
+            await audit.CallerAsync(httpContext, AccessAuditActions.UserCreated, AccessAuditOutcomes.Failed, request?.Username,
+                "refused: password sign-in is the break-glass account's alone while Microsoft Entra ID signs people in").ConfigureAwait(false);
+            return BreakGlassOnly(
+                "This control plane signs people in with Microsoft Entra ID, so it creates no local account with a password: "
+                + "a person signs in with Microsoft and has an account from their first sign-in.");
+        }
+
         if (request is null || string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Role))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest,
@@ -238,7 +247,7 @@ public static class UserEndpoints
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetPasswordAsync(
         Guid id, SetPasswordRequest request, CatalogDbContext catalog, IPasswordHasher<CatalogUser> hasher,
-        TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
+        TimeProvider clock, IOptions<ControlPlaneOptions> options, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request?.Password is null || request.Password.Length < MinPasswordLength)
         {
@@ -249,6 +258,15 @@ public static class UserEndpoints
         if (user is null)
         {
             return NotFound($"No user with id '{id}'.");
+        }
+
+        if (options.Value.PasswordSignInIsBreakGlass && !options.Value.IsBreakGlassAccount(user.Username))
+        {
+            await audit.CallerAsync(httpContext, AccessAuditActions.UserPasswordSet, AccessAuditOutcomes.Failed, user.Username,
+                "refused: password sign-in is the break-glass account's alone while Microsoft Entra ID signs people in").ConfigureAwait(false);
+            return BreakGlassOnly(
+                "Password sign-in on this control plane is the administrator's break-glass account only, so no other account "
+                + "is given a password; everyone else signs in with Microsoft.");
         }
 
         var hash = hasher.HashPassword(user, request.Password);
@@ -306,6 +324,10 @@ public static class UserEndpoints
     private static ProblemHttpResult LastAdmin(string action)
         => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Last active admin",
             detail: $"This user is the only active admin and cannot be {action}; grant another user the admin role first.");
+
+    private static ProblemHttpResult BreakGlassOnly(string detail)
+        => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Password sign-in is break-glass only",
+            detail: detail);
 
     private static ProblemHttpResult PasswordTooShort()
         => TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Password too short",

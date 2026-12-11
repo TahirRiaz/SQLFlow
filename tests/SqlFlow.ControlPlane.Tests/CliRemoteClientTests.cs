@@ -35,6 +35,17 @@ public sealed class CliRemoteClientTests
     }
 
     [Fact]
+    public async Task TheCliReadsWhetherPasswordSignInIsBreakGlassOnly()
+    {
+        await using var factory = new ControlPlaneAppFactory().WithSetting("ControlPlane:Auth:LocalSignIn", "breakGlass");
+        using var client = new ControlPlaneClient(factory.CreateClient(), ownsClient: true);
+
+        var providers = await client.GetAuthProvidersAsync(CancellationToken.None);
+
+        Assert.Equal("breakGlass", providers.LocalSignIn);
+    }
+
+    [Fact]
     public async Task UnauthenticatedCall_SurfacesA401WithSignInGuidance()
     {
         await using var factory = new ControlPlaneAppFactory();

@@ -17,7 +17,8 @@ namespace SqlFlow.ControlPlane.Api;
 /// <summary>
 /// The sign-in surface. Three ways in, one token out:
 /// <list type="bullet">
-/// <item><c>POST /auth/login</c>: a regular SQLFlow user (username + password held in the catalog).</item>
+/// <item><c>POST /auth/login</c>: a regular SQLFlow user (username + password held in the catalog); while Entra single
+/// sign-on is on, the break-glass account alone (<see cref="ControlPlaneOptions.LocalSignInMode"/>).</item>
 /// <item><c>POST /auth/exchange</c>: Azure single sign-on. The SPA signs in against Microsoft Entra ID (MSAL,
 /// auth code + PKCE) and exchanges the Entra ID token for a SQLFlow token; first sign-in provisions the user
 /// just-in-time, and every sign-in gives them the role their Entra app roles map to
@@ -114,8 +115,14 @@ public static class AuthEndpoints
         return TypedResults.Ok(new AuthProvidersDto(
             Local: true,
             Bootstrap: !string.IsNullOrEmpty(value.Jwt.BootstrapSecret),
-            Entra: entra));
+            Entra: entra,
+            LocalSignIn: value.LocalSignInMode));
     }
+
+    /// <summary>The detail every refused password sign-in carries while password sign-in is break-glass only: the same
+    /// words whoever is named, so a refusal never says which name is the break-glass account's.</summary>
+    internal const string BreakGlassOnlyDetail =
+        "Password sign-in on this control plane is the administrator's break-glass account only; everyone else signs in with Microsoft.";
 
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> LoginAsync(
         LoginRequest request, CatalogDbContext catalog, TokenIssuer issuer, IPasswordHasher<CatalogUser> hasher,
@@ -150,12 +157,28 @@ public static class AuthEndpoints
             user ?? new CatalogUser(),
             eligible ? user!.PasswordHash! : DecoyHash.Value,
             request.Password);
+        var breakGlassOnly = options.Value.PasswordSignInIsBreakGlass;
         if (!eligible || verified == PasswordVerificationResult.Failed)
         {
             throttle.RecordFailure(request.Username, clientKey, nowUtc);
             await audit.RecordAsync(httpContext, AccessAuditActions.SignInFailed, AccessAuditOutcomes.Failed, request.Username,
                 request.Username, AccessAuditMethods.Password, AccessAudit.PasswordRefusal(user)).ConfigureAwait(false);
-            return TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Invalid username or password");
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status401Unauthorized, title: "Invalid username or password",
+                detail: breakGlassOnly ? BreakGlassOnlyDetail : null);
+        }
+
+        // Past the password check, so only someone who proved the account is told why it does not sign in here: the
+        // refusal reveals nothing a guess could use.
+        if (breakGlassOnly && !options.Value.IsBreakGlassAccount(user!.Username))
+        {
+            await audit.RecordAsync(httpContext, AccessAuditActions.SignInFailed, AccessAuditOutcomes.Failed, request.Username,
+                request.Username, AccessAuditMethods.Password,
+                "refused: password sign-in is the break-glass account's alone while Microsoft Entra ID signs people in").ConfigureAwait(false);
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Sign in with Microsoft",
+                detail: BreakGlassOnlyDetail);
         }
 
         if (verified == PasswordVerificationResult.SuccessRehashNeeded)

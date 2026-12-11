@@ -20,7 +20,29 @@ public sealed class ControlPlaneOptions
 
     public AzureAdOptions AzureAd { get; set; } = new();
 
+    /// <summary>Who may sign in with a password (<see cref="AuthOptions.LocalSignIn"/>).</summary>
+    public AuthOptions Auth { get; set; } = new();
+
     public BootstrapOptions Bootstrap { get; set; } = new();
+
+    /// <summary>The password sign-in this control plane offers: <see cref="AuthOptions.LocalSignIn"/> when set, else
+    /// <see cref="LocalSignInModes.BreakGlass"/> while Entra single sign-on is on and <see cref="LocalSignInModes.All"/>
+    /// otherwise.</summary>
+    public string LocalSignInMode
+        => Auth.LocalSignIn is { } configured && !string.IsNullOrWhiteSpace(configured)
+            ? LocalSignInModes.Normalize(configured)
+            : AzureAd.IsEnabled ? LocalSignInModes.BreakGlass : LocalSignInModes.All;
+
+    /// <summary>Whether password sign-in is the break-glass account's alone (<see cref="LocalSignInMode"/>).</summary>
+    public bool PasswordSignInIsBreakGlass => LocalSignInMode == LocalSignInModes.BreakGlass;
+
+    /// <summary>Whether <paramref name="username"/> names the break-glass account: the initial admin
+    /// <see cref="BootstrapOptions.AdminUsername"/> names, whose password <see cref="BootstrapOptions.AdminPasswordReference"/>
+    /// seeds. Compared without regard to case, as the catalog compares sign-in names.</summary>
+    public bool IsBreakGlassAccount(string? username)
+        => !string.IsNullOrWhiteSpace(username)
+            && !string.IsNullOrWhiteSpace(Bootstrap.AdminUsername)
+            && string.Equals(username.Trim(), Bootstrap.AdminUsername.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public RateLimitOptions RateLimit { get; set; } = new();
 
@@ -136,6 +158,7 @@ public sealed class ControlPlaneOptions
         ManagedWorkers.Validate();
         ManagedSync.Validate();
         AzureAd.Validate();
+        Auth.Validate();
         Bootstrap.Validate();
         Proxy.Validate();
         Notifications.Validate();
@@ -224,6 +247,55 @@ public sealed class JwtOptions
 public sealed class CorsOptions
 {
     public string[] AllowedOrigins { get; set; } = [];
+}
+
+/// <summary>The values of <see cref="AuthOptions.LocalSignIn"/>.</summary>
+public static class LocalSignInModes
+{
+    /// <summary>Password sign-in is the break-glass account's alone: the initial admin <c>Bootstrap:AdminUsername</c>
+    /// names. Everyone else signs in with Microsoft Entra ID, and the product creates no other password.</summary>
+    public const string BreakGlass = "breakGlass";
+
+    /// <summary>Every local account signs in with its password, and an administrator creates local accounts.</summary>
+    public const string All = "all";
+
+    /// <summary>The mode <paramref name="value"/> names, in its canonical spelling, whatever its case.</summary>
+    /// <exception cref="InvalidOperationException">The value names neither mode.</exception>
+    public static string Normalize(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var trimmed = value.Trim();
+        if (trimmed.Equals(BreakGlass, StringComparison.OrdinalIgnoreCase))
+        {
+            return BreakGlass;
+        }
+
+        return trimmed.Equals(All, StringComparison.OrdinalIgnoreCase)
+            ? All
+            : throw new InvalidOperationException($"ControlPlane:Auth:LocalSignIn is '{value}'; it is '{BreakGlass}' or '{All}'.");
+    }
+}
+
+/// <summary>
+/// How people sign in besides Microsoft Entra ID (section <c>ControlPlane:Auth</c>).
+/// </summary>
+public sealed class AuthOptions
+{
+    /// <summary>
+    /// Who may sign in with a password: <see cref="LocalSignInModes.BreakGlass"/> (the break-glass account alone, the
+    /// initial admin <c>Bootstrap:AdminUsername</c> names) or <see cref="LocalSignInModes.All"/> (every local account).
+    /// Unset, it is break-glass while Entra single sign-on is on and all otherwise, so a deployment that signs people in
+    /// with Microsoft needs no setting for it.
+    /// </summary>
+    public string? LocalSignIn { get; set; }
+
+    public void Validate()
+    {
+        if (!string.IsNullOrWhiteSpace(LocalSignIn))
+        {
+            LocalSignInModes.Normalize(LocalSignIn);
+        }
+    }
 }
 
 /// <summary>
@@ -320,8 +392,8 @@ public sealed class AzureAdOptions
         => AllowedTenantIds.Any(id => !string.IsNullOrWhiteSpace(id)) && !string.IsNullOrWhiteSpace(ClientId);
 
     /// <summary>Whether Entra single sign-on is actually offered: the explicit <see cref="Enabled"/> flag when set,
-    /// otherwise on automatically when <see cref="HasCredentials"/> is true. Local username/password sign-in is
-    /// always available regardless; this only gates the additive Microsoft option.</summary>
+    /// otherwise on automatically when <see cref="HasCredentials"/> is true. While it is on, password sign-in is the
+    /// break-glass account's alone unless <c>ControlPlane:Auth:LocalSignIn</c> says otherwise.</summary>
     public bool IsEnabled => Enabled ?? HasCredentials;
 
     private string AuthorityHost

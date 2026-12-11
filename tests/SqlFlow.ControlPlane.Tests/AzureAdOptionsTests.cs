@@ -201,6 +201,30 @@ public sealed class AzureAdOptionsTests
     }
 
     [Fact]
+    public void PasswordSignIn_IsBreakGlassWhileEntraIsOn_EveryAccountsOtherwise_UnlessTheSettingSays()
+    {
+        var entra = new AzureAdOptions { AllowedTenantIds = [TenantA], ClientId = Client };
+        Assert.Equal(LocalSignInModes.BreakGlass, new ControlPlaneOptions { AzureAd = entra }.LocalSignInMode);
+        Assert.Equal(LocalSignInModes.All, new ControlPlaneOptions().LocalSignInMode);
+        Assert.Equal(LocalSignInModes.All, new ControlPlaneOptions { AzureAd = entra, Auth = new AuthOptions { LocalSignIn = "ALL" } }.LocalSignInMode);
+        Assert.True(new ControlPlaneOptions { Auth = new AuthOptions { LocalSignIn = "breakglass" } }.PasswordSignInIsBreakGlass);
+
+        var refused = Assert.Throws<InvalidOperationException>(new AuthOptions { LocalSignIn = "everyone" }.Validate);
+        Assert.Contains("ControlPlane:Auth:LocalSignIn", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("admin", "Admin", true)]
+    [InlineData("admin", " admin ", true)]
+    [InlineData("admin", "operator", false)]
+    [InlineData(null, "admin", false)]
+    public void TheBreakGlassAccount_IsTheInitialAdmin_WhateverTheCasing(string? configured, string username, bool expected)
+    {
+        var options = new ControlPlaneOptions { Bootstrap = new BootstrapOptions { AdminUsername = configured } };
+        Assert.Equal(expected, options.IsBreakGlassAccount(username));
+    }
+
+    [Fact]
     public void TenantAuthority_HonoursOverride()
     {
         var options = new AzureAdOptions

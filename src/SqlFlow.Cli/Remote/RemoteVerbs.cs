@@ -110,7 +110,23 @@ internal static partial class RemoteVerbs
                     return 1;
                 }
 
-                var session = await client.LoginAsync(username.Trim(), password, ct).ConfigureAwait(false);
+                SessionResponse session;
+                try
+                {
+                    session = await client.LoginAsync(username.Trim(), password, ct).ConfigureAwait(false);
+                }
+                catch (SqlFlowException ex)
+                {
+                    if (!await PasswordSignInIsBreakGlassAsync(client, ct).ConfigureAwait(false))
+                    {
+                        throw;
+                    }
+
+                    Console.Error.WriteLine($"ERROR  {SecretHygiene.RedactedMessage(ex)}");
+                    Console.Error.WriteLine("       Password sign-in on this control plane is the administrator's break-glass account only. Everyone else signs in with Microsoft: run 'sqlflow login' without --username and approve in the browser, or with --device on a machine without one.");
+                    return 1;
+                }
+
                 client.BearerToken = session.AccessToken;
                 subject = session.Subject;
                 grantedScopes = string.Join(' ', session.Scopes);
@@ -139,6 +155,23 @@ internal static partial class RemoteVerbs
             Console.WriteLine($"     {url} is the current control plane.");
             return 0;
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether the control plane keeps password sign-in for its break-glass account alone, read after a password
+    /// sign-in failed so the refusal can say where everyone else signs in. False when its sign-in methods cannot be read
+    /// (the caller then reports the sign-in's own failure) or it predates the setting.</summary>
+    private static async Task<bool> PasswordSignInIsBreakGlassAsync(ControlPlaneClient client, CancellationToken ct)
+    {
+        try
+        {
+            var providers = await client.GetAuthProvidersAsync(ct).ConfigureAwait(false);
+            return string.Equals(providers.LocalSignIn, "breakGlass", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is SqlFlowException or HttpRequestException)
+        {
+            Console.Error.WriteLine($"NOTE  the control plane's sign-in methods could not be read ({SecretHygiene.RedactedMessage(ex)}).");
+            return false;
+        }
     }
 
     /// <summary>'sqlflow logout --url &lt;u&gt;': revokes the stored token server-side (when its id is known)

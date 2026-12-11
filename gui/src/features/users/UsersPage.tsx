@@ -7,7 +7,7 @@ import { Loader2, MoreVertical, UserPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -18,9 +18,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "../../auth/AuthContext";
 import { isApiError } from "../../api/client";
-import { userApi } from "../../api/endpoints";
+import { authApi, userApi } from "../../api/endpoints";
 import type { Role, User } from "../../api/types";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -117,7 +118,7 @@ function ChangeRoleDialog({ user, roles, onClose }: { user: User; roles: Role[];
   );
 }
 
-function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => void }) {
+function ResetPasswordDialog({ user, breakGlassOnly, onClose }: { user: User; breakGlassOnly: boolean; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [password, setPassword] = useState("");
 
@@ -146,6 +147,11 @@ function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => voi
       <DialogContent className="sm:max-w-sm" data-testid="user-set-password-dialog">
         <DialogHeader>
           <DialogTitle>Reset password for {user.username}</DialogTitle>
+          {breakGlassOnly && (
+            <DialogDescription>
+              People sign in with Microsoft here, so only the administrator&apos;s break-glass account takes a password.
+            </DialogDescription>
+          )}
         </DialogHeader>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="user-set-password-input">New password</Label>
@@ -465,6 +471,9 @@ export default function UsersPage() {
   }, [usernameInput]);
 
   const rolesQuery = useQuery({ queryKey: ["roles"], queryFn: userApi.roles });
+  // While people sign in with Microsoft, a password is the break-glass account's alone: no account is created with one.
+  const providersQuery = useQuery({ queryKey: ["auth", "providers"], queryFn: authApi.providers, staleTime: 60_000 });
+  const breakGlassOnly = providersQuery.data?.localSignIn === "breakGlass";
   const roles = rolesQuery.data ?? [];
 
   const activate = useMutation({
@@ -611,12 +620,26 @@ export default function UsersPage() {
     <Page data-testid="page-users">
       <PageHeader
         title="Users"
-        actions={(
-          <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="open-create-user">
-            <UserPlus />
-            Create user
-          </Button>
-        )}
+        actions={breakGlassOnly
+          ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={0}>
+                  <Button size="sm" disabled data-testid="open-create-user">
+                    <UserPlus />
+                    Create user
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>People sign in with Microsoft here, and each has an account from their first sign-in.</TooltipContent>
+            </Tooltip>
+          )
+          : (
+            <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="open-create-user">
+              <UserPlus />
+              Create user
+            </Button>
+          )}
       />
 
       <FilterBar>
@@ -692,7 +715,7 @@ export default function UsersPage() {
         <ChangeRoleDialog user={roleDialogUser} roles={roles} onClose={() => setRoleDialogUser(null)} />
       )}
       {passwordDialogUser !== null && (
-        <ResetPasswordDialog user={passwordDialogUser} onClose={() => setPasswordDialogUser(null)} />
+        <ResetPasswordDialog user={passwordDialogUser} breakGlassOnly={breakGlassOnly} onClose={() => setPasswordDialogUser(null)} />
       )}
       {createOpen && <CreateUserSheet roles={roles} onClose={() => setCreateOpen(false)} />}
 

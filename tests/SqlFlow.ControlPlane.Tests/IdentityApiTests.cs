@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Configuration;
 using SqlFlow.ControlPlane.Security;
 using Xunit;
 
@@ -40,6 +41,130 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
         Assert.True(providers.Bootstrap); // the test factory configures a bootstrap secret
         Assert.False(providers.Entra.Enabled);
         Assert.Null(providers.Entra.ClientId);
+        // Without Entra every local account signs in with its password.
+        Assert.Equal(LocalSignInModes.All, providers.LocalSignIn);
+    }
+
+    [SkippableFact]
+    public async Task PasswordSignIn_IsTheBreakGlassAccountsAlone_AndNoOtherAccountIsGivenAPassword()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var prefix = $"glass-{Guid.NewGuid():N}";
+        var glass = $"{prefix}-admin";
+        var other = $"{prefix}-operator";
+        const string glassPassword = "the-break-glass-password-1";
+        const string otherPassword = "an-operator-password-123";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, glass, glassPassword, RoleNames.Admin);
+            await SeedLocalUserAsync(cs, other, otherPassword, RoleNames.Operator);
+            await using var factory = new ControlPlaneAppFactory().WithCatalog(cs)
+                .WithSetting("ControlPlane:Auth:LocalSignIn", "breakGlass")
+                .WithSetting("ControlPlane:Bootstrap:AdminUsername", glass)
+                .WithSetting("ControlPlane:Bootstrap:AdminPasswordReference", glassPassword);
+            using var client = factory.CreateClient();
+
+            var providers = await client.GetFromJsonAsync<AuthProvidersDto>(new Uri("/api/v1/auth/providers", UriKind.Relative));
+            Assert.Equal(LocalSignInModes.BreakGlass, providers!.LocalSignIn);
+
+            // Another local account is refused with the reason once its password is proved, and a wrong password says the
+            // same about where everyone signs in, whoever is named.
+            using (var refused = await client.PostAsJsonAsync(new Uri("/api/v1/auth/login", UriKind.Relative), new LoginRequest(other, otherPassword)))
+            {
+                Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+                var problem = await refused.Content.ReadAsStringAsync();
+                Assert.Contains("Sign in with Microsoft", problem, StringComparison.Ordinal);
+                Assert.Contains("break-glass account only", problem, StringComparison.Ordinal);
+            }
+
+            using (var wrong = await client.PostAsJsonAsync(new Uri("/api/v1/auth/login", UriKind.Relative), new LoginRequest(other, "not-the-password-at-all")))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+                Assert.Contains("break-glass account only", await wrong.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            // The break-glass account signs in, whatever the casing of its name.
+            var session = await WaitForLoginAsync(client, glass.ToUpperInvariant(), glassPassword);
+            Assert.Equal(RoleNames.Admin, session.Role);
+
+            // No account is created with a password, and only the break-glass account is given one.
+            using (var create = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/users",
+                new CreateUserRequest($"{prefix}-new", "a-perfectly-long-password", RoleNames.Viewer, null, null)))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, create.StatusCode);
+                Assert.Contains("Password sign-in is break-glass only", await create.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            await using var db = CatalogDatabase.Create(cs);
+            var otherId = (await UserStore.FindByUsernameAsync(db, other))!.Id;
+            var glassId = (await UserStore.FindByUsernameAsync(db, glass))!.Id;
+            using (var otherReset = await SendAsync(client, session.AccessToken, HttpMethod.Post, $"/api/v1/users/{otherId}/password",
+                new SetPasswordRequest("another-long-password-1")))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, otherReset.StatusCode);
+            }
+
+            using var glassReset = await SendAsync(client, session.AccessToken, HttpMethod.Post, $"/api/v1/users/{glassId}/password",
+                new SetPasswordRequest(glassPassword));
+            Assert.Equal(HttpStatusCode.OK, glassReset.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, prefix);
+        }
+    }
+
+    [SkippableFact]
+    public async Task PasswordSignIn_StaysEveryLocalAccountsWithEntraOn_WhenTheSettingSaysAll()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"glass-all-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Viewer);
+            var inner = new ControlPlaneAppFactory().WithCatalog(cs).WithSetting("ControlPlane:Auth:LocalSignIn", "all");
+            using var factory = EntraEnabledFactory(inner, new FakeTokenValidator(_ => null));
+            using var client = factory.CreateClient();
+
+            var providers = await client.GetFromJsonAsync<AuthProvidersDto>(new Uri("/api/v1/auth/providers", UriKind.Relative));
+            Assert.True(providers!.Entra.Enabled);
+            Assert.Equal(LocalSignInModes.All, providers.LocalSignIn);
+            Assert.Equal(RoleNames.Viewer, (await WaitForLoginAsync(client, username, password)).Role);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task PasswordSignIn_IsBreakGlassOnly_ByDefault_WhileEntraIsOn()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"glass-default-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Viewer);
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(_ => null));
+            using var client = factory.CreateClient();
+
+            var providers = await client.GetFromJsonAsync<AuthProvidersDto>(new Uri("/api/v1/auth/providers", UriKind.Relative));
+            Assert.Equal(LocalSignInModes.BreakGlass, providers!.LocalSignIn);
+            using var refused = await client.PostAsJsonAsync(new Uri("/api/v1/auth/login", UriKind.Relative), new LoginRequest(username, password));
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
     }
 
     [Fact]
@@ -614,8 +739,10 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
     // ---- Helpers --------------------------------------------------------------------------------------------------
 
     private static WebApplicationFactoryDerived EntraEnabledFactory(string cs, IExternalTokenValidator validator)
+        => EntraEnabledFactory(new ControlPlaneAppFactory().WithCatalog(cs), validator);
+
+    private static WebApplicationFactoryDerived EntraEnabledFactory(ControlPlaneAppFactory inner, IExternalTokenValidator validator)
     {
-        var inner = new ControlPlaneAppFactory().WithCatalog(cs);
         var host = inner.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("ControlPlane:AzureAd:Enabled", "true");

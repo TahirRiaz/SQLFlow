@@ -109,6 +109,10 @@ internal sealed class ControlPlaneClient : IDisposable
     public Task<SessionResponse> LoginAsync(string username, string password, CancellationToken ct)
         => PostAsync<SessionResponse>("/api/v1/auth/login", new LoginRequest(username, password), ct);
 
+    /// <summary>Which sign-in methods the control plane offers; anonymous.</summary>
+    public Task<AuthProvidersResponse> GetAuthProvidersAsync(CancellationToken ct)
+        => GetAsync<AuthProvidersResponse>("/api/v1/auth/providers", ct);
+
     /// <summary>Rolls the live session this client carries onto a fresh token, keeping its absolute limit.</summary>
     public Task<SessionResponse> RenewSessionAsync(CancellationToken ct)
         => PostAsync<SessionResponse>("/api/v1/auth/renew", new { }, ct);
