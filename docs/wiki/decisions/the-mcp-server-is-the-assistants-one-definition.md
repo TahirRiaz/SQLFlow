@@ -51,7 +51,8 @@ related:
   - wiki-assistant-tool-sets-by-question
   - wiki-semantic-layer-is-the-allow-list
   - wiki-diagrams-drawn-from-mermaid
-updated: 2026-10-12
+  - wiki-ai-clients-start-nothing-destructive
+updated: 2026-12-11
 ---
 
 # The MCP server is the assistant's one definition
@@ -217,11 +218,14 @@ for questions that have a higher match."
 
 With the tool lists gone from the control plane, an assistant run sees tools that start work. The GUI chat's
 delegated token was already default-deny outside the routes opened to assistant runs. The Slack bot's personal access
-token was not: the read, operate and author policies only ask for a signed-in principal, and its allowlist had been the
+token was not: the read, operate and author policies then asked only for a signed-in principal (each checks its scope
+since, [wiki-roles-from-entra-app-roles](roles-from-entra-app-roles.md)), and its allowlist had been the
 only thing between anyone in a channel and `trigger_run`. So the fence now holds every call the MCP server marked as
 the assistant's (`X-SqlFlow-Surface: assistant`), whatever credential it carries. The model cannot drop the marker, as
 the address is the gateway's. The routes opened to an assistant run gained the two that the shared rules call on
-every surface: confirming an answer and running a trusted stored one.
+every surface: confirming an answer and running a trusted stored one. Every other call the MCP server makes now
+carries a marker as well, and any AI client is refused a run or route that destroys what earlier runs wrote
+([wiki-ai-clients-start-nothing-destructive](ai-clients-start-nothing-destructive.md)).
 
 ## What stayed
 

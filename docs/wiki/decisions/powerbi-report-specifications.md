@@ -36,7 +36,8 @@ referenceRefs:
 related:
   - wiki-powerbi-model-entity-resolution
   - wiki-semantic-layer-is-the-allow-list
-updated: 2026-09-16
+  - wiki-dotnet-10
+updated: 2026-12-11
 ---
 
 # A Power BI report travels as its specification, and the semantic layer keeps the ones git does not
@@ -72,7 +73,9 @@ where it is, and its OUTPUT becomes the unit that moves and is stored.
    with no catalog, warehouse, or git credential, on a network only the control plane can reach, behind a shared
    key. The control plane streams the upload through and validates the answer as it validates any upload. This is
    the "separate sandboxed job" POWERAI.md had named as the right shape, built as a small always-on service rather
-   than an on-demand job.
+   than an on-demand job. Its native extractor is built on the same Linux release its runtime image uses, Ubuntu
+   24.04 since the move to .NET 10 ([wiki-dotnet-10](dotnet-10.md)), so it links against the libraries that image
+   installs.
 4. **Every path ends at one store.** The GUI extracts, shows the result, then calls the store endpoint;
    `sqlflow powerbi publish` calls the same endpoint; the CLI's `extract` uses the local tool when a machine has one
    and the service when it does not. There is one reader of a specification (`PbixExtractTool.Parse`) and one

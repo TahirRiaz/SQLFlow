@@ -130,6 +130,21 @@ to narrow a search to one kind of page.
 - [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md) - why
   `render_diagram` takes Mermaid and draws it with merman, why the SVG reaches a client as an MCP Apps view's content
   and not an image block, why a session without views over HTTP is not offered it, and which renderers were rejected.
+- [Each role reaches what its scopes allow, and an Entra user's role is the app role Entra assigns them](decisions/roles-from-entra-app-roles.md) -
+  why every policy checks its scope, why the repository source and remote-reaching routes are an admin's, why an Entra
+  user's role comes from the `roles` claim at each sign-in, and why operator by default and in-product roles were rejected.
+- [While Entra signs people in, password sign-in is the break-glass account's alone](decisions/password-sign-in-is-break-glass-with-entra.md) -
+  why one local account keeps a password while Entra is on, why that is the default rather than a setting to remember,
+  and why a refusal comes only after the password is proved.
+- [An AI client starts nothing that destroys what earlier runs wrote, and a schedule still fires for it](decisions/ai-clients-start-nothing-destructive.md) -
+  why the MCP server marks every call, why the mark and not the credential decides, why a kind or a module marks what
+  destroys, why a schedule's fire is never refused, and what the fence does not cover.
+- [A session acts with its account as it stands at every request, and a personal access token lives at most a year](decisions/sessions-and-tokens-follow-their-account.md) -
+  why a session token follows the rule a personal access token already did, and why a token's life is bounded with
+  existing tokens and clients that send no expiry left working.
+- [SQLFlow runs on .NET 10, the long-term support release](decisions/dotnet-10.md) - why it moved, why the SDK rolls
+  forward within 10.0 only, and which .NET 10 defaults it overrides to keep running as it did: one parameter for a list,
+  a trusted-proxy entry with host bits, the Ubuntu 24.04 images.
 
 ### Incidents
 

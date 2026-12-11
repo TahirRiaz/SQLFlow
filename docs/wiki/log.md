@@ -502,3 +502,22 @@ The control plane now checks the read, operate and author scopes, so
 [reports-are-documents-run-on-demand](decisions/reports-are-documents-run-on-demand.md) says a person holding `operate`,
 not any signed-in person, runs a report without the approval step. What each policy needs is documented in
 `concept-authentication-and-identity`.
+
+## [2026-12-11] ingest | Roles, break-glass sign-in, the AI-client fence, sessions and tokens, .NET 10
+
+Sources: the questions put to the human while the threat model's fixes were planned (how an Entra user gets a role once
+roles are enforced, whether password sign-in becomes break-glass only), the human's word that removing on a schedule is a
+general operation for every developer, the commits that built each change (`fbe16db8`, `7cede2ba`, `e72e99d6`,
+`f122ccca`, `d9f4c8e8`, `8af007cb`, `ed0bc6c8`) and the code as built.
+
+Added [roles-from-entra-app-roles](decisions/roles-from-entra-app-roles.md),
+[password-sign-in-is-break-glass-with-entra](decisions/password-sign-in-is-break-glass-with-entra.md),
+[ai-clients-start-nothing-destructive](decisions/ai-clients-start-nothing-destructive.md),
+[sessions-and-tokens-follow-their-account](decisions/sessions-and-tokens-follow-their-account.md) and
+[dotnet-10](decisions/dotnet-10.md). Updated
+[the-mcp-server-is-the-assistants-one-definition](decisions/the-mcp-server-is-the-assistants-one-definition.md): the
+read, operate and author policies asked only for a signed-in principal then and check their scope since, and every MCP
+call is marked now; and [powerbi-report-specifications](decisions/powerbi-report-specifications.md): the extractor's
+native stage builds on Ubuntu 24.04, its runtime image's release. The reference page `guide-deployment` no longer says
+the images install `libssl3` on a Debian base. What was built is documented in `concept-authentication-and-identity`,
+`concept-control-plane`, `flow-schedule` and `guide-getting-started`.
