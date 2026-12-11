@@ -11,6 +11,7 @@ import {
   finishEntraAccessSignIn,
   finishEntraSignIn,
   forgetEntraAccounts,
+  refreshEntraIdToken,
   startEntraAccessSignIn,
   startEntraSignIn,
 } from "./msal";
@@ -23,6 +24,9 @@ export interface Session {
   role: string | null;
   scopes: string[];
   expiresAtMs: number;
+  /** Where the account signs in (`local` or `entra`); null for the bootstrap session and a session stored before the
+   * control plane said. An Entra session renews with a fresh Entra ID token, so a role change in Entra lands at the roll. */
+  provider: string | null;
   /** Which storage backer holds this session, and so whether it outlives the tab. Derived from where it was found
    * on restore rather than trusted from the stored payload. */
   remember: boolean;
@@ -103,13 +107,32 @@ function restoreSession(): Session | null {
 
       // Both flags are derived, never read back from the payload: which store held it is what "remember" means, and
       // only a user-backed session (one with a role behind it) is one the server will roll.
-      return { ...parsed, remember, renewable: parsed.role !== null };
+      return { ...parsed, provider: parsed.provider ?? null, remember, renewable: parsed.role !== null };
     } catch {
       store.removeItem(STORAGE_KEY);
     }
   }
 
   return null;
+}
+
+/**
+ * A fresh Entra ID token for the person an Entra session belongs to, so its roll takes the role their app roles map to
+ * now; undefined when Microsoft gives none silently (no Microsoft sign-in left in the browser, sign-in off), and the roll
+ * then keeps the role the last sign-in gave. The reason is logged, since the session itself goes on.
+ */
+async function freshEntraIdToken(subject: string): Promise<string | undefined> {
+  try {
+    const { entra } = await authApi.providers();
+    if (!entra.enabled) {
+      return undefined;
+    }
+
+    return await refreshEntraIdToken(entra, subject);
+  } catch (error) {
+    console.warn("The session renews without a fresh Microsoft identity token, so it keeps the role its last sign-in gave.", error);
+    return undefined;
+  }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -257,7 +280,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       inFlight = true;
       try {
-        const response = await authApi.renew();
+        const response = await authApi.renew(session.provider === "entra" ? await freshEntraIdToken(session.subject) : undefined);
         if (cancelled) {
           return;
         }
@@ -270,6 +293,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role: response.role,
           scopes: response.scopes,
           expiresAtMs: Date.now() + response.expiresIn * 1000,
+          provider: response.provider ?? null,
         }, session.remember, true);
       } catch (error) {
         if (cancelled) {
@@ -341,6 +365,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: response.role,
       scopes: response.scopes,
       expiresAtMs: Date.now() + response.expiresIn * 1000,
+      provider: response.provider ?? null,
     }, remember, true);
   }, [beginSession]);
 
@@ -353,6 +378,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: response.role,
       scopes: response.scopes,
       expiresAtMs: Date.now() + response.expiresIn * 1000,
+      provider: response.provider ?? "entra",
     }, signIn.state.remember, true);
     return signIn.state.returnTo;
   }, [beginSession]);
@@ -369,6 +395,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: null,
       scopes,
       expiresAtMs: Date.now() + response.expiresIn * 1000,
+      provider: null,
     }, false, false);
   }, [beginSession]);
 
@@ -429,6 +456,7 @@ export function HostedAuthProvider({ identity, token, onSignOut, children }: {
         scopes: identity.scopes,
         // The host keeps the credential alive and says when it ends, so the session here never lapses by the clock.
         expiresAtMs: Number.MAX_SAFE_INTEGER,
+        provider: null,
         remember: false,
         renewable: false,
       };

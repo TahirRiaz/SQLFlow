@@ -53,8 +53,9 @@ export const authApi = {
     postAnonymous<TokenResponse>("/api/v1/auth/token", { secret, subject: null, scopes }),
   /** Trade the live session token for a fresh one; authenticated by the token it replaces. AuthContext drives this
    * on a timer so a working session never lapses under the user. Answers 401/403 once the session may no longer
-   * roll (past the absolute cap, account deactivated, or a credential that does not renew at all). */
-  renew: () => post<SessionResponse>("/api/v1/auth/renew"),
+   * roll (past the absolute cap, account deactivated, or a credential that does not renew at all). An Entra session
+   * passes a fresh Entra ID token of its account, so the roll takes the role its app roles map to now. */
+  renew: (idToken?: string) => post<SessionResponse>("/api/v1/auth/renew", idToken === undefined ? undefined : { idToken }),
   /** Bind a pending device sign-in to this session: the client that shows the code signs in as this person. */
   approveDevice: (userCode: string) => post<void>("/api/v1/auth/device/approve", { userCode }),
   denyDevice: (userCode: string) => post<void>("/api/v1/auth/device/deny", { userCode }),

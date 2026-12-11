@@ -273,6 +273,98 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
     }
 
     [SkippableFact]
+    public async Task Exchange_GivesTheRoleTheAppRolesMapTo_AtEverySignIn()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var objectId = Guid.NewGuid().ToString("N");
+        var username = $"sso-roles-{Guid.NewGuid():N}@example.test";
+        IReadOnlyList<string> appRoles = ["SqlFlow.Operator"];
+
+        try
+        {
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(token =>
+                token == "valid-entra-token" ? new ExternalUserProfile(objectId, username, null, null, appRoles) : null));
+            using var client = factory.CreateClient();
+
+            // The first sign-in provisions the operator the app role names.
+            var operatorSession = await ExchangeAsync(client);
+            Assert.Equal(RoleNames.Operator, operatorSession.Role);
+            Assert.Contains("operate", operatorSession.Scopes);
+            Assert.Equal(UserProviders.Entra, operatorSession.Provider);
+
+            // Entra assigns more app roles: the highest mapped one wins at the next sign-in.
+            appRoles = ["SqlFlow.Viewer", "SqlFlow.Admin"];
+            Assert.Equal(RoleNames.Admin, (await ExchangeAsync(client)).Role);
+
+            // Entra takes them all away: the user holds the default role.
+            appRoles = [];
+            var viewerSession = await ExchangeAsync(client);
+            Assert.Equal(RoleNames.Viewer, viewerSession.Role);
+            Assert.DoesNotContain("operate", viewerSession.Scopes);
+
+            await using var db = CatalogDatabase.Create(cs);
+            Assert.Equal(RoleNames.Viewer, (await db.Users.AsNoTracking().SingleAsync(u => u.ExternalObjectId == objectId)).Role);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task Renew_OfAnEntraSession_TakesTheRoleAFreshIdTokenMapsTo_AndRefusesAnotherAccountsToken()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var objectId = Guid.NewGuid().ToString("N");
+        var username = $"sso-renew-{Guid.NewGuid():N}@example.test";
+
+        try
+        {
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(token => token switch
+            {
+                "valid-entra-token" => new ExternalUserProfile(objectId, username, null, null, ["SqlFlow.Viewer"]),
+                "promoted" => new ExternalUserProfile(objectId, username, null, null, ["SqlFlow.Operator"]),
+                "someone-else" => new ExternalUserProfile(Guid.NewGuid().ToString("N"), "other@example.test", null, null, ["SqlFlow.Admin"]),
+                _ => null,
+            }));
+            using var client = factory.CreateClient();
+            var session = await ExchangeAsync(client);
+            Assert.Equal(RoleNames.Viewer, session.Role);
+
+            // Without a token the roll keeps the role the last sign-in gave.
+            using (var plain = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, plain.StatusCode);
+                Assert.Equal(RoleNames.Viewer, (await plain.Content.ReadFromJsonAsync<SessionResponse>())!.Role);
+            }
+
+            // Another account's token, or one that does not validate, refuses the roll.
+            using (var foreign = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("someone-else")))
+            {
+                Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
+            }
+
+            using (var invalid = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("garbage")))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+            }
+
+            // A fresh token of the same account: the roll takes the role Entra gives now.
+            using var promoted = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("promoted"));
+            Assert.Equal(HttpStatusCode.OK, promoted.StatusCode);
+            var renewed = await promoted.Content.ReadFromJsonAsync<SessionResponse>();
+            Assert.Equal(RoleNames.Operator, renewed!.Role);
+            Assert.Contains("operate", renewed.Scopes);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
     public async Task Renew_RollsALiveSessionOntoAFreshToken_ThatOpensTheSameSurface()
     {
         var cs = CatalogTestDb.Require();
@@ -446,6 +538,12 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
             using var ssoReset = await SendAsync(client, token, HttpMethod.Post, $"/api/v1/users/{ssoId}/password",
                 new SetPasswordRequest("a-perfectly-long-password"));
             Assert.Equal(HttpStatusCode.Conflict, ssoReset.StatusCode);
+
+            // So is a role change: an SSO user's role is the app role Entra assigns them.
+            using var ssoRole = await SendAsync(client, token, HttpMethod.Post, $"/api/v1/users/{ssoId}/role",
+                new SetRoleRequest(RoleNames.Admin));
+            Assert.Equal(HttpStatusCode.Conflict, ssoRole.StatusCode);
+            Assert.Contains("Role comes from Microsoft Entra ID", await ssoRole.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
             // The list surface pages and filters.
             using var list = new HttpRequestMessage(HttpMethod.Get,
@@ -621,6 +719,16 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
         }
 
         return await client.SendAsync(request);
+    }
+
+    private static async Task<SessionResponse> ExchangeAsync(HttpClient client)
+    {
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/api/v1/auth/exchange", UriKind.Relative), new ExchangeRequest("valid-entra-token"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var session = await response.Content.ReadFromJsonAsync<SessionResponse>();
+        Assert.NotNull(session);
+        return session;
     }
 
     private static async Task CleanupUsersAsync(string cs, string prefix)

@@ -306,9 +306,15 @@ public sealed record LoginRequest(string Username, string Password);
 public sealed record ExchangeRequest(string Token);
 
 /// <summary>A signed-in session: the SQLFlow bearer token plus the identity facts the GUI shapes itself with
-/// (which nav to show, which actions to enable) without decoding the token client-side.</summary>
+/// (which nav to show, which actions to enable) without decoding the token client-side. <see cref="Provider"/> is where
+/// the account signs in (<c>local</c> or <c>entra</c>), so the GUI renews an Entra session with a fresh Entra ID token.</summary>
 public sealed record SessionResponse(
-    string AccessToken, string TokenType, int ExpiresIn, string Subject, string Role, IReadOnlyList<string> Scopes);
+    string AccessToken, string TokenType, int ExpiresIn, string Subject, string Role, IReadOnlyList<string> Scopes,
+    string? Provider = null);
+
+/// <summary>The optional body of <c>POST /auth/renew</c>: for an Entra user, a fresh Entra ID token of the same account,
+/// so the roll takes the role their app roles map to now.</summary>
+public sealed record RenewRequest(string? IdToken);
 
 /// <summary>The Entra ID sign-in settings a browser client needs to run the MSAL flow. All values are public by
 /// design (a SPA's client id and tenant id ship in its bundle); secrets never appear here.</summary>

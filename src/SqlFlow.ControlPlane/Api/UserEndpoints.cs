@@ -2,15 +2,17 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Options;
 using SqlFlow.Catalog;
+using SqlFlow.ControlPlane.Configuration;
 using SqlFlow.ControlPlane.Security;
 
 namespace SqlFlow.ControlPlane.Api;
 
 /// <summary>
 /// User and role administration, mapped under the <c>admin</c> scope. Local users are created, credentialed,
-/// renamed, and removed here; SSO users appear via their first sign-in (JIT) and are governed here (profile, role,
-/// active, removal). Deactivation is the reversible removal and keeps the account attributable; delete is the
+/// renamed, given a role, and removed here; SSO users appear via their first sign-in (JIT) and are governed here
+/// (profile, active, removal), while their role is the app role Entra assigns them, applied at each sign-in. Deactivation is the reversible removal and keeps the account attributable; delete is the
 /// permanent one and takes the user's private rows (tokens, notification subscriptions and history, chat
 /// conversations) with it, while run history and activity events keep naming them. The last active admin can never
 /// be demoted, deactivated, or deleted (the store enforces it), so the catalog cannot be administered into a
@@ -175,8 +177,8 @@ public static class UserEndpoints
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetRoleAsync(
-        Guid id, SetRoleRequest request, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext,
-        AccessAudit audit, CancellationToken ct)
+        Guid id, SetRoleRequest request, CatalogDbContext catalog, TimeProvider clock, IOptions<ControlPlaneOptions> options,
+        HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Role))
         {
@@ -193,6 +195,12 @@ public static class UserEndpoints
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
             UserMutation.UnknownRole => UnknownRole(request.Role),
             UserMutation.LastAdmin => LastAdmin("demoted"),
+            UserMutation.NotLocal => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict,
+                title: "Role comes from Microsoft Entra ID",
+                detail: "This account signs in with Microsoft Entra ID, and its role is the app role Entra assigns it ("
+                    + string.Join(", ", options.Value.AzureAd.RoleMapping.Select(m => $"{m.Key} for {m.Value}"))
+                    + $", {options.Value.AzureAd.DefaultRole} with none), applied at each sign-in. Assign the app role on the "
+                    + "app registration's enterprise application in Entra."),
             _ => await CurrentDtoAsync(catalog, id, ct).ConfigureAwait(false),
         };
     }

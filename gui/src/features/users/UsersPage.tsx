@@ -538,12 +538,21 @@ export default function UsersPage() {
             >
               Edit user
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => setRoleDialogUser(row)}
-              data-testid="user-menu-change-role"
-            >
-              Change role
-            </DropdownMenuItem>
+            {row.provider === "entra" ? (
+              <DropdownMenuItem disabled data-testid="user-menu-change-role">
+                <span className="flex flex-col">
+                  Change role
+                  <span className="text-[11px] text-muted-foreground">From the Microsoft Entra ID app role</span>
+                </span>
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem
+                onClick={() => setRoleDialogUser(row)}
+                data-testid="user-menu-change-role"
+              >
+                Change role
+              </DropdownMenuItem>
+            )}
             {row.provider === "local" ? (
               <DropdownMenuItem
                 onClick={() => setPasswordDialogUser(row)}

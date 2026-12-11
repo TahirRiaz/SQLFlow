@@ -263,7 +263,8 @@ All settings bind from the `ControlPlane` configuration section (environment var
 | `Jwt:BootstrapSecret` | unset | Optional; at least 32 bytes when set; `POST /auth/token` is only mapped when set |
 | `AzureAd:Enabled` | `false` | When true, `TenantId` and `ClientId` are required |
 | `AzureAd:Authority` | derived | Defaults to `https://login.microsoftonline.com/{TenantId}/v2.0` |
-| `AzureAd:DefaultRole` | `viewer` | Role a first-time Entra user is provisioned with |
+| `AzureAd:DefaultRole` | `viewer` | The role of an Entra user none of whose app roles is mapped |
+| `AzureAd:RoleMapping:<app role>` | `SqlFlow.Admin` `admin`, `SqlFlow.Operator` `operator`, `SqlFlow.Viewer` `viewer` | The Entra app role values that decide an Entra user's role at each sign-in, the highest mapped one winning ([roles from Entra app roles](authentication-and-identity.md#roles-from-entra-app-roles)) |
 | `Bootstrap:ApplyMigrations` | `true` | `false` logs pending migrations as a warning instead of applying them |
 | `Bootstrap:AllowCreate` | `false` | When `false` (the default), startup only migrates an EXISTING catalog: a missing database or a populated non-catalog database is refused loudly and startup stops without retrying, so a wrong or mistyped connection never provisions against the wrong (possibly production) server. `true` lets startup CREATE the catalog database and initialise its schema into an empty one, for first-time provisioning or ephemeral/test databases |
 | `Bootstrap:AdminUsername` / `Bootstrap:AdminPasswordReference` | unset | Must be set together; the password is a secret reference, never a literal |

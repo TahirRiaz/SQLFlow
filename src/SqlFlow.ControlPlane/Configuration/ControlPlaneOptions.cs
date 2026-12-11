@@ -254,9 +254,65 @@ public sealed class AzureAdOptions
     /// override only for sovereign clouds (e.g. <c>https://login.microsoftonline.us</c>).</summary>
     public string? Authority { get; set; }
 
-    /// <summary>The role a first-time Entra user is provisioned with (least privilege by default; an admin raises
-    /// it afterwards).</summary>
+    /// <summary>The role an Entra user holds when none of the app roles Entra assigns them is in <see cref="RoleMapping"/>
+    /// (least privilege by default).</summary>
     public string DefaultRole { get; set; } = "viewer";
+
+    /// <summary>
+    /// The app role values (the ID token's <c>roles</c> claim, assigned to people and groups on the app registration's
+    /// enterprise application) mapped to the role an Entra user holds here. The highest mapped role wins (admin, then
+    /// operator, then viewer); a user with no mapped app role holds <see cref="DefaultRole"/>. Applied at every Entra
+    /// sign-in, and at a session's renewal when the GUI presents a fresh ID token, so a change in Entra takes effect
+    /// there; an Entra user's role is not edited in the product. Configured entries add to the defaults
+    /// (<see cref="AppRoleAdmin"/>, <see cref="AppRoleOperator"/>, <see cref="AppRoleViewer"/>) or remap them.
+    /// </summary>
+    public Dictionary<string, string> RoleMapping { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [AppRoleAdmin] = "admin",
+        [AppRoleOperator] = "operator",
+        [AppRoleViewer] = "viewer",
+    };
+
+    /// <summary>The app role value that maps to the admin role by default.</summary>
+    public const string AppRoleAdmin = "SqlFlow.Admin";
+
+    /// <summary>The app role value that maps to the operator role by default.</summary>
+    public const string AppRoleOperator = "SqlFlow.Operator";
+
+    /// <summary>The app role value that maps to the viewer role by default.</summary>
+    public const string AppRoleViewer = "SqlFlow.Viewer";
+
+    /// <summary>The built-in roles from the most to the least privileged: the order <see cref="RoleFor"/> picks the
+    /// highest mapped role by.</summary>
+    private static readonly string[] RolePrecedence = ["admin", "operator", "viewer"];
+
+    /// <summary>The role an Entra user holding <paramref name="appRoles"/> holds here: the highest one
+    /// <see cref="RoleMapping"/> maps them to, or <see cref="DefaultRole"/> when none is mapped.</summary>
+    public string RoleFor(IEnumerable<string> appRoles)
+    {
+        ArgumentNullException.ThrowIfNull(appRoles);
+        string? best = null;
+        foreach (var appRole in appRoles)
+        {
+            if (string.IsNullOrWhiteSpace(appRole) || !RoleMapping.TryGetValue(appRole.Trim(), out var mapped))
+            {
+                continue;
+            }
+
+            if (best is null || Precedence(mapped) < Precedence(best))
+            {
+                best = mapped;
+            }
+        }
+
+        return best ?? DefaultRole;
+    }
+
+    private static int Precedence(string role)
+    {
+        var index = Array.IndexOf(RolePrecedence, role);
+        return index < 0 ? RolePrecedence.Length : index;
+    }
 
     /// <summary>Whether both credentials Entra needs (at least one allowed tenant id and a client id) are
     /// configured, i.e. SSO CAN be offered. The auto-enable default keys on this.</summary>
@@ -315,6 +371,20 @@ public sealed class AzureAdOptions
         if (string.IsNullOrWhiteSpace(DefaultRole))
         {
             throw new InvalidOperationException("ControlPlane:AzureAd:DefaultRole must not be blank.");
+        }
+
+        foreach (var (appRole, role) in RoleMapping)
+        {
+            if (string.IsNullOrWhiteSpace(appRole))
+            {
+                throw new InvalidOperationException("ControlPlane:AzureAd:RoleMapping must not name a blank app role.");
+            }
+
+            if (!RolePrecedence.Contains(role, StringComparer.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"ControlPlane:AzureAd:RoleMapping:{appRole} maps to '{role}', which is not a built-in role; map an app role to {string.Join(", ", RolePrecedence)}.");
+            }
         }
     }
 }

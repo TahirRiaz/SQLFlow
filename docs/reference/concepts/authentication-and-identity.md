@@ -103,6 +103,8 @@ The call is authenticated by the very token it replaces, so there is no second l
 - **`ControlPlane:Jwt:SessionMaxDays`** (default 30): past this, renewal is refused and a real sign-in is the only way back.
 - **A re-read of the account on every roll**: deactivating a user, changing their role, or deleting the role takes effect at their next renewal instead of lingering for the life of an issued token.
 
+An Entra user's roll may carry a fresh Entra ID token of the same account, `{ "idToken": "..." }`: the control plane validates it as at the exchange, refuses the roll when it does not validate (401 `Invalid identity token`) or belongs to another account (403), and gives the user the role their app roles map to now (see [Roles from Entra app roles](#roles-from-entra-app-roles)). The GUI asks MSAL for one silently before each roll of an Entra session (from the refresh token the tab holds, else from the browser's Microsoft session in a hidden frame); when Microsoft gives none, the roll goes on without it and keeps the role the last sign-in gave. A device token (the MCP server, the CLI) rolls without one, so it holds the role its account's last Entra sign-in or GUI roll gave.
+
 Renewal is refused outright (403) for any credential with no `auth_time`: a personal access token (which already carries its own lifetime), the break-glass bootstrap token, an assistant run's delegated token (see [Assistant run tokens](#assistant-run-tokens)), and a device token approved by one of those. A device token approved from an interactive session carries that session's `auth_time` and rolls like it.
 
 Every authorization policy is a scope, defined in src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs (`ControlPlanePolicies`, src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs) and mirrored by the GUI's `hasScope` (gui/src/auth/AuthContext.tsx), which reads the session's own scopes: an action the session's role does not carry is left out of the page rather than offered and refused.
@@ -278,13 +280,27 @@ The control plane's `AllowedTenantIds` is the actual trust boundary on the backe
 
 Any validation failure returns 401 `Invalid identity token`. An OIDC metadata outage (network failure, misconfigured authority) is logged as an outage and fails closed with the same 401; it never falls back to cached-forever keys or unsigned acceptance.
 
-Users are keyed on the immutable `oid` claim, so a UPN rename never duplicates a user. The sign-in name is taken from `preferred_username`, falling back to `email` then `upn`. First sign-in provisions the user just in time with `ControlPlane:AzureAd:DefaultRole` (default `viewer`, least privilege; an admin raises it afterwards). Exchange-specific errors:
+Users are keyed on the immutable `oid` claim, so a UPN rename never duplicates a user. The sign-in name is taken from `preferred_username`, falling back to `email` then `upn`. First sign-in provisions the user just in time, with the role their app roles map to.
+
+### Roles from Entra app roles
+
+An Entra user's role is decided in Entra, by the app roles assigned to them (or to a group they are in) on the app registration's enterprise application, which the ID token carries in its `roles` claim. `ControlPlane:AzureAd:RoleMapping` maps app role values to roles (src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs, `AzureAdOptions.RoleFor`):
+
+| App role value | Role |
+| --- | --- |
+| `SqlFlow.Admin` | `admin` |
+| `SqlFlow.Operator` | `operator` |
+| `SqlFlow.Viewer` | `viewer` |
+
+The highest mapped role wins (admin, then operator, then viewer), and a user with no mapped app role holds `ControlPlane:AzureAd:DefaultRole` (default `viewer`). Configured entries add to these or remap them (`ControlPlane:AzureAd:RoleMapping:<app role value>`: `admin`, `operator` or `viewer`; anything else fails startup validation). The role is applied at every Entra sign-in and at an Entra session's roll that presents a fresh ID token, so a change in Entra takes effect there, and it is not edited in the product: `POST /users/{id}/role` answers 409 `Role comes from Microsoft Entra ID` for an Entra user. A role change is logged with the app roles behind it. Local accounts keep their roles in the product.
+
+Exchange-specific errors:
 
 | Status | Title | Meaning |
 | --- | --- | --- |
 | 403 | `Account is deactivated` | The account exists but an administrator deactivated it |
 | 409 | `Sign-in name already in use` | A different account already uses this sign-in name; an administrator must resolve it |
-| 500 | `Identity is not provisioned` | The configured default role does not exist; bootstrap provisioning has not completed |
+| 500 | `Identity is not provisioned` | The role the sign-in maps to does not exist; bootstrap provisioning has not completed |
 
 Because the Entra token already proved who the caller is, these account-state responses are safe to disclose (unlike local login's generic 401).
 
@@ -297,7 +313,7 @@ The admin surface (src/SqlFlow.ControlPlane/Api/UserEndpoints.cs) requires the `
 | `GET /api/v1/users` | Paged list, filterable by `username`, `role`, `provider`, `active` |
 | `GET /api/v1/users/{id}` | One user |
 | `POST /api/v1/users` | Create a local user (`{ username, password, role, email, displayName }`) |
-| `POST /api/v1/users/{id}/role` | Change role (`{ role }`) |
+| `POST /api/v1/users/{id}/role` | Change a local user's role (`{ role }`) |
 | `POST /api/v1/users/{id}/activate` | Reactivate |
 | `POST /api/v1/users/{id}/deactivate` | Deactivate |
 | `POST /api/v1/users/{id}/password` | Reset a local user's password (`{ password }`) |
@@ -308,10 +324,10 @@ Rules enforced by the endpoints and the store:
 - Local passwords must be at least 12 characters (`UserEndpoints.MinPasswordLength`); shorter ones get 400 `Password too short`. Length is the only composition rule; character-class requirements are deliberately not imposed.
 - There is no user delete. Deactivation is the removal, so run history stays attributable.
 - The last active admin can never be demoted or deactivated; the attempt gets 409 `Last active admin`, so the catalog cannot be administered into a lockout.
-- Setting a password on an SSO account returns 409 `Not a local user`; that credential lives in Entra.
+- Setting a password on an SSO account returns 409 `Not a local user`; that credential lives in Entra. Changing an SSO account's role returns 409 `Role comes from Microsoft Entra ID`; its role is the app role Entra assigns it.
 - Creating a user with an unknown role returns 400 `Unknown role`; a duplicate username returns 409 `Username already in use`.
 
-SSO users never appear via `POST /users`; they are provisioned by their first sign-in and only governed (role, active) here.
+SSO users never appear via `POST /users`; they are provisioned by their first sign-in and only governed (profile, active, removal) here.
 
 Every sign-in, refused sign-in and lockout, personal access token created or revoked, device approved or denied, and user change on this surface is kept in the [access audit](access-audit.md), which an admin reads at `GET /api/v1/access-audit`.
 
@@ -335,7 +351,8 @@ All settings live in the `ControlPlane` configuration section (appsettings or en
 | `ControlPlane:AzureAd:AllowedTenantIds` | none | The Entra tenant(s) whose users may sign in (a list; `__0`, `__1`, ... in env-var form). Setting this and `ClientId` auto-enables SSO. More than one entry requires the app registration itself to be multi-tenant |
 | `ControlPlane:AzureAd:ClientId` | none | The SPA app registration; the required token audience; setting this and `AllowedTenantIds` auto-enables SSO |
 | `ControlPlane:AzureAd:Authority` | `https://login.microsoftonline.com` | The authority host. Override only for sovereign clouds (e.g. `https://login.microsoftonline.us`) |
-| `ControlPlane:AzureAd:DefaultRole` | `viewer` | Role JIT-provisioned Entra users receive |
+| `ControlPlane:AzureAd:DefaultRole` | `viewer` | The role of an Entra user none of whose app roles is mapped |
+| `ControlPlane:AzureAd:RoleMapping:<app role>` | `SqlFlow.Admin` `admin`, `SqlFlow.Operator` `operator`, `SqlFlow.Viewer` `viewer` | Maps an Entra app role value to a role; entries add to the defaults or remap them |
 | `ControlPlane:Bootstrap:ApplyMigrations` | `true` | Whether startup applies pending catalog migrations |
 | `ControlPlane:Bootstrap:AdminUsername` | unset | Initial admin sign-in name; set with the password reference |
 | `ControlPlane:Bootstrap:AdminPasswordReference` | unset | Initial admin password as a `${env:...}` / `${keyvault:...}` reference |

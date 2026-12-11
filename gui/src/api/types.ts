@@ -20,6 +20,8 @@ export interface SessionResponse {
   subject: string;
   role: string;
   scopes: string[];
+  /** Where the account signs in: `local` or `entra`; absent from a control plane that predates it. */
+  provider?: string | null;
 }
 
 export interface TokenResponse {

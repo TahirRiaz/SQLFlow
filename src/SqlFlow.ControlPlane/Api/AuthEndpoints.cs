@@ -20,7 +20,8 @@ namespace SqlFlow.ControlPlane.Api;
 /// <item><c>POST /auth/login</c>: a regular SQLFlow user (username + password held in the catalog).</item>
 /// <item><c>POST /auth/exchange</c>: Azure single sign-on. The SPA signs in against Microsoft Entra ID (MSAL,
 /// auth code + PKCE) and exchanges the Entra ID token for a SQLFlow token; first sign-in provisions the user
-/// just-in-time with the configured default role. Mapped only when Entra is enabled.</item>
+/// just-in-time, and every sign-in gives them the role their Entra app roles map to
+/// (<see cref="AzureAdOptions.RoleMapping"/>). Mapped only when Entra is enabled.</item>
 /// <item><c>POST /auth/token</c>: the break-glass bootstrap secret, mapped only when one is configured.</item>
 /// </list>
 /// Every path issues the same HS256 SQLFlow token, so authorization downstream is identical regardless of how the
@@ -28,7 +29,8 @@ namespace SqlFlow.ControlPlane.Api;
 /// <para>Sessions roll rather than expire under the user: <c>POST /auth/renew</c> trades a live interactive token for
 /// a fresh one, so a token stays short-lived (and a leaked one stays short-lived) while the person behind it stays
 /// signed in for as long as they keep working. Renewal re-reads the account every time, so deactivating a user or
-/// changing their role takes effect at their next roll instead of lingering for the life of an issued token.</para>
+/// changing their role takes effect at their next roll instead of lingering for the life of an issued token; an Entra
+/// user's roll that presents a fresh Entra ID token also takes the role their app roles map to now.</para>
 /// </summary>
 public static class AuthEndpoints
 {
@@ -180,7 +182,8 @@ public static class AuthEndpoints
 
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> ExchangeAsync(
         ExchangeRequest request, CatalogDbContext catalog, TokenIssuer issuer, IExternalTokenValidator validator,
-        IOptions<ControlPlaneOptions> options, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
+        IOptions<ControlPlaneOptions> options, TimeProvider clock, HttpContext httpContext, ILoggerFactory loggerFactory,
+        AccessAudit audit, CancellationToken ct)
     {
         NeverCache(httpContext);
         if (request is null || string.IsNullOrWhiteSpace(request.Token))
@@ -197,12 +200,20 @@ public static class AuthEndpoints
         }
 
         var nowUtc = clock.GetUtcNow().UtcDateTime;
-        var (status, user) = await UserStore.EnsureExternalAsync(
-            catalog, profile, options.Value.AzureAd.DefaultRole, nowUtc, ct).ConfigureAwait(false);
+        var role = options.Value.AzureAd.RoleFor(profile.AppRoles ?? []);
+        var (status, user) = await UserStore.EnsureExternalAsync(catalog, profile, role, nowUtc, ct).ConfigureAwait(false);
         if (status == ExternalSignInStatus.Provisioned)
         {
             await audit.RecordAsync(httpContext, AccessAuditActions.UserCreated, AccessAuditOutcomes.Succeeded, user!.Username,
                 user.Username, AccessAuditMethods.Entra, $"provisioned at the first single sign-on with role {user.Role}").ConfigureAwait(false);
+        }
+        else if (status == ExternalSignInStatus.RoleChanged)
+        {
+            loggerFactory.CreateLogger(typeof(AuthEndpoints)).LogInformation(
+                "Entra user {Username} now holds the role {Role}, which their app roles ({AppRoles}) map to.",
+                user!.Username, role, DescribeAppRoles(profile.AppRoles));
+            await audit.RecordAsync(httpContext, AccessAuditActions.UserRoleChanged, AccessAuditOutcomes.Succeeded, user.Username,
+                user.Username, AccessAuditMethods.Entra, $"role {role} from the Entra app roles {DescribeAppRoles(profile.AppRoles)}").ConfigureAwait(false);
         }
 
         Results<Ok<SessionResponse>, ProblemHttpResult> session = status switch
@@ -219,7 +230,7 @@ public static class AuthEndpoints
             ExternalSignInStatus.DefaultRoleMissing => TypedResults.Problem(
                 statusCode: StatusCodes.Status500InternalServerError,
                 title: "Identity is not provisioned",
-                detail: "The default role for single sign-on users does not exist; bootstrap provisioning has not completed."),
+                detail: $"The role '{role}' this sign-in maps to does not exist; bootstrap provisioning has not completed."),
             _ => await IssueSessionAsync(catalog, issuer, user!, nowUtc, ct).ConfigureAwait(false),
         };
         await audit.SignInAsync(httpContext, session, user?.Username ?? profile.Username, AccessAuditMethods.Entra).ConfigureAwait(false);
@@ -234,10 +245,14 @@ public static class AuthEndpoints
     /// <para>Refused for any credential that must not roll (no <c>auth_time</c>: a personal access token, the
     /// break-glass bootstrap token, an assistant run's delegated token, a device approved by one of those), past the
     /// absolute cap, and for an account that has since been deactivated or had its role withdrawn.</para>
+    /// <para>An Entra user's roll may present a fresh Entra ID token (<see cref="RenewRequest.IdToken"/>, which the GUI
+    /// gets silently from the Microsoft sign-in it holds): it must be valid and the same account's, and the user then
+    /// holds the role their app roles map to now, so a change in Entra takes effect at the roll. Without one the roll
+    /// keeps the role their last Entra sign-in gave them.</para>
     /// </summary>
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> RenewAsync(
-        CatalogDbContext catalog, TokenIssuer issuer, IOptions<ControlPlaneOptions> options, TimeProvider clock,
-        HttpContext httpContext, CancellationToken ct)
+        RenewRequest? request, CatalogDbContext catalog, TokenIssuer issuer, IOptions<ControlPlaneOptions> options,
+        TimeProvider clock, HttpContext httpContext, ILoggerFactory loggerFactory, CancellationToken ct)
     {
         NeverCache(httpContext);
         var principal = httpContext.User;
@@ -281,8 +296,92 @@ public static class AuthEndpoints
                 detail: "This account has been deactivated or removed; sign in again if you believe this is an error.");
         }
 
+        if (user.Provider == UserProviders.Entra && !string.IsNullOrWhiteSpace(request?.IdToken))
+        {
+            var refreshed = await ApplyEntraRoleAsync(
+                request.IdToken, user, catalog, options.Value.AzureAd, httpContext, nowUtc,
+                loggerFactory.CreateLogger(typeof(AuthEndpoints)), ct).ConfigureAwait(false);
+            if (refreshed.Problem is { } problem)
+            {
+                return problem;
+            }
+
+            user = refreshed.User!;
+        }
+
         return await IssueSessionAsync(catalog, issuer, user, nowUtc, ct, authTimeUtc).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// At an Entra user's roll: checks the fresh ID token (valid, and the account's own) and gives the user the role its app
+    /// roles map to, answering the account as it now stands, or the problem that refuses the roll.
+    /// </summary>
+    private static async Task<(CatalogUser? User, ProblemHttpResult? Problem)> ApplyEntraRoleAsync(
+        string idToken, CatalogUser user, CatalogDbContext catalog, AzureAdOptions azureAd, HttpContext httpContext,
+        DateTime nowUtc, ILogger logger, CancellationToken ct)
+    {
+        if (httpContext.RequestServices.GetService<IExternalTokenValidator>() is not { } validator)
+        {
+            return (null, TypedResults.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Microsoft sign-in is off",
+                detail: "This control plane does not sign people in with Microsoft Entra ID, so it cannot read an identity token; renew without one."));
+        }
+
+        var profile = await validator.ValidateAsync(idToken, ct).ConfigureAwait(false);
+        if (profile is null)
+        {
+            return (null, TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Invalid identity token"));
+        }
+
+        if (!string.Equals(profile.ObjectId, user.ExternalObjectId, StringComparison.Ordinal))
+        {
+            return (null, TypedResults.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Another account's identity token",
+                detail: "The identity token is for a different Microsoft account than the session's; sign in again as that account."));
+        }
+
+        var role = azureAd.RoleFor(profile.AppRoles ?? []);
+        var applied = await UserStore.ApplyExternalRoleAsync(catalog, user.Id, profile.ObjectId, role, nowUtc, ct).ConfigureAwait(false);
+        if (applied == UserMutation.UnknownRole)
+        {
+            return (null, TypedResults.Problem(
+                statusCode: StatusCodes.Status500InternalServerError,
+                title: "Identity is not provisioned",
+                detail: $"The role '{role}' this account's app roles map to does not exist; bootstrap provisioning has not completed."));
+        }
+
+        if (applied == UserMutation.NotFound)
+        {
+            return (null, TypedResults.Problem(
+                statusCode: StatusCodes.Status401Unauthorized,
+                title: "Account is no longer active",
+                detail: "This account has been removed; sign in again if you believe this is an error."));
+        }
+
+        if (!string.Equals(user.Role, role, StringComparison.Ordinal))
+        {
+            logger.LogInformation(
+                "Entra user {Username} now holds the role {Role}, which their app roles ({AppRoles}) map to at the session's renewal.",
+                user.Username, role, DescribeAppRoles(profile.AppRoles));
+            await httpContext.RequestServices.GetRequiredService<AccessAudit>().RecordAsync(
+                httpContext, AccessAuditActions.UserRoleChanged, AccessAuditOutcomes.Succeeded, user.Username, user.Username,
+                AccessAuditMethods.Entra, $"role {role} from the Entra app roles {DescribeAppRoles(profile.AppRoles)}, at the session's renewal")
+                .ConfigureAwait(false);
+        }
+
+        var current = await UserStore.FindByIdAsync(catalog, user.Id, ct).ConfigureAwait(false);
+        return current is null
+            ? (null, TypedResults.Problem(
+                statusCode: StatusCodes.Status401Unauthorized,
+                title: "Account is no longer active",
+                detail: "This account has been removed; sign in again if you believe this is an error."))
+            : (current, null);
+    }
+
+    private static string DescribeAppRoles(IReadOnlyList<string>? appRoles)
+        => appRoles is { Count: > 0 } ? string.Join(", ", appRoles) : "none";
 
     /// <summary>Loads the user's role grants and issues the session. Fails closed (403) when the role row is
     /// gone: a user whose role was deleted has no defined scopes and must not get a fallback grant.
@@ -304,7 +403,8 @@ public static class AuthEndpoints
         var scopes = role.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var result = issuer.Issue(user.Username, scopes, nowUtc, user.Role, user.Id, authTimeUtc ?? nowUtc);
         var expiresIn = (int)Math.Max(1, (result.ExpiresUtc - nowUtc).TotalSeconds);
-        return TypedResults.Ok(new SessionResponse(result.Token, "Bearer", expiresIn, user.Username, user.Role, scopes));
+        return TypedResults.Ok(new SessionResponse(
+            result.Token, "Bearer", expiresIn, user.Username, user.Role, scopes, user.Provider));
     }
 
     private static async Task<Results<Ok<TokenResponse>, ProblemHttpResult>> IssueBootstrapAsync(
