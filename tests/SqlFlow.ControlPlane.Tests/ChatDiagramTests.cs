@@ -46,11 +46,12 @@ public sealed class ChatDiagramTests
             .WithServices(services => services.AddSingleton<IAssistantGateway>(gateway));
         using var client = factory.CreateClient();
         var issuer = factory.Services.GetRequiredService<TokenIssuer>();
-        var owner = Guid.NewGuid();
-        var stranger = Guid.NewGuid();
+        // A session acts with its account as the catalog holds it, so the owner and the stranger are accounts there.
+        var owner = await factory.AddAccountAsync("chat-diagram-owner", RoleNames.Operator);
+        var stranger = await factory.AddAccountAsync("chat-diagram-stranger", RoleNames.Operator);
         var nowUtc = DateTime.UtcNow;
-        var session = issuer.Issue("chat-diagram-owner", ["read", "operate"], nowUtc, "Operator", owner, nowUtc).Token;
-        var strangerSession = issuer.Issue("chat-diagram-stranger", ["read", "operate"], nowUtc, "Operator", stranger, nowUtc).Token;
+        var session = issuer.Issue("chat-diagram-owner", ["read", "operate"], nowUtc, RoleNames.Operator, owner, nowUtc).Token;
+        var strangerSession = issuer.Issue("chat-diagram-stranger", ["read", "operate"], nowUtc, RoleNames.Operator, stranger, nowUtc).Token;
         var run = issuer.IssueAssistantDelegation(Caller("chat-diagram-owner", owner), TimeSpan.FromMinutes(4), nowUtc).Token;
         var strangerRun = issuer.IssueAssistantDelegation(Caller("chat-diagram-stranger", stranger), TimeSpan.FromMinutes(4), nowUtc).Token;
         await using var db = CatalogDatabase.Create(cs);
@@ -121,10 +122,10 @@ public sealed class ChatDiagramTests
         await CatalogDatabase.MigrateAsync(cs);
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var owner = Guid.NewGuid();
+        var owner = await factory.AddAccountAsync("chat-diagram-purge", RoleNames.Operator);
         var nowUtc = DateTime.UtcNow;
         var session = factory.Services.GetRequiredService<TokenIssuer>()
-            .Issue("chat-diagram-purge", ["read", "operate"], nowUtc, "Operator", owner, nowUtc).Token;
+            .Issue("chat-diagram-purge", ["read", "operate"], nowUtc, RoleNames.Operator, owner, nowUtc).Token;
         await using var db = CatalogDatabase.Create(cs);
         var conversation = new CatalogChatConversation
         {

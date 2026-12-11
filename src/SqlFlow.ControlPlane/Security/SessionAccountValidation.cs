@@ -32,16 +32,15 @@ public static class SessionAccountValidation
             return;
         }
 
-        var catalog = context.HttpContext.RequestServices.GetRequiredService<CatalogDbContext>();
-        var account = await UserStore.FindActiveAccountAsync(catalog, userId, context.HttpContext.RequestAborted)
-            .ConfigureAwait(false);
-        if (account is null || Narrowed(principal, account) is not { } narrowed)
+        var accounts = context.HttpContext.RequestServices.GetRequiredService<ISessionAccountCheck>();
+        if (await accounts.ActingAsAsync(principal, userId, context.HttpContext.RequestAborted).ConfigureAwait(false)
+            is not { } acting)
         {
             context.Fail(Refusal);
             return;
         }
 
-        context.Principal = narrowed;
+        context.Principal = acting;
     }
 
     /// <summary>
@@ -73,5 +72,30 @@ public static class SessionAccountValidation
 
         return new ClaimsPrincipal(new ClaimsIdentity(
             claims, identity.AuthenticationType, identity.NameClaimType, identity.RoleClaimType));
+    }
+}
+
+/// <summary>
+/// What a user-backed session acts as now (<see cref="SessionAccountValidation"/>): the session narrowed to its account as
+/// the account stands, or null when the account no longer acts. The control plane reads the catalog
+/// (<see cref="CatalogSessionAccountCheck"/>); a host with no catalog to read registers another in its place.
+/// </summary>
+public interface ISessionAccountCheck
+{
+    /// <summary><paramref name="session"/>, which names the account <paramref name="userId"/>, as that account lets it act
+    /// now, or null when the account is removed, deactivated or left with a role that does not exist.</summary>
+    Task<ClaimsPrincipal?> ActingAsAsync(ClaimsPrincipal session, Guid userId, CancellationToken ct);
+}
+
+/// <summary>The control plane's <see cref="ISessionAccountCheck"/>: the account as the catalog holds it
+/// (<see cref="UserStore.FindActiveAccountAsync"/>), the session narrowed to it (<see cref="SessionAccountValidation.Narrowed"/>).</summary>
+public sealed class CatalogSessionAccountCheck(CatalogDbContext catalog) : ISessionAccountCheck
+{
+    /// <inheritdoc />
+    public async Task<ClaimsPrincipal?> ActingAsAsync(ClaimsPrincipal session, Guid userId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var account = await UserStore.FindActiveAccountAsync(catalog, userId, ct).ConfigureAwait(false);
+        return account is null ? null : SessionAccountValidation.Narrowed(session, account);
     }
 }

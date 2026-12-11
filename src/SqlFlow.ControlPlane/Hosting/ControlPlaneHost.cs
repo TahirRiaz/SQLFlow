@@ -411,6 +411,7 @@ public static class ControlPlaneHost
                 // removed, it is refused; demoted, it loses the scopes the new role lacks at its next request.
                 jwt.Events = new JwtBearerEvents { OnTokenValidated = SessionAccountValidation.ApplyAsync };
             });
+        builder.Services.AddScoped<ISessionAccountCheck, CatalogSessionAccountCheck>();
 
         builder.Services.AddAuthorization(authz =>
         {

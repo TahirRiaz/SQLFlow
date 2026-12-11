@@ -60,11 +60,13 @@ public sealed class ConfirmQuestionApiTests
         var hash = SemanticExampleHash.Compute(question, sql);
         await using var factory = Enabled(cs);
         using var client = factory.CreateClient();
+        // The run acts for an account the catalog holds, as a chat run's delegation does.
+        var personId = await factory.AddAccountAsync("chat-person", RoleNames.Operator);
         var person = new ClaimsPrincipal(new ClaimsIdentity(
         [
             new Claim(JwtRegisteredClaimNames.Sub, "chat-person"),
-            new Claim("uid", Guid.NewGuid().ToString("D")),
-            new Claim("role", "Operator"),
+            new Claim("uid", personId.ToString("D")),
+            new Claim("role", RoleNames.Operator),
             new Claim("scope", "read operate"),
         ], "test"));
         var delegated = factory.Services.GetRequiredService<TokenIssuer>()

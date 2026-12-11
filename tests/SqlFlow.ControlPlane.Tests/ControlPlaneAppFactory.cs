@@ -1,12 +1,16 @@
 using System.Collections.Concurrent;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Hosting;
+using SqlFlow.ControlPlane.Security;
 using SqlFlow.Core.Hosting;
 
 namespace SqlFlow.ControlPlane.Tests;
@@ -107,6 +111,58 @@ public sealed class ControlPlaneAppFactory : WebApplicationFactory<Program>
         return this;
     }
 
+    /// <summary>The accounts <see cref="AddAccountAsync"/> added, removed when the factory is disposed.</summary>
+    private readonly List<Guid> _accounts = [];
+
+    /// <summary>
+    /// Adds an active local account holding <paramref name="role"/> to the host's catalog and answers its id, for a test
+    /// that mints a session for it: a session acts with its account as the catalog holds it
+    /// (<see cref="SessionAccountValidation"/>), so a token naming an account that is not there is refused. The role must
+    /// exist in the catalog (a host seeds the built-in ones when it starts), and the account is removed when the factory
+    /// is disposed. Needs <see cref="WithCatalog"/>.
+    /// </summary>
+    public async Task<Guid> AddAccountAsync(string username, string role)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentException.ThrowIfNullOrWhiteSpace(role);
+        if (string.Equals(_catalogConnection, PlaceholderConnection, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("An account needs a catalog: call WithCatalog before AddAccountAsync.");
+        }
+
+        var id = Guid.NewGuid();
+        var nowUtc = DateTime.UtcNow;
+        await using var catalog = CatalogDatabase.Create(_catalogConnection);
+        catalog.Users.Add(new CatalogUser
+        {
+            Id = id,
+            Username = $"{username}-{id:N}",
+            Provider = UserProviders.Local,
+            Role = role,
+            Active = true,
+            CreatedUtc = nowUtc,
+            UpdatedUtc = nowUtc,
+        });
+        await catalog.SaveChangesAsync();
+        _accounts.Add(id);
+        return id;
+    }
+
+    /// <summary>Removes the accounts <see cref="AddAccountAsync"/> added, then stops the host.</summary>
+    public override async ValueTask DisposeAsync()
+    {
+        if (_accounts.Count > 0)
+        {
+            var ids = _accounts.ToList();
+            _accounts.Clear();
+            await using var catalog = CatalogDatabase.Create(_catalogConnection);
+            await catalog.Users.Where(u => ids.Contains(u.Id)).ExecuteDeleteAsync();
+        }
+
+        await base.DisposeAsync();
+        GC.SuppressFinalize(this);
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -156,6 +212,14 @@ public sealed class ControlPlaneAppFactory : WebApplicationFactory<Program>
 
         builder.ConfigureTestServices(services =>
         {
+            // A host with no catalog has no account to hold a session to, so it takes a user's token as issued; a test
+            // with a catalog keeps the control plane's own check and mints its sessions for accounts it adds.
+            if (string.Equals(_catalogConnection, PlaceholderConnection, StringComparison.Ordinal))
+            {
+                services.RemoveAll<ISessionAccountCheck>();
+                services.AddSingleton<ISessionAccountCheck, TokenAsIssued>();
+            }
+
             if (_branding is not null)
             {
                 services.RemoveAll<ProductBranding>();
@@ -174,4 +238,11 @@ public sealed class ControlPlaneAppFactory : WebApplicationFactory<Program>
             logging.SetMinimumLevel(LogLevel.Information);
         });
     }
+}
+
+/// <summary>The session check of a host with no catalog: a user's token acts as it was issued.</summary>
+internal sealed class TokenAsIssued : ISessionAccountCheck
+{
+    public Task<ClaimsPrincipal?> ActingAsAsync(ClaimsPrincipal session, Guid userId, CancellationToken ct)
+        => Task.FromResult<ClaimsPrincipal?>(session);
 }
