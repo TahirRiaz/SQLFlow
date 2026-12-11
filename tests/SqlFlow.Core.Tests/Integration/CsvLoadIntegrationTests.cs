@@ -85,6 +85,35 @@ public sealed class CsvLoadIntegrationTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task Load_WritesAFieldIntoTheColumnTheTableSpellsInAnotherCase()
+    {
+        var cs = IntegrationDb.Require();
+        var table = "IT_Case_" + Guid.NewGuid().ToString("N")[..8];
+        await IntegrationDb.DropTableAsync(cs, table);
+
+        try
+        {
+            var first = await IntegrationDb.RealRunner().RunAsync(Flow(cs, Csv("v1.csv", "OrderId,newValue\n1,first\n"), table));
+            Assert.True(first.Status == FlowStatus.Success, first.Error);
+
+            // The schema step compares names ignoring case, so it adds no column for NewValue to a table holding
+            // newValue; SqlBulkCopy matches a destination name case-sensitively, so the load has to name newValue.
+            var second = await IntegrationDb.RealRunner().RunAsync(Flow(cs, Csv("v2.csv", "OrderId,NewValue\n2,second\n"), table));
+
+            Assert.True(second.Status == FlowStatus.Success, second.Error);
+            Assert.Equal(1, second.RowsLoaded);
+            Assert.Equal("newValue", await IntegrationDb.ScalarAsync<string>(cs,
+                $"SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('[{IntegrationDb.Schema}].[{table}]') AND name = 'NewValue'"));
+            Assert.Equal(1, await IntegrationDb.ScalarAsync<long>(cs,
+                $"SELECT COUNT_BIG(*) FROM [{IntegrationDb.Schema}].[{table}] WHERE [newValue] = N'second'"));
+        }
+        finally
+        {
+            await IntegrationDb.DropTableAsync(cs, table);
+        }
+    }
+
+    [SkippableFact]
     public async Task TruncateLoad_ReplacesPriorRows()
     {
         var cs = IntegrationDb.Require();
