@@ -15,7 +15,7 @@
          service advisories CVE-2026-84008 and CVE-2026-70162 (MailKit 5 no longer asks for it). Transitive pinning lifts
          every project to the patched release of the highest line asked for, on the band the Microsoft.Extensions pins
          keep. Drop it once those packages ask for a patched version themselves. -->
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.140.0" />
     <PackageVersion Include="GenericParsing.Standard" Version="1.4.1" />
     <PackageVersion Include="ExcelDataReader" Version="3.9.0" />
@@ -31,7 +31,7 @@
     <!-- The ML health check (SqlFlow.HealthCheck): the same proven pair the legacy engine trained with. -->
     <PackageVersion Include="Microsoft.ML" Version="5.0.1" />
     <PackageVersion Include="Microsoft.ML.AutoML" Version="0.23.1" />
-    <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.13" />
+    <PackageVersion Include="System.Text.Encoding.CodePages" Version="10.0.16" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
     <PackageVersion Include="Azure.Security.KeyVault.Secrets" Version="4.12.0" />
     <PackageVersion Include="Azure.ResourceManager" Version="1.14.0" />
@@ -61,7 +61,7 @@
          OpenID Connect protocol stack for validating Microsoft Entra ID tokens on the /auth/exchange endpoint.
          JwtBearer only declares an OpenIdConnect floor (8.0.1); transitive pinning lifts it to the version below,
          so the whole Microsoft.IdentityModel.* stack resolves to that single version. -->
-    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="10.0.16" />
     <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.23.0" />
     <!-- Cronos: standard-cron parsing with correct time-zone / DST handling, for the control-plane scheduler. -->
     <PackageVersion Include="Cronos" Version="0.13.0" />
@@ -79,16 +79,19 @@
     <!-- The official Anthropic SDK, for the Slack bot's Anthropic provider mode (Claude Messages API
          with the MCP connector calling the same SQLFlow MCP server). -->
     <PackageVersion Include="Anthropic" Version="13.10.0" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
     <!-- IHostedService, which a worker node starts and stops with it (src/SqlFlow.Cli/Hosting/NodeHostedServices.cs). -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.FileSystemGlobbing" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="System.Diagnostics.DiagnosticSource" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.FileSystemGlobbing" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="System.Diagnostics.DiagnosticSource" Version="10.0.16" />
+    <!-- Pinned for every project (transitive pinning): libraries ask for 10.0.3 and 10.0.10, inside the .NET denial of
+         service advisory GHSA-jhxf-6qff-p2jg, which 10.0.16 fixes. -->
+    <PackageVersion Include="System.Text.Json" Version="10.0.16" />
   </ItemGroup>
 
   <!-- Test stack -->
