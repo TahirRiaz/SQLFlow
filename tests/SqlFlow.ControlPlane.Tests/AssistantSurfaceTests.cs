@@ -146,7 +146,45 @@ public sealed class AssistantSurfaceTests
             AppContext.BaseDirectory, "..", "..", "..", "..", "..", "tools", "sqlflow-mcp", "src", "control_plane.rs"));
         Assert.Contains($"pub const SURFACE_HEADER: &str = \"{AssistantScope.HeaderName}\";", source, StringComparison.Ordinal);
         Assert.Contains($"pub const ASSISTANT_SURFACE: &str = \"{AssistantScope.AssistantValue}\";", source, StringComparison.Ordinal);
+        Assert.Contains($"pub const MCP_SURFACE: &str = \"{AssistantScope.McpValue}\";", source, StringComparison.Ordinal);
         Assert.Equal(McpOptions.AssistantSurfaceQuery, $"surface={AssistantScope.AssistantValue}");
+    }
+
+    [Theory]
+    [InlineData(" mcp ", true)]
+    [InlineData("MCP", true)]
+    [InlineData("assistant", false)]
+    [InlineData("mcp,x", false)]
+    public void IsMcp_ReadsTheMarkerTrimmedAndWithoutCase(string value, bool expected)
+    {
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.Headers[AssistantScope.HeaderName] = value;
+        Assert.Equal(expected, AssistantScope.IsMcp(http));
+    }
+
+    [Theory]
+    [InlineData("mcp", false, true)]
+    [InlineData("assistant", false, true)]
+    [InlineData(null, true, true)]
+    [InlineData("gui", true, true)]
+    [InlineData("gui", false, false)]
+    [InlineData(null, false, false)]
+    public void IsAiClient_IsEitherMarker_OrAnAssistantRunsToken(string? marker, bool delegated, bool expected)
+    {
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        if (marker is not null)
+        {
+            http.Request.Headers[AssistantScope.HeaderName] = marker;
+        }
+
+        if (delegated)
+        {
+            http.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim(SqlFlow.ControlPlane.Security.AssistantDelegation.ClaimType, SqlFlow.ControlPlane.Security.AssistantDelegation.ClaimValue)],
+                "Bearer"));
+        }
+
+        Assert.Equal(expected, AssistantScope.IsAiClient(http));
     }
 
     private static ComputeTaskPayload Payload(string operation)

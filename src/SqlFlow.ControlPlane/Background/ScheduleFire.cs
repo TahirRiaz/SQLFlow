@@ -98,7 +98,10 @@ public static class ScheduleFire
     /// <para><paramref name="origin"/> is how the fire started, and every run of the fire records it: the schedule's
     /// clock (the default), its parents' fire, or someone asking (a run-now, an external trigger's request), who is then
     /// recorded as the one that asked. A fire of the schedule's own records the schedule itself
-    /// (<see cref="RunActors.Schedule"/>), so what the runs do is attributed to it rather than to nobody.</para></remarks>
+    /// (<see cref="RunActors.Schedule"/>), so what the runs do is attributed to it rather than to nobody.</para>
+    /// <para>It runs what the schedule defines whoever asked, an AI client included: firing a schedule early is not a
+    /// destructive act of its own, even when a member removes what earlier runs wrote
+    /// (<see cref="Security.DestructiveOperations"/>).</para></remarks>
     public static async Task<FireResult> EnqueueAsync(
         CatalogDbContext catalog, IRunDispatcher dispatcher, YamlDocumentLoader documents, CatalogSchedule schedule,
         DateTime nowUtc, CancellationToken ct, IReadOnlyCollection<string>? batchFilter = null,
@@ -220,5 +223,17 @@ public static class ScheduleFire
         var kind = documents.FindKind(flowKind);
         return kind is not null
                && (schedule.Operation is not { } operation || kind.Operations.Any(o => string.Equals(o.Name, operation, StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// The operation a member of kind <paramref name="flowKind"/> performs when the schedule fires: the schedule's when
+    /// the member takes it (<see cref="TakesKindArguments"/>), otherwise its kind's default; null for a built-in kind and
+    /// a kind that declares no operations. A schedule's preview of its members says it, as the fire runs it.
+    /// </summary>
+    public static FlowKindOperation? PerformedOperation(YamlDocumentLoader documents, CatalogSchedule schedule, string flowKind)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentNullException.ThrowIfNull(schedule);
+        return documents.PerformedOperation(flowKind, TakesKindArguments(documents, schedule, flowKind) ? schedule.Operation : null);
     }
 }

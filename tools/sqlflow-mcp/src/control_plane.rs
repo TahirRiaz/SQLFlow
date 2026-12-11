@@ -23,9 +23,9 @@ tokio::task_local! {
 
     /// The client surface the inbound HTTP request declared through the MCP URL's query
     /// (`?surface=assistant`), scoped by the HTTP dispatch beside `HTTP_BEARER`. While present it is
-    /// sent to the control plane as `SURFACE_HEADER`, which then holds a data-operations task the assistant
-    /// enqueues to the column guards. It narrows and never widens, so honouring the query is safe without
-    /// authentication.
+    /// sent to the control plane as `SURFACE_HEADER` in place of `MCP_SURFACE`, which then holds the call to the
+    /// routes opened to assistant runs and a data-operations task the assistant enqueues to the column guards. It
+    /// narrows and never widens, so honouring the query is safe without authentication.
     pub static HTTP_SURFACE: String;
 }
 
@@ -36,6 +36,12 @@ pub const SURFACE_HEADER: &str = "X-SqlFlow-Surface";
 /// (`AssistantScope.AssistantValue`, `McpOptions.AssistantSurfaceQuery`).
 pub const ASSISTANT_SURFACE: &str = "assistant";
 
+/// The `SURFACE_HEADER` value of every other call this server makes: over stdio, and over HTTP in a session that is not
+/// the assistant surface (`AssistantScope.McpValue`). The control plane refuses such a call a run or route that destroys
+/// or reverses what earlier runs wrote (`DestructiveOperations`), so a model never starts one of its own choosing; a
+/// schedule it fires runs as the schedule defines. The person's credential is otherwise unchanged.
+pub const MCP_SURFACE: &str = "mcp";
+
 /// The MCP URL query parameter naming the GUI chat conversation an assistant session answers in
 /// (`McpOptions.ConversationQueryName`): render_diagram stores what it draws there, for the chat to draw where the
 /// answer places it.
@@ -45,12 +51,11 @@ pub const CONVERSATION_QUERY: &str = "conversation";
 /// conversation's id in place of `{conversation}`.
 pub const CHAT_DIAGRAMS_ROUTE: &str = "/api/v1/chat/conversations/{conversation}/diagrams";
 
-/// Adds the surface header to a control-plane request when the current tool call has one.
+/// Adds the surface header to a control-plane request: the assistant surface when the current tool call is on it, and
+/// `MCP_SURFACE` otherwise. Every call a tool makes carries one, and none is taken from a tool's arguments.
 fn with_surface(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    match HTTP_SURFACE.try_with(|surface| surface.clone()) {
-        Ok(surface) => req.header(SURFACE_HEADER, surface),
-        Err(_) => req,
-    }
+    let surface = HTTP_SURFACE.try_with(|surface| surface.clone()).unwrap_or_else(|_| MCP_SURFACE.to_string());
+    req.header(SURFACE_HEADER, surface)
 }
 
 /// The device-authorization response returned by `POST /api/v1/auth/device`.
@@ -760,15 +765,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_inside_an_assistant_surface_scope_carries_the_marker_and_one_outside_does_not() {
+    fn a_call_inside_an_assistant_surface_scope_carries_its_marker_and_every_other_call_the_mcp_marker() {
         let client = reqwest::Client::new();
         let inside = HTTP_SURFACE.sync_scope(ASSISTANT_SURFACE.to_string(), || {
             with_surface(client.get("http://127.0.0.1:9/api/v1/pipelines")).build().expect("a request")
         });
-        assert_eq!(inside.headers().get(SURFACE_HEADER).and_then(|v| v.to_str().ok()), Some(ASSISTANT_SURFACE));
+        let marked = |request: &reqwest::Request| {
+            request.headers().get_all(SURFACE_HEADER).iter().filter_map(|v| v.to_str().ok().map(str::to_string)).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&inside), [ASSISTANT_SURFACE]);
 
-        let outside = with_surface(client.get("http://127.0.0.1:9/api/v1/pipelines")).build().expect("a request");
-        assert!(outside.headers().get(SURFACE_HEADER).is_none());
+        // Outside the assistant surface (over stdio, or an HTTP session that did not open on it) a call is the MCP
+        // server's own, which the control plane refuses a destructive operation.
+        let outside = with_surface(client.post("http://127.0.0.1:9/api/v1/runs")).build().expect("a request");
+        assert_eq!(marked(&outside), [MCP_SURFACE]);
     }
 
     #[test]

@@ -318,8 +318,8 @@ public static class ScheduleEndpoints
         {
             var kind = documents.FindKind(member.FlowKind);
             var takes = ScheduleFire.TakesKindArguments(documents, schedule, member.FlowKind);
-            var defaultOperation = kind is { Operations.Count: > 0 } ? kind.Operations[0].Name : null;
-            var operation = takes ? schedule.Operation ?? defaultOperation : defaultOperation;
+            var defaultOperation = documents.PerformedOperation(member.FlowKind, operation: null)?.Name;
+            var operation = ScheduleFire.PerformedOperation(documents, schedule, member.FlowKind)?.Name;
 
             // The run the fire queues: the schedule's operation and values for a member that takes them, none otherwise,
             // explained as a run form explains its own and checked as the fire checks it.
@@ -525,7 +525,8 @@ public static class ScheduleEndpoints
         ScheduleFire.FireResult fire;
         try
         {
-            // A run-now is the caller asking, never the schedule firing on its own: its runs record the caller.
+            // A run-now is the caller asking, never the schedule firing on its own: its runs record the caller. It runs what
+            // the schedule defines for anyone who may operate, an AI client too (DestructiveOperations).
             fire = await ScheduleFire
                 .EnqueueAsync(
                     db, dispatcher, documents, schedule, now, ct, filter, backfillWindow,

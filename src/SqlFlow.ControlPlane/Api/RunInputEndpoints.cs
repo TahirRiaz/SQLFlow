@@ -115,7 +115,7 @@ public static class RunExplanation
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentNullException.ThrowIfNull(values);
         var (inputs, problem) = PipelineRunInputs.Describe(documents, flowKind, yaml, relativePath);
-        var performed = operation ?? (documents.FindKind(flowKind) is { Operations.Count: > 0 } kind ? kind.Operations[0].Name : null);
+        var performed = operation ?? documents.PerformedOperation(flowKind, operation: null)?.Name;
         var resolved = inputs.TakesParameters(performed)
             ? RunValueResolution.Explain(inputs, values)
             : values.OrderBy(v => v.Key, StringComparer.Ordinal)

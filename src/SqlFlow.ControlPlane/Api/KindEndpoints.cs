@@ -4,9 +4,10 @@ using SqlFlow.Yaml;
 
 namespace SqlFlow.ControlPlane.Api;
 
-/// <summary>One operation a registered flow kind offers: its name, label, description, and whether it writes the
-/// flow's target.</summary>
-public sealed record FlowKindOperationDto(string Name, string Label, string Description, bool WritesTarget);
+/// <summary>One operation a registered flow kind offers: its name, label, description, whether it writes the flow's
+/// target, and whether it destroys or reverses what earlier runs wrote, which an AI client is refused
+/// (<see cref="SqlFlow.Core.Runs.FlowKindOperation.Destructive"/>).</summary>
+public sealed record FlowKindOperationDto(string Name, string Label, string Description, bool WritesTarget, bool Destructive);
 
 /// <summary>A flow kind a host module registered: its <c>flowType</c>, what it does, the operations a run of it can
 /// perform, and the default operation (the first declared, or null when the kind declares none).</summary>
@@ -33,7 +34,7 @@ public static class KindEndpoints
             .Select(k => new FlowKindDto(
                 k.FlowType,
                 k.Description,
-                k.Operations.Select(o => new FlowKindOperationDto(o.Name, o.Label, o.Description, o.WritesTarget)).ToList(),
+                k.Operations.Select(o => new FlowKindOperationDto(o.Name, o.Label, o.Description, o.WritesTarget, o.Destructive)).ToList(),
                 k.Operations.Count > 0 ? k.Operations[0].Name : null))
             .ToList());
 }

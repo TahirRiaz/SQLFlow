@@ -641,7 +641,9 @@
         "device grant",
         "session renewal",
         "assistant token",
-        "delegation"
+        "delegation",
+        "mcp surface marker",
+        "destructive operation"
       ],
       "related": [
         "concept-control-plane",
@@ -656,6 +658,7 @@
         "src/SqlFlow.ControlPlane/Security/AssistantDelegation.cs",
         "src/SqlFlow.ControlPlane/Security/NodeCredential.cs",
         "src/SqlFlow.ControlPlane/Api/AssistantScope.cs",
+        "src/SqlFlow.ControlPlane/Security/DestructiveOperations.cs",
         "src/SqlFlow.ControlPlane/Security/DeviceCodeStore.cs",
         "src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs",
         "src/SqlFlow.ControlPlane/Api/MeEndpoints.cs",

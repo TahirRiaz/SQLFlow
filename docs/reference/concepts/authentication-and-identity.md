@@ -17,6 +17,8 @@ keywords:
   - session renewal
   - assistant token
   - delegation
+  - mcp surface marker
+  - destructive operation
 related:
   - concept-control-plane
   - guide-deployment
@@ -29,6 +31,7 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Security/AssistantDelegation.cs
   - src/SqlFlow.ControlPlane/Security/NodeCredential.cs
   - src/SqlFlow.ControlPlane/Api/AssistantScope.cs
+  - src/SqlFlow.ControlPlane/Security/DestructiveOperations.cs
   - src/SqlFlow.ControlPlane/Security/DeviceCodeStore.cs
   - src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs
   - src/SqlFlow.ControlPlane/Api/MeEndpoints.cs
@@ -131,6 +134,30 @@ Roles are catalog rows mapping a name to a scope string. `BootstrapProvisioningS
 Because `BootstrapProvisioningService` seeds roles without overwriting existing rows, a catalog first provisioned before `author` existed keeps its old scope string; grant `author` to the `operator` / `admin` roles there (a role scope edit) to enable pull-request authoring.
 
 When a session is issued, the user's role row is loaded and its scopes become the token's `scope` claim. If the role row no longer exists, sign-in fails closed with 403 `Role is not provisioned`; a user whose role was deleted never receives a fallback grant.
+
+## AI clients start nothing destructive
+
+A person's own assistant (an editor's agent, a coding assistant) reaches the control plane through the MCP server with
+the person's own credential, and keeps what that credential allows, with one exception: it does not start an operation
+that destroys or reverses what earlier runs wrote. The MCP server marks every control-plane call it makes with
+`X-SqlFlow-Surface`: `assistant` on the assistant surface, and `mcp` on every other call, over stdio (where an editor runs
+it) and over HTTP. The value comes from how the session was opened, never from a tool's argument, so the model cannot
+drop it. A call carrying either marker, or made with an assistant run's delegated token, is an AI client
+(`AssistantScope.IsAiClient`), and the control plane refuses it, with 403 `Not available to an AI client`
+(`DestructiveOperations`, src/SqlFlow.ControlPlane/Security/DestructiveOperations.cs):
+
+- a run whose operation is one a registered kind declares destructive (`FlowKindOperation.Destructive`), resolved after
+  the kind's default, so a run naming no operation of a kind whose default destroys is refused as one naming it is: a
+  single flow's trigger and every member of a node scope
+  ([control plane, triggering a run](control-plane.md#triggering-backfilling-and-cancelling-runs));
+- any route a module marks as starting a destructive operation (`StartsDestructiveOperation()`), which
+  `AssistantDelegationMiddleware` refuses before the endpoint runs.
+
+The refusal says what was refused and that the person starts it in the GUI or with the `sqlflow` CLI, which send no
+marker. A schedule is never refused, whoever fires it: what its members run, and with which operation, is its definition,
+reviewed where the repository is, and a run-now (`POST /schedules/{id}/run`) decides only when it runs and which batches,
+so an AI client fires a schedule that removes records as a person does. `GET /kinds` lists `destructive` beside
+each operation, and the MCP server's `list_flow_kinds` passes it on, so a model can tell before it asks.
 
 ## Worker credentials the control plane issues
 

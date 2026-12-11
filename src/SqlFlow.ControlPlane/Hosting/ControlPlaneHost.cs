@@ -565,7 +565,8 @@ public static class ControlPlaneHost
         app.UseRateLimiter(); // after authentication so the partition can key on the subject
         app.UseAuthorization();
         // After authorization, so the principal is resolved: refuses an assistant run's delegated token on every endpoint not
-        // explicitly opened to it (default-deny; see AssistantDelegation).
+        // explicitly opened to it (default-deny; see AssistantDelegation), and any AI client on an endpoint that starts a
+        // destructive operation (see DestructiveOperations).
         app.UseMiddleware<AssistantDelegationMiddleware>();
         // Likewise refuses a credential the control plane issued to a worker it started on every route but the node
         // protocol (see NodeCredential).

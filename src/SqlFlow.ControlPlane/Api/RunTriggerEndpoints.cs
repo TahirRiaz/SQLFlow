@@ -46,7 +46,9 @@ public sealed record RunGroupAccepted(Guid GroupId, int MemberCount, string Stat
 /// active pipeline in the catalog) and enqueues the run through the <see cref="IRunDispatcher"/>, returning
 /// <c>202 Accepted</c> with the new run id and a <c>Location</c> pointing at the existing run-detail endpoint.
 /// Triggering a run is privileged, so this is mapped under the "operate" scope (never the read group). The
-/// contract is references-only: no secret is accepted in the request or echoed in the response.
+/// contract is references-only: no secret is accepted in the request or echoed in the response. An AI client (a call an
+/// MCP server marked, an assistant run) is refused with 403 a run whose operation, once its kind's default is resolved,
+/// destroys or reverses what earlier runs wrote (<see cref="Security.DestructiveOperations"/>).
 /// </summary>
 public static class RunTriggerEndpoints
 {
@@ -74,7 +76,7 @@ public static class RunTriggerEndpoints
 
     private static async Task<Results<Accepted<RunTriggerAccepted>, Accepted<RunGroupAccepted>, ProblemHttpResult>> TriggerRunAsync(
         RunTriggerRequest request, CatalogDbContext db, IRunDispatcher dispatcher, SqlFlow.Yaml.YamlDocumentLoader documents,
-        System.Security.Claims.ClaimsPrincipal user, CancellationToken ct)
+        System.Security.Claims.ClaimsPrincipal user, HttpContext http, CancellationToken ct)
     {
         if (request is null)
         {
@@ -111,14 +113,18 @@ public static class RunTriggerEndpoints
         // plane records it with.
         var requestedBy = RequestActor.Of(user);
 
+        // An AI client (a call an MCP server marked, an assistant run) starts no operation that destroys or reverses what
+        // earlier runs wrote; each path checks the operation its runs resolve to, before anything is queued.
+        var refuseDestructive = Security.DestructiveOperations.IsRefusedTo(http);
+
         return scope.Value == RunScope.Flow
-            ? await TriggerSingleFlowAsync(request, db, dispatcher, documents, requestedBy, ct).ConfigureAwait(false)
-            : await TriggerGroupAsync(request, scope.Value, db, dispatcher, documents, requestedBy, ct).ConfigureAwait(false);
+            ? await TriggerSingleFlowAsync(request, db, dispatcher, documents, requestedBy, refuseDestructive, ct).ConfigureAwait(false)
+            : await TriggerGroupAsync(request, scope.Value, db, dispatcher, documents, requestedBy, refuseDestructive, ct).ConfigureAwait(false);
     }
 
     private static async Task<Results<Accepted<RunTriggerAccepted>, Accepted<RunGroupAccepted>, ProblemHttpResult>> TriggerSingleFlowAsync(
         RunTriggerRequest request, CatalogDbContext db, IRunDispatcher dispatcher, SqlFlow.Yaml.YamlDocumentLoader documents,
-        string? requestedBy, CancellationToken ct)
+        string? requestedBy, bool refuseDestructive, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.FlowName))
         {
@@ -197,6 +203,13 @@ public static class RunTriggerEndpoints
                 detail: ex.Message, statusCode: StatusCodes.Status400BadRequest, title: "Invalid run parameters");
         }
 
+        // The operation the run performs once its kind's default is resolved, so a flow whose default destroys is refused
+        // as one naming that operation is.
+        if (refuseDestructive && documents.PerformedOperation(pipeline.Kind, parameters.Operation) is { Destructive: true } destructive)
+        {
+            return Security.DestructiveOperations.Refusal(flowName, destructive);
+        }
+
         var runId = await dispatcher.EnqueueAsync(
             db,
             new RunEnqueueRequest(
@@ -211,7 +224,7 @@ public static class RunTriggerEndpoints
 
     private static async Task<Results<Accepted<RunTriggerAccepted>, Accepted<RunGroupAccepted>, ProblemHttpResult>> TriggerGroupAsync(
         RunTriggerRequest request, RunScope scope, CatalogDbContext db, IRunDispatcher dispatcher,
-        SqlFlow.Yaml.YamlDocumentLoader documents, string? requestedBy, CancellationToken ct)
+        SqlFlow.Yaml.YamlDocumentLoader documents, string? requestedBy, bool refuseDestructive, CancellationToken ct)
     {
         // Kind arguments belong to one flow's kind; a group mixes kinds. A schedule is how a set of flows is given an
         // operation and values, so a group trigger that carries them is refused rather than applied to some members.
@@ -309,6 +322,15 @@ public static class RunTriggerEndpoints
                     statusCode: StatusCodes.Status400BadRequest,
                     title: "Invalid run parameters");
             }
+        }
+
+        // A node scope runs every member's default operation, so a member whose default destroys what earlier runs wrote
+        // refuses the whole group to an AI client, before anything is queued.
+        if (refuseDestructive
+            && Security.DestructiveOperations.FirstDestructive(
+                documents, expansion.Members.Select(m => (m.FlowName, (string?)m.FlowKind, (string?)null))) is { } refused)
+        {
+            return Security.DestructiveOperations.Refusal(refused.FlowName, refused.Operation);
         }
 
         // A node backfill starts its WINDOW at the anchor (the flow the operator picked). Its descendants then

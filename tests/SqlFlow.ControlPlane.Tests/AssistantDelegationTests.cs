@@ -237,6 +237,33 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
         Assert.DoesNotContain(AssistantDelegationMiddleware.DeniedTitle, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("POST", "/api/v1/runs/" + SomeGuid + "/cancel")]
+    [InlineData("POST", "/api/v1/schedules/" + SomeGuid + "/run")]
+    [InlineData("GET", "/api/v1/me/tokens")]
+    public async Task AnyCredential_OnACallAnMcpServerMarkedAsItsOwn_IsNotHeldToTheAssistantsSurface(string method, string path)
+    {
+        // A person's own assistant keeps what the person's token allows: only a destructive operation is refused to it
+        // (DestructiveOperationApiTests), so the mcp marker passes the fence an assistant run is held to.
+        using var client = _factory.CreateClient();
+        var token = Issuer().Issue("editor-user", ["read", "operate"], DateTime.UtcNow, "Operator", Guid.NewGuid(), DateTime.UtcNow).Token;
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), new Uri(path, UriKind.Relative));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Add(AssistantScope.HeaderName, AssistantScope.McpValue);
+        if (method == "POST")
+        {
+            request.Content = JsonContent.Create(new { });
+        }
+
+        using var response = await client.SendAsync(request);
+
+        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(AssistantDelegationMiddleware.DeniedTitle, body, StringComparison.Ordinal);
+        Assert.DoesNotContain(DestructiveOperations.RefusedTitle, body, StringComparison.Ordinal);
+    }
+
     private static async Task<HttpResponseMessage> SendAsync(
         HttpClient client, string token, string method, string path, object? body = null, bool assistant = false)
     {

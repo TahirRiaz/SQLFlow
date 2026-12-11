@@ -832,6 +832,8 @@ export interface FlowKindOperation {
   description: string;
   /** Whether the operation writes to the flow's target, as opposed to planning or reading only. */
   writesTarget: boolean;
+  /** Whether the operation destroys or reverses what earlier runs wrote; an AI client (an MCP server, the assistant) is refused it. */
+  destructive: boolean;
 }
 
 /** A flow kind a host module registers (GET /api/v1/kinds), with the operations its runs perform. */

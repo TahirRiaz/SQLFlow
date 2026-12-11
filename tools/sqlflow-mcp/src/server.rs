@@ -2109,8 +2109,10 @@ proposing ANY flow YAML you authored or edited: run it and fix every finding fir
         description = "The kinds of document this editor knows, for 'which flow kinds are there' and 'what can I \
 write here': flowKinds (the flowType values, SQLFlow's own and a module's), documentKinds (the documents that are not \
 flows, each a documentType or a library file), and runOperations (per kind a host module registers: what a run of it \
-can do, whether that writes to the flow's target, and the operation it does by default, which trigger_run's \
-operation names). Take a kind to list_flow_keys. The kinds answer offline; runOperations needs the control plane."
+can do, whether that writes to the flow's target, whether it is destructive (it destroys or reverses what earlier \
+runs wrote, and trigger_run does not start it, though run_schedule fires a schedule whatever its members do), and \
+the operation it does by default, which trigger_run's operation \
+names). Take a kind to list_flow_keys. The kinds answer offline; runOperations needs the control plane."
     )]
     async fn list_flow_kinds(&self, Parameters(_): Parameters<EmptyInput>) -> String {
         let mut flow_kinds: Vec<String> = sqlflow_lang::census::BUILT_IN_FLOW_TYPES.iter().map(|t| t.to_string()).collect();
@@ -3389,7 +3391,9 @@ there are, so read the last page for how a long run ended. The SQL it executed i
     #[tool(
         description = "(operator action) Fire a schedule now, to test it: its flows run as one group in lineage order, and \
 its cadence does not move. Takes the schedule's id from list_schedules; get_schedule_plan says what it would run. Returns \
-the queued run or group, which list_runs follows. Use it when the person asks to run a schedule."
+the queued run or group, which list_runs follows. Use it when the person asks to run a schedule. It runs whatever the \
+schedule's members do, a removal included: what a schedule runs is its reviewed definition, so firing it is not refused \
+as a destructive trigger_run is."
     )]
     async fn run_schedule(&self, Parameters(i): Parameters<GuidInput>) -> String {
         done(self.cp.post(&format!("/api/v1/schedules/{}/run", i.id), json!({})).await.map(|mut v| {
@@ -3799,7 +3803,10 @@ governance decision, so this needs the 'admin' scope, and it decides nothing."
     #[tool(
         description = "Trigger a run of a flow (requires the 'operate' scope). Returns the queued run id; poll get_run for the outcome. \
 A flow of a kind a host module registers takes that kind's own arguments (operation, values, payload) instead of the \
-built-in overrides (fullLoad, the backfill window, filePattern), which it refuses."
+built-in overrides (fullLoad, the backfill window, filePattern), which it refuses. An operation that destroys or \
+reverses what earlier runs wrote (list_flow_kinds marks it destructive) is refused through this server, and so is a \
+run naming no operation of a flow whose default operation is one: never try it, tell the person to run it in the GUI \
+or with the sqlflow CLI."
     )]
     async fn trigger_run(&self, Parameters(i): Parameters<TriggerRunInput>) -> String {
         let mut body = json!({
@@ -4780,7 +4787,8 @@ pub(crate) fn bearer_token(headers: &http::HeaderMap) -> Option<String> {
 
 /// The client surface an inbound HTTP request declares through the MCP URL's query, when it is the
 /// assistant (`surface=assistant`, `McpOptions.AssistantSurfaceQuery`). Any other value is ignored
-/// rather than forwarded, so only the one surface the control plane understands is ever sent.
+/// rather than forwarded, so a call outside the assistant surface carries the server's own marker
+/// (`control_plane::MCP_SURFACE`) whatever the address says.
 pub(crate) fn request_surface(query: Option<&str>) -> Option<String> {
     query?.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
@@ -5515,9 +5523,11 @@ const ESTATE_GUIDE: &str = "\
 const ANSWER_RULES: &str = "\
 - A message may carry images (a screenshot of an error, a flow YAML): read them, then answer with the tools as
   usual, looking up the run, table or flow they name rather than answering from the picture alone.
-- A tool that answers that this caller may not do something (403, \"not available to an assistant run\") is the
-  control plane's decision about the caller: say so in one line and link the GUI page where a person can do it (a
-  run's page to cancel it, the schedules page to trigger one). Never try another way round it.
+- A tool that answers that this caller may not do something (403, \"not available to an assistant run\" or \"to an AI
+  client\") is the control plane's decision about the caller: say so in one line and link the GUI page where a person
+  can do it (a run's page to cancel it, the schedules page to trigger one). Never try another way round it, the
+  sqlflow command line included: an operation that destroys or reverses what earlier runs wrote is the person's to
+  start.
 - Keep answers tight: lead with the finding, then only the detail the reader needs.";
 
 /// The sentence that sends a stale warehouse dimension to analyze_warehouse_health, said only while the host offers it.

@@ -153,12 +153,14 @@ async fn answer(req: hyper::Request<Incoming>) -> Result<hyper::Response<Full<By
             "runId": "run-queued",
             "status": "queued",
             "received": String::from_utf8_lossy(&sent),
+            "seenSurface": surface,
         }),
         ("GET", "/api/v1/probes") => json!([{
             "probeId": "wells a",
             "runId": "run-1",
             "seenAuthorization": authorization,
             "seenUserAgent": agent,
+            "seenSurface": surface,
         }]),
         ("POST", "/api/v1/probes/run") => json!({ "taskId": "task-1", "status": "queued" }),
         ("GET", "/api/v1/datasources/tasks/task-1") => json!({
@@ -549,6 +551,49 @@ async fn a_run_of_a_registered_kind_carries_the_kinds_own_arguments() {
         .call("trigger_run", json!({ "repoId": "repo-1", "flowName": "wells_probe", "payload": ["a"] }))
         .await;
     assert!(refused.starts_with("Error: payload is a JSON object"), "{refused}");
+}
+
+/// Every control-plane call a tool makes carries the surface its session opened on, which the control plane fences: the
+/// assistant's when the MCP address names it, and the server's own (`mcp`) otherwise, over stdio and over HTTP, whatever
+/// else the address says. The control plane refuses the latter an operation that destroys what earlier runs wrote, so a
+/// run a model triggers through a person's own assistant carries it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_call_carries_the_surface_its_session_opened_on() {
+    use sqlflow_mcp::control_plane::{ASSISTANT_SURFACE, MCP_SURFACE};
+
+    let estate = start_control_plane().await;
+    let server = probe_host().server(control_plane(&estate, None), "", true).expect("the probe host composes");
+    let (url, _stop) = start_http(server).await;
+    let surface_of = |answer: &str| -> Value {
+        let answer: Value = serde_json::from_str(answer).unwrap_or_else(|e| panic!("{e}: {answer}"));
+        answer.get(0).unwrap_or(&answer)["seenSurface"].clone()
+    };
+
+    let (mut plain, _) = HttpSession::open(&url, "caller-a").await;
+    assert_eq!(surface_of(&plain.call("list_probes", json!({})).await), json!(MCP_SURFACE));
+    let run = plain.call("trigger_run", json!({ "repoId": "repo-1", "flowName": "wells_removal" })).await;
+    assert_eq!(surface_of(&run), json!(MCP_SURFACE));
+
+    // An address naming another surface than the assistant's is not taken at its word.
+    let (mut other, _) = HttpSession::open(&format!("{url}?surface=gui"), "caller-b").await;
+    assert_eq!(surface_of(&other.call("list_probes", json!({})).await), json!(MCP_SURFACE));
+
+    let (mut assistant, _) = HttpSession::open(&format!("{url}?surface=assistant"), "caller-c").await;
+    assert_eq!(surface_of(&assistant.call("list_probes", json!({})).await), json!(ASSISTANT_SURFACE));
+
+    // Over stdio, as an editor's agent runs the server on the person's machine with the person's own sign-in.
+    let stdio = probe_host()
+        .server(control_plane(&estate, Some("stored-sign-in")), "", false)
+        .expect("the probe host composes");
+    let (mut session, _) = open_stdio(stdio).await;
+    let (probes, failed) = session.call("list_probes", json!({})).await;
+    assert!(!failed, "{probes}");
+    assert_eq!(surface_of(&probes), json!(MCP_SURFACE));
+    let (run, failed) = session
+        .call("trigger_run", json!({ "repoId": "repo-1", "flowName": "wells_removal", "operation": "remove" }))
+        .await;
+    assert!(!failed, "{run}");
+    assert_eq!(surface_of(&run), json!(MCP_SURFACE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
