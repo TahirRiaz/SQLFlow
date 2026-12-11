@@ -36,6 +36,21 @@ public static class NodeCredential
         return user.HasClaim(ClaimType, ClaimValue);
     }
 
+    /// <summary>
+    /// Whether <paramref name="user"/> carries the node scope and no other: the fleet's node token (the personal access
+    /// token <c>Bootstrap:NodeTokenReference</c> names, owned by the initial admin but capped to <c>node</c>), a node-only
+    /// token an admin minted, or a bootstrap token that asked for <c>node</c> alone. Such a token is fleet traffic and
+    /// reaches the node protocol only (<see cref="NodeCredentialMiddleware"/>). Unlike a worker's issued credential it is
+    /// bound to no node, since one fleet token serves every node; a token mixing <c>node</c> with other scopes is a
+    /// person's or a tool's and is not fenced.
+    /// </summary>
+    public static bool CarriesNodeScopeAlone(ClaimsPrincipal user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        var scopes = ControlPlaneScopes.Of(user);
+        return scopes.Count == 1 && string.Equals(scopes[0], NodeProtocol.Scope, StringComparison.Ordinal);
+    }
+
     /// <summary>The node a worker's credential is bound to, or null for any other principal. A worker's credential with no
     /// node claim is bound to no node at all, so it matches none.</summary>
     public static string? BoundNode(ClaimsPrincipal user)
@@ -79,10 +94,10 @@ public static class NodeCredential
         => Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: DeniedTitle, detail: detail);
 }
 
-/// <summary>Refuses a worker's issued credential on every route outside the node protocol (<c>/api/v1/node</c>), and on
-/// the node protocol when its node header names any other node than the one it was issued for. Runs before authorization,
-/// once authentication has resolved the principal, so the refusal says why rather than naming a missing scope; every other
-/// request passes straight through.</summary>
+/// <summary>Refuses a worker's issued credential, and any token carrying the node scope alone, on every route outside the
+/// node protocol (<c>/api/v1/node</c>), and a worker's issued credential on the node protocol when its node header names any
+/// other node than the one it was issued for. Runs before authorization, once authentication has resolved the principal,
+/// so the refusal says why rather than naming a missing scope; every other request passes straight through.</summary>
 public sealed class NodeCredentialMiddleware
 {
     /// <summary>The problem title a refused call answers with.</summary>
@@ -99,10 +114,11 @@ public sealed class NodeCredentialMiddleware
     {
         ArgumentNullException.ThrowIfNull(context);
 
+        string? refusal = null;
+        var onNodeRoutes = context.Request.Path.StartsWithSegments(NodeRoutes);
         if (NodeCredential.BoundNode(context.User) is { } bound)
         {
-            string? refusal = null;
-            if (!context.Request.Path.StartsWithSegments(NodeRoutes))
+            if (!onNodeRoutes)
             {
                 refusal = "A credential the control plane issued to a worker it started speaks the node protocol only.";
             }
@@ -110,13 +126,18 @@ public sealed class NodeCredentialMiddleware
             {
                 refusal = "A worker's credential speaks for the node it was issued for only.";
             }
+        }
+        else if (!onNodeRoutes && NodeCredential.CarriesNodeScopeAlone(context.User))
+        {
+            refusal = $"A token carrying the node scope alone, such as the fleet's node token, speaks the node protocol ({NodeProtocol.RoutePrefix}) only. "
+                + "Sign in, or use a personal access token with the read, operate or author scope, for anything else.";
+        }
 
-            if (refusal is not null)
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await NodeCredential.Denied(refusal).ExecuteAsync(context).ConfigureAwait(false);
-                return;
-            }
+        if (refusal is not null)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await NodeCredential.Denied(refusal).ExecuteAsync(context).ConfigureAwait(false);
+            return;
         }
 
         await _next(context).ConfigureAwait(false);

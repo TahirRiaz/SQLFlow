@@ -290,6 +290,20 @@ public sealed class BootstrapPassTests
                     (issued.Action, issued.Actor, issued.Method));
                 Assert.Contains($"issued; owned by {admin}", issued.Detail, StringComparison.Ordinal);
             }
+
+            // Owned by the admin, it still reaches the node protocol alone: the autoscaler's scale target answers it, and
+            // the read surface, the admin's own account and user administration refuse it.
+            using (var scale = await SendAsync(client, token.Secret, HttpMethod.Get, "/api/v1/node/scale-target", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, scale.StatusCode);
+            }
+
+            foreach (var path in new[] { "/api/v1/runs", "/api/v1/me", "/api/v1/users" })
+            {
+                using var refused = await SendAsync(client, token.Secret, HttpMethod.Get, path, null);
+                Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+                Assert.Contains("node scope alone", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
         }
         finally
         {

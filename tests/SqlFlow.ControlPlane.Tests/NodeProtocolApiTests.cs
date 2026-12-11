@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
 using SqlFlow.ControlPlane.Background;
+using SqlFlow.ControlPlane.Security;
 using SqlFlow.Core.Identity;
 using SqlFlow.Dispatch;
 using SqlFlow.Dispatch.Protocol;
@@ -204,6 +205,45 @@ public sealed class NodeProtocolApiTests
         using var deferred = await client.SendAsync(Authorized(HttpMethod.Post, NodeProtocol.RoutePrefix + "/poll", node, Poll(freeRuns: 1)));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, deferred.StatusCode);
         Assert.Equal("2", deferred.Headers.RetryAfter?.ToString());
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/v1/runs")]
+    [InlineData("GET", "/api/v1/me")]
+    [InlineData("POST", "/api/v1/me/tokens")]
+    [InlineData("POST", "/api/v1/auth/renew")]
+    [InlineData("POST", "/api/v1/runs")]
+    [InlineData("GET", "/api/v1/users")]
+    public async Task ATokenCarryingTheNodeScopeAlone_IsRefusedEverywhereButTheNodeProtocol(string method, string path)
+    {
+        // The fleet's node token is an admin's personal access token capped to node: whatever its owner's role holds, it is
+        // fleet traffic and speaks the node protocol alone, with an answer that says so.
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        var node = await IssueTokenAsync(client, ["node"]);
+
+        using var response = await client.SendAsync(Authorized(new HttpMethod(method), path, node, method == "POST" ? new { } : null));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(NodeCredentialMiddleware.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("node scope alone", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ATokenMixingTheNodeScopeWithOthers_IsNotFenced()
+    {
+        // A token that carries node beside other scopes is a person's or a tool's, which the policies judge as usual: the
+        // read surface answers it, and the node protocol does too.
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        var mixed = await IssueTokenAsync(client, ["read", "node"]);
+
+        using var me = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/me", mixed));
+        using var poll = await client.SendAsync(Authorized(HttpMethod.Post, NodeProtocol.RoutePrefix + "/poll", mixed, Poll(freeRuns: 1)));
+
+        Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, poll.StatusCode);
     }
 
     [Fact]

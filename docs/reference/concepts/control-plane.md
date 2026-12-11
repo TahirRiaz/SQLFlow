@@ -110,7 +110,7 @@ Six authorization policies gate the surface, each driven by the space-delimited 
 | `trigger-requests` | `scope` claim contains `operate`, or the caller is an external trigger's credential |
 | `node` | `scope` claim contains `node`; the node protocol under `/api/v1/node` only |
 
-A role grants its scopes: `viewer` holds `read`, `operator` `read operate author`, and `admin` all of them and `node`. A caller refused for a missing scope gets 403 `Scope required`, naming the scope the route needs and the ones it carries. The `node` scope is fleet traffic, not a person's session: it is carried by the personal access token a compute node presents, and the built-in `admin` role holds it so an admin can mint one.
+A role grants its scopes: `viewer` holds `read`, `operator` `read operate author`, and `admin` all of them and `node`. A caller refused for a missing scope gets 403 `Scope required`, naming the scope the route needs and the ones it carries. The `node` scope is fleet traffic, not a person's session: it is carried by the personal access token a compute node presents, and the built-in `admin` role holds it so an admin can mint one. A token whose scopes are `node` alone, the configured node token among them, reaches the node protocol and nothing else ([worker credentials](authentication-and-identity.md#worker-credentials-the-control-plane-issues)).
 
 The sign-in surface under `/api/v1/auth` maps `GET /auth/providers` and `POST /auth/login` always, `POST /auth/exchange` only when `AzureAd:Enabled` is true, and the break-glass `POST /auth/token` only when `Jwt:BootstrapSecret` is set. See ./authentication-and-identity.md for token issuance, local users, and Entra SSO.
 
