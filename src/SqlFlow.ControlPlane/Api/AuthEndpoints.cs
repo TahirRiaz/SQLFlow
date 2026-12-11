@@ -162,7 +162,7 @@ public static class AuthEndpoints
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogWarning(ex, "Password rehash for user {UserId} failed; the existing hash remains valid.", user!.Id);
+                logger.LogWarning("Password rehash for user {UserId} failed; the existing hash remains valid: {Failure}", user!.Id, RedactedFailure.Describe(ex));
             }
         }
 

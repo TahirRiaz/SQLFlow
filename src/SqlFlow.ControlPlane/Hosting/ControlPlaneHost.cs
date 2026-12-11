@@ -427,7 +427,7 @@ public static class ControlPlaneHost
 
         // ---- Cross-cutting: problem details, OpenAPI, compression, health, rate limiting, CORS -----------------------
         builder.Services.AddProblemDetails();
-        builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+        builder.Services.AddGlobalExceptionHandler();
         // A branded host's OpenAPI document is titled with its product name and described by its lockup; SQLFlow's own
         // keeps the framework's title.
         builder.Services.AddOpenApi(openApi => openApi.AddDocumentTransformer((document, context, _) =>

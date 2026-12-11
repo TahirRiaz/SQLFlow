@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
+using SqlFlow.Catalog;
 using SqlFlow.Core;
 using SqlFlow.Core.Secrets;
 
@@ -8,8 +9,10 @@ namespace SqlFlow.ControlPlane.Infrastructure;
 /// <summary>
 /// The single place every unhandled exception is turned into an RFC 7807 ProblemDetails response. A
 /// <see cref="SqlFlowException"/> (a validation/usage error) becomes a 400 with a redacted message; anything
-/// else becomes a 500 whose body never leaks internals (the message is logged, with the correlation id, server
-/// side only). All messages are run through <see cref="SecretHygiene.RedactedMessage(Exception)"/> first.
+/// else becomes a 500 whose body never leaks internals: the failure is logged with the correlation id, server side
+/// only, as <see cref="RedactedFailure.Describe"/> writes it (the redacted message chain, each exception's type and
+/// redacted stack, a SQL error's number, state and client connection id), never as the exception object, whose text
+/// a logger would write unredacted. All messages are run through <see cref="SecretHygiene.RedactedMessage(Exception)"/> first.
 /// </summary>
 public sealed class GlobalExceptionHandler : IExceptionHandler
 {
@@ -55,7 +58,7 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         }
         else
         {
-            _logger.LogError(exception, "Request {CorrelationId} failed: {Message}", correlationId, redacted);
+            _logger.LogError("Request {CorrelationId} failed: {Failure}", correlationId, RedactedFailure.Describe(exception));
         }
 
         httpContext.Response.StatusCode = status;
@@ -78,5 +81,27 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
                 Extensions = { ["correlationId"] = correlationId },
             },
         }).ConfigureAwait(false);
+    }
+}
+
+/// <summary>Registers <see cref="GlobalExceptionHandler"/> as the one report of an unhandled exception.</summary>
+public static class GlobalExceptionHandlerRegistration
+{
+    /// <summary>
+    /// The category the exception handler middleware reports an unhandled exception under, before it asks a handler.
+    /// </summary>
+    public const string MiddlewareCategory = "Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware";
+
+    /// <summary>
+    /// Adds <see cref="GlobalExceptionHandler"/>, and silences the exception handler middleware's own report of the same
+    /// exception: it hands the logger the exception object, whose text a logger writes unredacted, while the handler
+    /// logs every exception it answers redacted, with its correlation id.
+    /// </summary>
+    public static IServiceCollection AddGlobalExceptionHandler(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddExceptionHandler<GlobalExceptionHandler>();
+        services.Configure<LoggerFilterOptions>(options => options.AddFilter(MiddlewareCategory, LogLevel.None));
+        return services;
     }
 }

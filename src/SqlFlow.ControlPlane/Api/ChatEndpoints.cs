@@ -567,7 +567,7 @@ public static class ChatEndpoints
             // the browser would see a stream that stopped after the conversation event and render an
             // answer that never came, with nothing in the log to explain it. An error event says what
             // happened, and the partial text survives exactly as a user-stopped answer does.
-            logger.LogError(ex, "Chat answer failed for conversation {ConversationId}", conversation.Id);
+            logger.LogError("Chat answer failed for conversation {ConversationId}: {Failure}", conversation.Id, RedactedFailure.Describe(ex));
             if (streamedText.Length > 0)
             {
                 await PersistAssistantMessageAsync(

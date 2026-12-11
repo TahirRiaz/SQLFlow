@@ -34,6 +34,8 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Program.cs
   - src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs
   - src/SqlFlow.ControlPlane/Infrastructure/CatalogConnectionProvider.cs
+  - src/SqlFlow.ControlPlane/Infrastructure/GlobalExceptionHandler.cs
+  - src/SqlFlow.Catalog/RedactedFailure.cs
   - src/SqlFlow.ControlPlane/Infrastructure/FixedWindowLimiter.cs
   - src/SqlFlow.ControlPlane/Infrastructure/RateLimitRejection.cs
   - gui/src/api/rateLimit.ts
@@ -84,7 +86,7 @@ It exists so that a team has one place to observe the estate (repos, pipelines, 
 - The catalog is read through a pooled `CatalogDbContext` with `NoTracking` query behavior and `EnableRetryOnFailure`. A unit of catalog work that must be serializable runs through `CatalogTransaction`, which hands its connection back to the pool at READ COMMITTED (`PooledIsolation`, src/SqlFlow.Catalog/PooledIsolation.cs): SQL Server keeps a session's isolation level when the pool lends the connection again, so the next read on it would otherwise be serializable too, take range locks, and be chosen as a deadlock victim by the writers it blocks. A host module running its own unit at SERIALIZABLE or REPEATABLE READ uses the same helper.
 - Background services host bootstrap provisioning (`BootstrapProvisioningService`), the dispatcher (`DispatchService`), the in-process node (`RunExecutionWorker`, only when `Worker:Enabled` is true), the schedule scanner (`SchedulerService`), and the managed git sync (`RepoSyncService`).
 - The run queue lives in this process: the trigger endpoint journals a `queued` row through `IRunDispatcher` and tells the in-memory dispatcher, which hands work to nodes that poll for it and journals every placement with plain conditional updates (see "The dispatcher" below). Runs survive a restart (the dispatcher rebuilds from the journal) and are visible to the read API from the moment they are queued.
-- Every response passes through `CorrelationIdMiddleware`, and errors are surfaced as RFC problem details (`AddProblemDetails` plus a `GlobalExceptionHandler`).
+- Every response passes through `CorrelationIdMiddleware`, and errors are surfaced as RFC problem details (`AddProblemDetails` plus a `GlobalExceptionHandler`). A 500 answers with the correlation id alone and logs the failure server side as `RedactedFailure.Describe` writes it (src/SqlFlow.Catalog/RedactedFailure.cs): the redacted message of the whole inner chain, each exception's type and redacted stack, and a `SqlException`'s error number, state and client connection id. The exception object itself is never handed to the logger, whose text would quote every message unredacted, and the exception handler middleware's own report of the same exception (category `Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware`) is filtered out for the same reason (`AddGlobalExceptionHandler`).
   A request whose client went away is not an error: whatever it throws from then on (a database provider can report its cancelled command as an error of its own, as SqlClient's "Operation cancelled by user" does) ends as a cancellation (`ClientAbortMiddleware`), logged at debug and answered 499.
 - OpenAPI is mapped at `/openapi/v1.json` via `MapOpenApi()`.
 

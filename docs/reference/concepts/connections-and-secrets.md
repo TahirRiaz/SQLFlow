@@ -41,6 +41,8 @@ sourceRefs:
   - src/SqlFlow.Execution/DocumentExecutor.cs
   - src/SqlFlow.Core/Secrets/EnvSecretProvider.cs
   - src/SqlFlow.Core/Secrets/SecretHygiene.cs
+  - src/SqlFlow.Core/Secrets/RedactionScope.cs
+  - src/SqlFlow.Catalog/RedactedFailure.cs
   - src/SqlFlow.Core/Secrets/LocalEnvFile.cs
   - src/SqlFlow.Core/Engine/FlowRunner.cs
   - src/SqlFlow.Azure/AzureAuth.cs
@@ -211,7 +213,17 @@ WARN  <file>: connection '<name>' embeds a credential in the document. Files und
 
 CLI flags that take a connection reference warn too: `sqlflow db --db`, `sqlflow healthcheck --source`, `sqlflow detect-unique-key --source`, `sqlflow runs cancel --db` (the direct-catalog break-glass route), and `sqlflow user reset-password --db` each print a warning when the flag value embeds a credential, because a literal on the command line lands in shell history. The warnings recommend the canonical variable (`${env:SQLFLOW_CATALOG_DB}` or `${env:SQLFLOW_SOURCE}`), an explicit `${env:NAME}` or `${keyvault:vault/secret}` reference, and the git-ignored `.sqlflow/env` file for local values.
 
-`SecretHygiene.RedactedMessage` collapses each secret keyword's value (up to the next `;` or the end of the string) to `[redacted]` in any message that may quote external input, for example an exception wrapping a connection string, and every GitHub token as well (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_` tokens, the stateless installation token format included). The CLI applies it to error paths in `sqlflow db`, the catalog run write-back, and other verbs, so third-party error text never leaks a credential into a report or log.
+`SecretHygiene.RedactedMessage` replaces with `[redacted]`, in any message that may quote external input (an exception wrapping a connection string, a git host's or an HTTP service's answer) and in any document stored where a credential must not rest (a flow's YAML, a module's SQL, a definition's JSON):
+
+- each secret keyword's value, up to the next `;` or the end of its line, so a multi-line text keeps every line after the keyword's own;
+- every GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_` tokens, the stateless installation token format included);
+- the credential of an `Authorization` or `Proxy-Authorization` header quoted with its scheme (`Basic`, `Bearer`, `Digest`, `Negotiate`, `NTLM`, `SharedKey`, `SharedAccessSignature`, `token`);
+- a bearer value that looks like a token (eight characters or more with a digit or one of `. _ ~ + / =`, or twenty or more), so prose such as "the Bearer scheme" keeps its words;
+- the user name and password of a URL (`https://user:password@host`);
+- a signed URL's signature and signer: Azure's `sig` with `sv`, `se`, `sp` and `sr`; S3's `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token` and `AWSAccessKeyId`; Google Cloud Storage's `X-Goog-Signature`, `X-Goog-Credential` and `GoogleAccessId`; and any other parameter named as a secret (`api_key`, `access_token`, `client_secret`) in a query string or a form;
+- the text value of a JSON field named as a secret (`SecretHygiene.IsSecretName`: a password, a secret, a token, an assertion, a signature, an authorization or cookie, or a key such as an API or storage account key).
+
+A `${...}` reference outside a connection string's keyword is kept, since it names a secret and is not one, and a `name=value` pair outside a query string or a form is left alone unless its name is a cloud signing parameter, so a statement comparing a column named like a secret (`WHERE u.token=@token`) keeps its text. `SecretHygiene.RedactCredentials` applies the same patterns with a marker of the caller's choosing; read as a `RedactionScope.Message` it redacts every pair named as a credential wherever it stands, references included. The CLI applies `RedactedMessage` to error paths in `sqlflow db`, the catalog run write-back, and other verbs, so third-party error text never leaks a credential into a report or log; a failure logged with its stack goes through `RedactedFailure.Describe` (src/SqlFlow.Catalog/RedactedFailure.cs), which redacts the message chain and every stack.
 
 Source-control documents (`flowType: scm`) go further than a warning: `repository.secret` and `repository.username` must each be a whole `${...}` reference; a literal fails validation (src/SqlFlow.Yaml/YamlSourceControlFlowLoader.cs):
 

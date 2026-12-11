@@ -188,7 +188,7 @@ public static class SourceDiscoverEndpoints
         {
             // The terminal line is best-effort; the age sweep and the next discover's pruning reclaim a dangling
             // activity. Log rather than mask the original fault this catch sits inside.
-            logger.LogWarning(ex, "Could not write the discover trace's terminal failure line.");
+            logger.LogWarning("Could not write the discover trace's terminal failure line: {Failure}", RedactedFailure.Describe(ex));
         }
     }
 
@@ -206,7 +206,7 @@ public static class SourceDiscoverEndpoints
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Retention is housekeeping, not part of the discover's contract: a sweep failure must not fail the scan.
-            logger.LogWarning(ex, "Could not prune expired discover traces.");
+            logger.LogWarning("Could not prune expired discover traces: {Failure}", RedactedFailure.Describe(ex));
         }
     }
 

@@ -43,7 +43,30 @@ public sealed class ClientAbortMiddlewareTests
         Assert.Equal(StatusCodes.Status500InternalServerError, served.Status);
         Assert.Contains(served.Lines, line => line.StartsWith($"[Error] {typeof(GlobalExceptionHandler).FullName}: Request ", StringComparison.Ordinal)
             && line.Contains("failed: A severe error occurred on the current command.", StringComparison.Ordinal));
-        Assert.DoesNotContain(served.Lines, line => line.Contains(typeof(ClientAbortMiddleware).FullName!, StringComparison.Ordinal));
+        Assert.DoesNotContain(served.Lines, line => LoggedBy(line, typeof(ClientAbortMiddleware).FullName!));
+    }
+
+    [Fact]
+    public async Task A_failure_is_logged_redacted_with_its_types_and_stack_never_as_the_exception_object()
+    {
+        var served = await ServeAsync(_ => throw new InvalidOperationException(
+            "The catalog could not be opened with Server=db;Password=hunter2;Encrypt=True",
+            new HttpRequestException("GET https://store.example.org/c/a.csv?sv=2024-05-04&sig=c2lnbmF0dXJl%3D failed with Bearer eyJhbGciOiJIUzI1NiJ9.e30.c2ln")));
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, served.Status);
+        var line = Assert.Single(served.Lines, line => line.StartsWith($"[Error] {typeof(GlobalExceptionHandler).FullName}: Request ", StringComparison.Ordinal));
+        Assert.Contains("failed: The catalog could not be opened with Server=db;Password=[redacted];Encrypt=True -> GET https://store.example.org/c/a.csv?sv=[redacted]&sig=[redacted] failed with Bearer [redacted]", line, StringComparison.Ordinal);
+        Assert.Contains("System.InvalidOperationException", line, StringComparison.Ordinal);
+        Assert.Contains(" ---> System.Net.Http.HttpRequestException", line, StringComparison.Ordinal);
+        Assert.Contains(nameof(A_failure_is_logged_redacted_with_its_types_and_stack_never_as_the_exception_object), line, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2lnbmF0dXJl", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("eyJhbGciOiJIUzI1NiJ9", line, StringComparison.Ordinal);
+        // The capturing logger appends " | <type>: <message>" for an exception object handed to it: there is none, and the
+        // exception handler middleware's own report of the exception, which would hand it one, is silenced.
+        Assert.DoesNotContain(" | ", line, StringComparison.Ordinal);
+        Assert.DoesNotContain(served.Lines, logged => logged.Contains("hunter2", StringComparison.Ordinal));
+        Assert.DoesNotContain(served.Lines, logged => LoggedBy(logged, GlobalExceptionHandlerRegistration.MiddlewareCategory));
     }
 
     [Fact]
@@ -58,8 +81,11 @@ public sealed class ClientAbortMiddlewareTests
 
         Assert.Equal(StatusCodes.Status499ClientClosedRequest, served.Status);
         Assert.DoesNotContain(served.Lines, IsWarningOrWorse);
-        Assert.DoesNotContain(served.Lines, line => line.Contains(typeof(ClientAbortMiddleware).FullName!, StringComparison.Ordinal));
+        Assert.DoesNotContain(served.Lines, line => LoggedBy(line, typeof(ClientAbortMiddleware).FullName!));
     }
+
+    /// <summary>Whether a captured line was logged under <paramref name="category"/>, not merely naming it (a stack frame does).</summary>
+    private static bool LoggedBy(string line, string category) => line.Contains($"] {category}: ", StringComparison.Ordinal);
 
     private static bool IsWarningOrWorse(string line)
         => line.StartsWith("[Warning]", StringComparison.Ordinal) || line.StartsWith("[Error]", StringComparison.Ordinal)
@@ -73,7 +99,7 @@ public sealed class ClientAbortMiddlewareTests
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders().AddProvider(new CapturingLoggerProvider(lines)).SetMinimumLevel(LogLevel.Debug);
         builder.Services.AddProblemDetails();
-        builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+        builder.Services.AddGlobalExceptionHandler();
 
         await using var app = builder.Build();
         var status = 0;
