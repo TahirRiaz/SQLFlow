@@ -407,6 +407,9 @@ public static class ControlPlaneHost
                     ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     ClockSkew = TimeSpan.FromSeconds(30),
                 };
+                // A user's session acts with the account as it is now, as a personal access token does: deactivated or
+                // removed, it is refused; demoted, it loses the scopes the new role lacks at its next request.
+                jwt.Events = new JwtBearerEvents { OnTokenValidated = SessionAccountValidation.ApplyAsync };
             });
 
         builder.Services.AddAuthorization(authz =>

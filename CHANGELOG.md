@@ -318,6 +318,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   durations too ([How long a run took](docs/reference/concepts/shadow-catalog.md#how-long-a-run-took)).
 
 ### Security
+- **A session acts with its account as it stands, at every request.** Deactivating or deleting a user, or deleting
+  their role, refuses their session, device and assistant tokens at the next request, and a demotion narrows them at
+  once, as for a personal access token, rather than at the session's next renewal
+  ([sessions roll](docs/reference/concepts/authentication-and-identity.md#sessions-roll-they-do-not-expire-under-the-user)).
 - **A token carrying only the node scope reaches the node protocol and nothing else**
   ([authentication and identity](docs/reference/concepts/authentication-and-identity.md#tokens-scopes-and-roles)).
 - **Stored errors and log lines are redacted of bearer and Authorization credentials, URL passwords, signed-URL

@@ -102,7 +102,14 @@ The call is authenticated by the very token it replaces, so there is no second l
 
 - **`auth_time`**: carried unchanged through every roll, so the cap below is measured from the real sign-in and not from the newest token.
 - **`ControlPlane:Jwt:SessionMaxDays`** (default 30): past this, renewal is refused and a real sign-in is the only way back.
-- **A re-read of the account on every roll**: deactivating a user, changing their role, or deleting the role takes effect at their next renewal instead of lingering for the life of an issued token.
+- **A re-read of the account on every roll**: the new token carries the role the account has now and that role's scopes.
+
+Between rolls, every request a user-backed token makes (a sign-in session, a device token, an assistant run's token) is
+held to its account as it stands, as a personal access token's is (src/SqlFlow.ControlPlane/Security/SessionAccountValidation.cs).
+Deactivating or deleting the user, or deleting their role, refuses the token's next request (401 with `The account
+behind this session is no longer active.`); changing the role narrows the token at once to the scopes the new role
+grants, and a promotion waits for the next roll. A token with no user (the bootstrap token, a worker's or an external
+trigger's credential) is taken as issued.
 
 An Entra user's roll may carry a fresh Entra ID token of the same account, `{ "idToken": "..." }`: the control plane validates it as at the exchange, refuses the roll when it does not validate (401 `Invalid identity token`) or belongs to another account (403), and gives the user the role their app roles map to now (see [Roles from Entra app roles](#roles-from-entra-app-roles)). The GUI asks MSAL for one silently before each roll of an Entra session (from the refresh token the tab holds, else from the browser's Microsoft session in a hidden frame); when Microsoft gives none, the roll goes on without it and keeps the role the last sign-in gave. A device token (the MCP server, the CLI) rolls without one, so it holds the role its account's last Entra sign-in or GUI roll gave.
 

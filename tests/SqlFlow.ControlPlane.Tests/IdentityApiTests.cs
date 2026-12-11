@@ -561,6 +561,80 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
     }
 
     [SkippableFact]
+    public async Task ASession_OfAnAccountDeactivatedSinceSignIn_IsRefusedAtItsNextRequest()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"session-off-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Operator);
+            using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
+            using var client = factory.CreateClient();
+            var session = await WaitForLoginAsync(client, username, password);
+            using (var before = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+            }
+
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var user = await UserStore.FindByUsernameAsync(db, username);
+                Assert.Equal(UserMutation.Applied, await UserStore.SetActiveAsync(db, user!.Id, active: false, DateTime.UtcNow));
+            }
+
+            // Not at the session's next renewal, up to AccessTokenMinutes later: at its next request.
+            using var after = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null);
+            Assert.Equal(HttpStatusCode.Unauthorized, after.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task ASession_OfAnAccountDemotedSinceSignIn_LosesTheScopesItsNewRoleLacks()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"session-down-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Operator);
+            using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
+            using var client = factory.CreateClient();
+            var session = await WaitForLoginAsync(client, username, password);
+            using (var before = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null))
+            {
+                var identity = await before.Content.ReadFromJsonAsync<IdentityDto>();
+                Assert.Contains("operate", identity!.Scopes);
+                Assert.Equal(RoleNames.Operator, identity.Role);
+            }
+
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var user = await UserStore.FindByUsernameAsync(db, username);
+                Assert.Equal(UserMutation.Applied, await UserStore.SetRoleAsync(db, user!.Id, RoleNames.Viewer, DateTime.UtcNow));
+            }
+
+            using var after = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null);
+            Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+            var demoted = await after.Content.ReadFromJsonAsync<IdentityDto>();
+            Assert.Equal(["read"], demoted!.Scopes);
+            Assert.Equal(RoleNames.Viewer, demoted.Role);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
     public async Task Exchange_ForADeactivatedUser_Returns403()
     {
         var cs = CatalogTestDb.Require();

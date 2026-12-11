@@ -66,6 +66,9 @@ public enum ExternalSignInStatus
 public sealed record ExternalUserProfile(
     string ObjectId, string Username, string? DisplayName, string? Email, IReadOnlyList<string>? AppRoles = null);
 
+/// <summary>An active account as a session acts for it: its role and the scopes the role grants now.</summary>
+public sealed record ActiveAccount(Guid Id, string Username, string Role, IReadOnlyList<string> RoleScopes);
+
 /// <summary>
 /// Persistence for control-plane users and roles. Stateless like the other catalog stores; password hashing and
 /// token issuance are the control plane's job, this only holds identities, role references, and their lifecycle.
@@ -93,6 +96,28 @@ public static class UserStore
         ArgumentNullException.ThrowIfNull(catalog);
         return await catalog.Users.AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == id, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The account a user-backed session acts for, as it stands now: its name, its role and the scopes that role grants,
+    /// or null when the account is removed, deactivated or holds a role that does not exist. Every request a session
+    /// token makes is held to it, as a personal access token's are (<see cref="AccessTokenStore.FindActiveByHashAsync"/>).
+    /// </summary>
+    public static async Task<ActiveAccount?> FindActiveAccountAsync(
+        CatalogDbContext catalog, Guid id, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        var row = await (
+            from u in catalog.Users.AsNoTracking()
+            where u.Id == id && u.Active
+            join r in catalog.Roles.AsNoTracking() on u.Role equals r.Name
+            select new { u.Username, u.Role, r.Scopes }).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+
+        return row is null
+            ? null
+            : new ActiveAccount(
+                id, row.Username, row.Role,
+                row.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 
     /// <summary>The role row (its scope grants), or null when the role does not exist.</summary>
