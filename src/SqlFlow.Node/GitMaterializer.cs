@@ -2,6 +2,7 @@
 using LibGit2Sharp;
 using LibGit2Sharp.Handlers;
 using SqlFlow.Core.Secrets;
+using SqlFlow.SourceControl;
 using SqlFlow.SourceControl.GitHub;
 
 namespace SqlFlow.Node;
@@ -584,9 +585,15 @@ public sealed class GitMaterializer
     /// <item>the host's <c>SQLFLOW_GIT_TOKEN</c> (with <c>SQLFLOW_GIT_USERNAME</c>), and otherwise to no credential, which
     /// serves a public remote and a local folder.</item>
     /// </list>
+    /// A credential goes to an https remote on a host <see cref="GitCredentialHosts"/> allows, and nowhere else: a source's
+    /// own reference to another remote is refused before its secret is read or its token minted, and the host's token is
+    /// not sent to it, so such a remote is read with no credential, as a public one is.
     /// </summary>
     /// <exception cref="GitHubAppException">The source's GitHub App reference or the host's App configuration cannot be
     /// used, or GitHub refused the App; the message says what to change.</exception>
+    /// <exception cref="GitCredentialHostException">The source's credential would go to a remote that is not https or
+    /// whose host <see cref="GitCredentialHosts.Variable"/> does not allow, or that setting is malformed; the message names
+    /// the host and how to allow it.</exception>
     /// <exception cref="SqlFlowNodeException">The reference resolved to an empty value.</exception>
     public static Task<GitCredentialResolution> ResolveCredentialAsync(
         ISecretResolver resolver, string? credentialReference, string? username, string? remoteUrl, GitAccess access,
@@ -601,11 +608,19 @@ public sealed class GitMaterializer
         ArgumentNullException.ThrowIfNull(environment);
         var permissions = PermissionsFor(access);
 
+        var hosts = GitCredentialHosts.Read(environment);
         if (!string.IsNullOrWhiteSpace(credentialReference))
         {
             var reference = credentialReference.Trim();
             var isApp = GitHubAppReference.IsReference(reference);
             var resolvable = isApp ? GitHubAppReference.ForRemote(reference, remoteUrl, permissions, GitHubAppEnvironment.Read(environment)) : reference;
+
+            // Refused before anything is read or minted: the secret would go to a remote it was not meant for.
+            if (CredentialHostRefusal(reference, remoteUrl, environment) is { } refused)
+            {
+                throw new GitCredentialHostException(refused);
+            }
+
             var secret = await resolver.ResolveAsync(resolvable, ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(secret))
             {
@@ -645,6 +660,14 @@ public sealed class GitMaterializer
         }
 
         var hostToken = environment(HostTokenVariable);
+        if (!string.IsNullOrWhiteSpace(hostToken) && hosts.Refusal(remoteUrl, $"this host's {HostTokenVariable}") is { } withheld)
+        {
+            // A remote on another host is read as a public one: the host's token is for the hosts it is allowed to.
+            return new GitCredentialResolution(
+                null, GitCredentialKind.None, FromHost: false,
+                notInstalled is null ? $"no credential, because {withheld}" : $"no credential, because {notInstalled}, and {withheld}");
+        }
+
         if (!string.IsNullOrWhiteSpace(hostToken))
         {
             var hostUser = environment(HostTokenUsernameVariable);
@@ -680,7 +703,8 @@ public sealed class GitMaterializer
             if (!GitHubAppReference.IsReference(reference))
             {
                 return new GitCredentialPlan(
-                    GitCredentialKind.Reference, FromHost: false, $"the token the source's reference {reference} names", null);
+                    GitCredentialKind.Reference, FromHost: false, $"the token the source's reference {reference} names",
+                    CredentialHostRefusal(reference, remoteUrl, environment));
             }
 
             try
@@ -688,7 +712,8 @@ public sealed class GitMaterializer
                 var completed = GitHubAppReference.ForRemote(reference, remoteUrl, GitHubAppPermissions.ReadContents, GitHubAppEnvironment.Read(environment));
                 return new GitCredentialPlan(
                     GitCredentialKind.GitHubApp, FromHost: false,
-                    $"the GitHub App the source's reference names, with a token for {GitHubAppReference.Narrowing(completed)}", null);
+                    $"the GitHub App the source's reference names, with a token for {GitHubAppReference.Narrowing(completed)}",
+                    CredentialHostRefusal(reference, remoteUrl, environment));
             }
             catch (GitHubAppException ex)
             {
@@ -717,9 +742,78 @@ public sealed class GitMaterializer
                 null);
         }
 
-        return hostToken
-            ? new GitCredentialPlan(GitCredentialKind.HostToken, FromHost: true, $"this host's {HostTokenVariable}", null)
-            : new GitCredentialPlan(GitCredentialKind.None, FromHost: false, "no credential (a public remote)", null);
+        if (!hostToken)
+        {
+            return new GitCredentialPlan(GitCredentialKind.None, FromHost: false, "no credential (a public remote)", null);
+        }
+
+        GitCredentialHosts hosts;
+        try
+        {
+            hosts = GitCredentialHosts.Read(environment);
+        }
+        catch (Exception ex) when (ex is GitHubAppException or GitCredentialHostException)
+        {
+            return new GitCredentialPlan(GitCredentialKind.HostToken, FromHost: true, $"this host's {HostTokenVariable}", ex.Message);
+        }
+
+        return hosts.Refusal(remoteUrl, $"this host's {HostTokenVariable}") is { } withheld
+            ? new GitCredentialPlan(GitCredentialKind.None, FromHost: false, $"no credential, because {withheld}", null)
+            : new GitCredentialPlan(GitCredentialKind.HostToken, FromHost: true, $"this host's {HostTokenVariable}", null);
+    }
+
+    /// <summary>
+    /// Why the credential <paramref name="credentialReference"/> names may not be sent to <paramref name="remoteUrl"/>, or
+    /// null when it may or there is none: the remote must be https on a host <see cref="GitCredentialHosts"/> allows, and a
+    /// <c>${githubapp:...}</c> reference's GitHub API must be on such a host too, since the App's signed token goes there.
+    /// The check a source is registered, discovered and checked with before anything is resolved, and the one every git
+    /// operation makes before it reads the secret. Never throws: a malformed setting is the refusal.
+    /// </summary>
+    public static string? CredentialHostRefusal(string? credentialReference, string? remoteUrl)
+        => CredentialHostRefusal(credentialReference, remoteUrl, Environment.GetEnvironmentVariable);
+
+    internal static string? CredentialHostRefusal(string? credentialReference, string? remoteUrl, Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        if (string.IsNullOrWhiteSpace(credentialReference))
+        {
+            return null;
+        }
+
+        var reference = credentialReference.Trim();
+        GitCredentialHosts hosts;
+        try
+        {
+            hosts = GitCredentialHosts.Read(environment);
+        }
+        catch (Exception ex) when (ex is GitHubAppException or GitCredentialHostException)
+        {
+            return ex.Message;
+        }
+
+        if (!GitHubAppReference.IsReference(reference))
+        {
+            return hosts.Refusal(remoteUrl, $"the token the source's reference {reference} names");
+        }
+
+        if (hosts.Refusal(remoteUrl, $"the GitHub App token the source's reference {reference} names") is { } refused)
+        {
+            return refused;
+        }
+
+        GitHubAppTokenRequest request;
+        try
+        {
+            request = GitHubAppReference.Parse(GitHubAppReference.LocatorOf(reference), GitHubAppEnvironment.Read(environment), requireTarget: false);
+        }
+        catch (GitHubAppException)
+        {
+            // A malformed reference, or a host App that cannot be read, names no GitHub to check; the resolution and the
+            // description that follow report it with what to change.
+            return null;
+        }
+
+        return hosts.ApiRefusal(request.ApiRoot);
     }
 
     private static IReadOnlyDictionary<string, string> PermissionsFor(GitAccess access)
@@ -739,7 +833,7 @@ public sealed class GitMaterializer
                 || message.Contains(" 403", StringComparison.Ordinal)))
         {
             return message + $" (the remote asked for a credential and none was given: name one on the source, install this host's "
-                + $"GitHub App on the repository, or set {HostTokenVariable})";
+                + $"GitHub App on the repository, or set {HostTokenVariable}; a credential goes only to a host {GitCredentialHosts.Variable} allows)";
         }
 
         return message;

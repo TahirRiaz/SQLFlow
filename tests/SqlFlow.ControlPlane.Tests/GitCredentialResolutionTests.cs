@@ -10,6 +10,7 @@ using SqlFlow.Core;
 using SqlFlow.Core.Secrets;
 using SqlFlow.Execution;
 using SqlFlow.Node;
+using SqlFlow.SourceControl;
 using SqlFlow.SourceControl.GitHub;
 using Xunit;
 
@@ -139,17 +140,113 @@ public sealed class GitCredentialResolutionTests : IDisposable
     }
 
     [Theory]
-    [InlineData("https://bitbucket.org/acme/flows.git")]
-    [InlineData("http://github.com/acme/flows.git")]
-    [InlineData("C:\\repos\\flows")]
-    public async Task NoReference_ARemoteTheHostsAppDoesNotServe_TakesTheHostToken_WithoutAskingGitHub(string remote)
+    [InlineData("https://bitbucket.org/acme/flows.git", "bitbucket.org")]
+    [InlineData("C:\\repos\\flows", null)]
+    public async Task NoReference_ARemoteTheHostsAppDoesNotServe_TakesTheHostToken_WithoutAskingGitHub(string remote, string? listed)
     {
         ConfigureHostApp();
         _environment[GitMaterializer.HostTokenVariable] = "host-token-value";
+        if (listed is not null)
+        {
+            _environment[GitCredentialHosts.Variable] = $"git.example.org, {listed}";
+        }
 
         var resolution = await Resolve(null, GitAccess.Read, remote);
 
         Assert.Equal(GitCredentialKind.HostToken, resolution.Kind);
+        Assert.Empty(_requests);
+    }
+
+    [Theory]
+    [InlineData("https://bitbucket.org/acme/flows.git", "this host's SQLFLOW_GIT_TOKEN is not sent to bitbucket.org: a git credential goes only to a host SQLFLOW_GIT_CREDENTIAL_HOSTS allows (github.com)")]
+    [InlineData("http://github.com/acme/flows.git", "this host's SQLFLOW_GIT_TOKEN is not sent to 'http://github.com/acme/flows.git': a git credential travels over https alone")]
+    [InlineData("git@github.com:acme/flows.git", "this host's SQLFLOW_GIT_TOKEN is not sent to 'github.com:acme/flows.git': a git credential travels over https alone")]
+    public async Task NoReference_TheHostTokenGoesToNoOtherHost_NorOverAnythingButHttps_SoTheRemoteIsReadAsAPublicOne(string remote, string why)
+    {
+        _environment[GitMaterializer.HostTokenVariable] = "host-token-value";
+
+        var resolution = await Resolve(null, GitAccess.Read, remote);
+
+        Assert.Null(resolution.Credentials);
+        Assert.Equal(GitCredentialKind.None, resolution.Kind);
+        Assert.StartsWith("no credential, because " + why, resolution.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("host-token-value", resolution.Summary, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://bitbucket.org/acme/flows.git", "is not sent to bitbucket.org: a git credential goes only to a host SQLFLOW_GIT_CREDENTIAL_HOSTS allows (github.com)")]
+    [InlineData("https://github.com.evil.example/acme/flows.git", "is not sent to github.com.evil.example: a git credential goes only to a host SQLFLOW_GIT_CREDENTIAL_HOSTS allows (github.com)")]
+    [InlineData("http://github.com/acme/flows.git", "is not sent to 'http://github.com/acme/flows.git': a git credential travels over https alone")]
+    public async Task ATokenReference_ToAHostTheListLeavesOut_IsRefused_BeforeItsSecretIsRead(string remote, string why)
+    {
+        // The reference names no secret the test holds: reading it would fail differently, so the refusal comes first.
+        var ex = await Assert.ThrowsAsync<GitCredentialHostException>(() => Resolve("${testkey:never-read}", GitAccess.Read, remote));
+
+        Assert.StartsWith("the token the source's reference ${testkey:never-read} names is not sent to ", ex.Message, StringComparison.Ordinal);
+        Assert.Contains(why, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ATokenReference_ToAListedHost_IsUsed_AndTheAppsHostStaysAllowed()
+    {
+        _secrets["source-token"] = "source-token-value";
+        _environment[GitCredentialHosts.Variable] = "Bitbucket.org;git.example.org";
+
+        var bitbucket = await Resolve("${testkey:source-token}", GitAccess.Read, "https://bitbucket.org/acme/flows.git", username: "x-bitbucket-api-token-auth");
+        var github = await Resolve("${testkey:source-token}", GitAccess.Read, "https://www.github.com/acme/flows.git");
+
+        Assert.Equal("source-token-value", bitbucket.Credentials!.Secret);
+        Assert.Equal("source-token-value", github.Credentials!.Secret);
+        Assert.Equal(["github.com", "bitbucket.org", "git.example.org"], GitCredentialHosts.Read(Variable).Hosts);
+    }
+
+    [Fact]
+    public async Task TheAppsHost_IsTheGitHubEnterpriseHostItsApiUrlNames()
+    {
+        _secrets["source-token"] = "source-token-value";
+        _environment[GitHubAppEnvironment.ApiUrlVariable] = "https://ghe.example.com/api/v3";
+
+        var enterprise = await Resolve("${testkey:source-token}", GitAccess.Read, "https://ghe.example.com/acme/flows.git");
+        var ex = await Assert.ThrowsAsync<GitCredentialHostException>(() => Resolve("${testkey:source-token}", GitAccess.Read, Remote));
+
+        Assert.Equal("source-token-value", enterprise.Credentials!.Secret);
+        Assert.Contains("is not sent to github.com", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AListEntryThatIsNoHost_IsRefused_NamingTheSetting()
+    {
+        _environment[GitCredentialHosts.Variable] = "https://bitbucket.org/";
+
+        var ex = await Assert.ThrowsAsync<GitCredentialHostException>(() => Resolve(null, GitAccess.Read));
+
+        Assert.Contains("SQLFLOW_GIT_CREDENTIAL_HOSTS lists 'https://bitbucket.org/', which is not a host name", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnAppReference_ToARemoteOnAnotherHost_IsRefused_BeforeAnythingIsMinted()
+    {
+        var ex = await Assert.ThrowsAsync<GitCredentialHostException>(
+            () => Resolve("${githubapp:app=123456;key=testkey:app;installation=5}", GitAccess.Read, "https://git.example.org/acme/flows.git"));
+
+        Assert.Contains("the GitHub App token the source's reference", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("is not sent to git.example.org", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task AnAppReference_NamingTheApiOfAHostTheListLeavesOut_IsRefused_SoTheAppsSignedTokenIsNotSentThere()
+    {
+        var ex = await Assert.ThrowsAsync<GitCredentialHostException>(
+            () => Resolve("${githubapp:app=123456;key=testkey:app;installation=5;api=https://api.evil.example}", GitAccess.Read));
+
+        Assert.Contains("the GitHub App's signed token is not sent to the GitHub API at https://api.evil.example: evil.example is not a host", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(_requests);
+
+        // The provider refuses it too, for every other path that resolves a GitHub App reference.
+        var direct = await Assert.ThrowsAsync<GitCredentialHostException>(
+            () => _resolver.ResolveAsync("${githubapp:app=123456;key=testkey:app;installation=5;api=https://api.evil.example}"));
+        Assert.Contains("evil.example", direct.Message, StringComparison.Ordinal);
         Assert.Empty(_requests);
     }
 
@@ -246,7 +343,12 @@ public sealed class GitCredentialResolutionTests : IDisposable
         Assert.True(app.FromHost);
         Assert.Equal("this host's GitHub App Iv23liHost, with a token for acme/flows (or SQLFLOW_GIT_TOKEN where the App is not installed)", app.Summary);
 
+        var elsewhere = Describe(null, "https://bitbucket.org/acme/flows.git");
+        Assert.Equal(GitCredentialKind.None, elsewhere.Kind);
+        Assert.StartsWith("no credential, because this host's SQLFLOW_GIT_TOKEN is not sent to bitbucket.org", elsewhere.Summary, StringComparison.Ordinal);
+        _environment[GitCredentialHosts.Variable] = "bitbucket.org";
         Assert.Equal(GitCredentialKind.HostToken, Describe(null, "https://bitbucket.org/acme/flows.git").Kind);
+        _environment.Remove(GitCredentialHosts.Variable);
 
         var reference = Describe("${keyvault:vault/git-token}");
         Assert.Equal(GitCredentialKind.Reference, reference.Kind);
@@ -257,6 +359,22 @@ public sealed class GitCredentialResolutionTests : IDisposable
         Assert.Null(appReference.Problem);
         Assert.Contains("acme/flows (contents:read)", appReference.Summary, StringComparison.Ordinal);
 
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public void Describe_SaysWhenASourcesCredentialWouldGoToAHostTheListLeavesOut()
+    {
+        var token = Describe("${keyvault:vault/git-token}", "https://bitbucket.org/acme/flows.git");
+        Assert.Equal(GitCredentialKind.Reference, token.Kind);
+        Assert.Contains("is not sent to bitbucket.org", token.Problem, StringComparison.Ordinal);
+
+        var app = Describe("${githubapp:app=1;key=keyvault:v/k;installation=5;api=https://api.evil.example}");
+        Assert.Equal(GitCredentialKind.GitHubApp, app.Kind);
+        Assert.Contains("is not sent to the GitHub API at https://api.evil.example", app.Problem, StringComparison.Ordinal);
+
+        Assert.Null(Describe("${keyvault:vault/git-token}").Problem);
+        Assert.Null(GitMaterializer.CredentialHostRefusal(null, "https://bitbucket.org/acme/flows.git"));
         Assert.Empty(_requests);
     }
 

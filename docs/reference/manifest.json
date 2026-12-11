@@ -1014,7 +1014,8 @@
         "src/SqlFlow.ControlPlane/Dispatch/DispatchService.cs",
         "src/SqlFlow.ControlPlane/Dispatch/NodeProtocolEndpoints.cs",
         "src/SqlFlow.ControlPlane/Dispatch/DispatchEndpoints.cs",
-        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs"
+        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs",
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs"
       ]
     },
     {
@@ -1197,7 +1198,8 @@
         "Dockerfile.worker",
         "deploy/docker/worker-entrypoint.sh",
         "deploy/compose/docker-compose.yml",
-        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs"
+        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs",
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs"
       ]
     },
     {
@@ -4158,6 +4160,7 @@
         "src/SqlFlow.SourceControl/GitHub/GitHubAppPrivateKey.cs",
         "src/SqlFlow.SourceControl/GitHub/GitHubAppSecretProvider.cs",
         "src/SqlFlow.Node/GitMaterializer.cs",
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs",
         "src/SqlFlow.ControlPlane/Api/RepoSourceEndpoints.cs",
         "src/SqlFlow.Execution/SqlFlowEngineServices.cs",
         "gui/src/features/repos/GitCredentialsSheet.tsx"

@@ -222,11 +222,6 @@ public static class RepoSourceEndpoints
                 statusCode: StatusCodes.Status400BadRequest, title: "Invalid request");
         }
 
-        if (await RepoSourceStore.ConfiguredByNameAsync(db, request.Name, ct).ConfigureAwait(false) is { } setting)
-        {
-            return SetByConfiguration(request.Name.Trim(), setting);
-        }
-
         var credentialReference = string.IsNullOrWhiteSpace(request.CredentialReference)
             ? null
             : request.CredentialReference.Trim();
@@ -235,6 +230,16 @@ public static class RepoSourceEndpoints
             return TypedResults.Problem(
                 detail: "credentialReference must be a secret reference like ${keyvault:my-vault/git-token}, ${env:GIT_TOKEN} or ${githubapp:app=<client ID>;key=keyvault:<vault>/<secret>}, not a raw token. Create and maintain the secret in your vault; SQLFlow only references it.",
                 statusCode: StatusCodes.Status400BadRequest, title: "Invalid request");
+        }
+
+        if (CredentialHostProblem(credentialReference, hasRemote ? request.RemoteUrl : null) is { } refused)
+        {
+            return refused;
+        }
+
+        if (await RepoSourceStore.ConfiguredByNameAsync(db, request.Name, ct).ConfigureAwait(false) is { } setting)
+        {
+            return SetByConfiguration(request.Name.Trim(), setting);
         }
 
         var id = await RepoSourceStore.UpsertAsync(
@@ -383,6 +388,11 @@ public static class RepoSourceEndpoints
                 statusCode: StatusCodes.Status400BadRequest, title: "Invalid request");
         }
 
+        if (CredentialHostProblem(credentialReference, request.RemoteUrl) is { } refused)
+        {
+            return refused;
+        }
+
         try
         {
             var branch = string.IsNullOrWhiteSpace(request.Branch) ? "main" : request.Branch.Trim();
@@ -491,6 +501,11 @@ public static class RepoSourceEndpoints
                 statusCode: StatusCodes.Status400BadRequest, title: "Invalid request");
         }
 
+        if (CredentialHostProblem(credentialReference, request.RemoteUrl) is { } refused)
+        {
+            return refused;
+        }
+
         var remoteUrl = request.RemoteUrl.Trim();
         var branch = string.IsNullOrWhiteSpace(request.Branch) ? "main" : request.Branch.Trim();
         GitCredentialResolution credential;
@@ -519,6 +534,17 @@ public static class RepoSourceEndpoints
                 statusCode: StatusCodes.Status400BadRequest, title: "Repository unreachable");
         }
     }
+
+    /// <summary>
+    /// The 400 a source's credential reference earns when the credential would go to a remote it may not: one that is not
+    /// https, or on a host <c>SQLFLOW_GIT_CREDENTIAL_HOSTS</c> (with the GitHub App's own host) does not allow
+    /// (<see cref="GitMaterializer.CredentialHostRefusal(string?, string?)"/>). Refused before anything is resolved, so no
+    /// secret is read for it; null when the credential may go there, or when there is none.
+    /// </summary>
+    private static ProblemHttpResult? CredentialHostProblem(string? credentialReference, string? remoteUrl)
+        => GitMaterializer.CredentialHostRefusal(credentialReference, remoteUrl) is { } refused
+            ? TypedResults.Problem(detail: refused, statusCode: StatusCodes.Status400BadRequest, title: "Credential host not allowed")
+            : null;
 
     internal static GitCredentialDto ToDto(GitCredentialPlan plan) => new(KindName(plan.Kind), plan.FromHost, plan.Summary, plan.Problem);
 

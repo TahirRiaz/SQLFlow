@@ -203,6 +203,57 @@ public sealed class GitCredentialEndpointTests
         Assert.DoesNotContain("ghp_pastedRawTokenValue", problem.Detail, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("/api/v1/repos/check")]
+    [InlineData("/api/v1/repos/discover")]
+    [InlineData("/api/v1/repos/sources")]
+    public async Task ACredentialForARemoteOnAHostTheListLeavesOut_IsRefusedBeforeAnythingIsResolved(string route)
+    {
+        using var environment = new EnvironmentScope(
+            (GitHubAppEnvironment.ApiUrlVariable, null), (SqlFlow.SourceControl.GitCredentialHosts.Variable, null),
+            ("SQLFLOW_TEST_NEVER_READ", null));
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        var token = await IssueTokenAsync(client, ["operate"]);
+        const string remote = "https://git.evil.example/acme/flows.git";
+        const string credential = "${env:SQLFLOW_TEST_NEVER_READ}";
+        object body = route switch
+        {
+            "/api/v1/repos/check" => new CheckRepoAccessRequest(remote, "main", credential, null),
+            "/api/v1/repos/discover" => new DiscoverRepoRequest(remote, "main", credential, null),
+            _ => new RegisterRepoSourceRequest("evil_" + Guid.NewGuid().ToString("N")[..8], remote, "main", 3600, true, credential),
+        };
+
+        using var response = await PostAsync(client, token, route, body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ProblemDetails>();
+        Assert.Equal("Credential host not allowed", problem!.Title);
+        Assert.Contains("is not sent to git.evil.example", problem.Detail, StringComparison.Ordinal);
+        Assert.Contains("SQLFLOW_GIT_CREDENTIAL_HOSTS", problem.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CheckRepoAccess_ACredentialForAListedHost_GoesOnToTheRemote()
+    {
+        using var environment = new EnvironmentScope(
+            (GitHubAppEnvironment.ApiUrlVariable, null), (SqlFlow.SourceControl.GitCredentialHosts.Variable, "git.invalid"),
+            ("SQLFLOW_TEST_GIT_CREDENTIAL", "token-value"));
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        var token = await IssueTokenAsync(client, ["operate"]);
+
+        using var response = await PostAsync(client, token, "/api/v1/repos/check",
+            new CheckRepoAccessRequest("https://git.invalid/acme/flows.git", "main", "${env:SQLFLOW_TEST_GIT_CREDENTIAL}", null));
+
+        // Allowed, the credential is resolved and the remote is asked, which does not exist.
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ProblemDetails>();
+        Assert.Equal("Repository unreachable", problem!.Title);
+        Assert.Contains("(read with the token the source's reference ${env:SQLFLOW_TEST_GIT_CREDENTIAL} names)", problem.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("token-value", problem.Detail, StringComparison.Ordinal);
+    }
+
     private static void UseGitHub(IServiceCollection services, ScriptedGitHub github)
     {
         services.RemoveAll<GitHubAppTokenClient>();

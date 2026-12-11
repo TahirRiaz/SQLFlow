@@ -31,6 +31,7 @@ sourceRefs:
   - deploy/docker/worker-entrypoint.sh
   - deploy/compose/docker-compose.yml
   - src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs
+  - src/SqlFlow.SourceControl/GitCredentialHosts.cs
 ---
 
 # SQLFLOW_* environment variables and the .sqlflow/env file
@@ -51,6 +52,7 @@ All conventional names are strictly UPPERCASE because environment variables are 
 | `SQLFLOW_NODE_CACHE` | workers, control plane | Where a node keeps its checkouts and staged flow versions, and with them each flow's run history; unset, a per-user temp folder every environment on the machine shares. Set it to keep an environment's history to itself. |
 | `SQLFLOW_GIT_TOKEN` | workers, control plane | Token for a repository source that names no credential reference, on a remote the host's GitHub App does not reach: the control plane's sync and a worker's SHA-pinned checkout. Unset means anonymous access (public or local-path remotes). |
 | `SQLFLOW_GIT_USERNAME` | workers, control plane | Optional username paired with `SQLFLOW_GIT_TOKEN`; when blank, GitHub's conventional placeholder `x-access-token` is used. |
+| `SQLFLOW_GIT_CREDENTIAL_HOSTS` | workers, control plane | The git hosts, besides the web host of the GitHub App's GitHub (`github.com`, or the host `SQLFLOW_GITHUB_APP_API_URL` names), a git credential may be sent to: host names separated by commas, semicolons or spaces (`bitbucket.org, git.example.com`). A source's credential reference for a remote on any other host, or not over `https`, is refused; the host's `SQLFLOW_GIT_TOKEN` is not sent to it, so it reads as a public remote; and a `${githubapp:...}` reference's `api=` must name a GitHub on an allowed host. Set it alike on the control plane and every worker ([control plane](control-plane.md#git-credentials-a-reference-never-a-secret)). |
 | `SQLFLOW_GITHUB_APP_ID` | workers, control plane | The client ID (or App ID) of the host's GitHub App. A repository source naming no credential reference, on the App's GitHub, is read with a token the App mints for that repository alone, before `SQLFLOW_GIT_TOKEN` is tried. Set it with exactly one of the two key variables below; a half-configured App is refused with the variable to fix ([guide](../guides/github-app.md)). |
 | `SQLFLOW_GITHUB_APP_PRIVATE_KEY` | workers, control plane | The App's private key: the `.pem` file's text (line breaks or `\n` escapes), the base64 of the file, or a `${...}` reference to either. |
 | `SQLFLOW_GITHUB_APP_PRIVATE_KEY_PATH` | workers, control plane | Instead of the above: the absolute path of the App's `.pem` file. |
