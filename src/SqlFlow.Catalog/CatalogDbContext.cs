@@ -124,6 +124,9 @@ public sealed class CatalogDbContext : DbContext
 
     public DbSet<CatalogAccessToken> AccessTokens => Set<CatalogAccessToken>();
 
+    /// <summary>The access audit: every sign-in, token, device, user and credential event (see <see cref="AccessAuditStore"/>).</summary>
+    public DbSet<CatalogAccessAuditEvent> AccessAuditEvents => Set<CatalogAccessAuditEvent>();
+
     /// <summary>The callers outside SQLFlow (GitHub workflows, key holders) that may sync a repository and fire its schedules.</summary>
     public DbSet<CatalogExternalTrigger> ExternalTriggers => Set<CatalogExternalTrigger>();
 
@@ -1160,6 +1163,29 @@ public sealed class CatalogDbContext : DbContext
             entity.Property(t => t.ConfiguredBy).HasMaxLength(200);
             // The owner's token list (self-service management) seeks by user.
             entity.HasIndex(t => t.UserId);
+        });
+
+        modelBuilder.Entity<CatalogAccessAuditEvent>(entity =>
+        {
+            entity.ToTable("AccessAuditEvent");
+            // The identity is the clustered key: small, increasing, and appended to, so a sign-in's write never splits a
+            // page, and every other index carries 8 bytes to reach its row.
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Action).HasMaxLength(AccessAuditStore.MaxActionLength).IsRequired();
+            entity.Property(e => e.Outcome).HasMaxLength(AccessAuditStore.MaxOutcomeLength).IsRequired();
+            entity.Property(e => e.Actor).HasMaxLength(AccessAuditStore.MaxActorLength);
+            entity.Property(e => e.Subject).HasMaxLength(AccessAuditStore.MaxSubjectLength);
+            entity.Property(e => e.Method).HasMaxLength(AccessAuditStore.MaxMethodLength);
+            entity.Property(e => e.ClientIp).HasMaxLength(AccessAuditStore.MaxClientIpLength);
+            entity.Property(e => e.UserAgent).HasMaxLength(AccessAuditStore.MaxUserAgentLength);
+            entity.Property(e => e.Detail).HasMaxLength(AccessAuditStore.MaxDetailLength);
+            // The page reads a time window newest first, and the retention removes what is older than a cut-off.
+            entity.HasIndex(e => e.OccurredUtc);
+            // One person's events (what they did), one account's or token's (what was done to it), and one action's, each
+            // newest first within the time window.
+            entity.HasIndex(e => new { e.Actor, e.OccurredUtc });
+            entity.HasIndex(e => new { e.Subject, e.OccurredUtc });
+            entity.HasIndex(e => new { e.Action, e.OccurredUtc });
         });
 
         modelBuilder.Entity<CatalogExternalTrigger>(entity =>

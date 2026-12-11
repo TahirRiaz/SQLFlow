@@ -299,6 +299,8 @@ Rules enforced by the endpoints and the store:
 
 SSO users never appear via `POST /users`; they are provisioned by their first sign-in and only governed (role, active) here.
 
+Every sign-in, refused sign-in and lockout, personal access token created or revoked, device approved or denied, and user change on this surface is kept in the [access audit](access-audit.md), which an admin reads at `GET /api/v1/access-audit`.
+
 ## First-run provisioning
 
 `BootstrapProvisioningService` runs at startup and retries with backoff until the catalog database is reachable, so a control plane that starts before its database converges instead of crashing. In order, and all idempotently: it applies pending catalog migrations (unless `ControlPlane:Bootstrap:ApplyMigrations` is false, in which case pending migrations are logged as a warning), seeds the three built-in roles, and creates the initial admin when `ControlPlane:Bootstrap:AdminUsername` and `ControlPlane:Bootstrap:AdminPasswordReference` are configured and the user is absent. The password reference is a secret reference (`${env:...}` or `${keyvault:...}`) resolved through the SqlFlow secret resolver, and it only seeds the first credential; an existing admin's password is never reset by configuration. An admin password shorter than 12 characters or an empty resolved secret aborts admin creation with an error log, and the two bootstrap settings must be set together (startup validation fails otherwise). With no users and no configured admin, a startup warning notes that only the bootstrap secret can access the API.
@@ -349,5 +351,6 @@ The end-to-end behavior of this surface (providers discovery, login success and 
 
 ## See also
 
+- [Access audit](./access-audit.md)
 - [Control plane](./control-plane.md)
 - [Deployment guide](../guides/deployment.md)

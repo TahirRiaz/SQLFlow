@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Options;
 using SqlFlow.Catalog;
+using SqlFlow.ControlPlane.Configuration;
 using SqlFlow.Core.Secrets;
 
 namespace SqlFlow.ControlPlane.Maintenance;
@@ -158,8 +160,9 @@ public sealed partial class MaintenanceRunner
 
     /// <summary>
     /// The automatic pass: closes the cleanups a stopped control plane left open, cleans every area an admin set a retention
-    /// for (skipping one a cleanup asked for is already cleaning), records each that removed something or failed, and trims
-    /// the cleanup log. One area failing is logged and recorded, and the pass goes on to the next. Answers how many rows went.
+    /// for (skipping one a cleanup asked for is already cleaning), records each that removed something or failed, trims the
+    /// cleanup log, and removes the access audit's events older than its configured retention. One area failing is logged
+    /// and recorded, and the pass goes on to the next. Answers how many rows went.
     /// </summary>
     public async Task<long> RunAutomaticAsync(CancellationToken ct)
     {
@@ -190,7 +193,56 @@ public sealed partial class MaintenanceRunner
             await MaintenanceStore.TrimCleanupLogAsync(catalog, _clock.GetUtcNow().UtcDateTime, ct).ConfigureAwait(false);
         }
 
-        return total;
+        return total + await TrimAccessAuditAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Removes the access audit's events older than <c>ControlPlane:AccessAudit:RetentionDays</c> (none when it is 0), and
+    /// records a pass that removed something or failed in the cleanup log under the area's id, naming the setting as the
+    /// one that asked, as an admin's retention is named. A failure is logged and recorded, and never stops the pass.
+    /// </summary>
+    private async Task<long> TrimAccessAuditAsync(CancellationToken ct)
+    {
+        await using var scope = _scopes.CreateAsyncScope();
+        var days = scope.ServiceProvider.GetRequiredService<IOptions<ControlPlaneOptions>>().Value.AccessAudit.RetentionDays;
+        if (days <= 0)
+        {
+            return 0;
+        }
+
+        const string Area = CatalogStorageContributor.AccessAuditArea;
+        const string Setting = "ControlPlane:AccessAudit:RetentionDays";
+        var catalog = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
+        var started = _clock.GetUtcNow().UtcDateTime;
+        var olderThan = started.AddDays(-days);
+        long removed = 0;
+        string? error = null;
+        try
+        {
+            removed = await AccessAuditStore.RemoveOlderThanAsync(catalog, olderThan, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            error = SecretHygiene.RedactedMessage(ex);
+            LogFailed(Area, CleanupTriggers.Automatic, error);
+        }
+
+        if (removed > 0 || error is not null)
+        {
+            if (error is null)
+            {
+                LogCleaned(Area, removed, days, CleanupTriggers.Automatic, Setting);
+            }
+
+            await MaintenanceStore.RecordAutomaticAsync(
+                catalog, Area, Setting, Host, days, olderThan, started, _clock.GetUtcNow().UtcDateTime, removed, error, ct).ConfigureAwait(false);
+        }
+
+        return removed;
     }
 
     /// <summary>

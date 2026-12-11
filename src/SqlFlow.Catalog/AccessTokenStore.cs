@@ -17,6 +17,10 @@ public sealed record AccessTokenAuth(
 /// </summary>
 public static class AccessTokenStore
 {
+    /// <summary>What <see cref="EnsureConfiguredAsync"/> answers when the configured token was already the one active
+    /// credential its setting sets, and nothing changed.</summary>
+    public const string ConfiguredUnchanged = "unchanged";
+
     /// <summary>Persists a new token row (the secret is already hashed by the caller) and returns its id. The row is
     /// born active; expiry is optional.</summary>
     public static async Task<Guid> CreateAsync(
@@ -174,7 +178,7 @@ public static class AccessTokenStore
             }
             else
             {
-                outcome = "unchanged";
+                outcome = ConfiguredUnchanged;
             }
 
             await catalog.SaveChangesAsync(ct).ConfigureAwait(false);

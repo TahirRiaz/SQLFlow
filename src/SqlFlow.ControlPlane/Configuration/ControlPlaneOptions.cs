@@ -44,6 +44,10 @@ public sealed class ControlPlaneOptions
 
     public MaintenanceOptions Maintenance { get; set; } = new();
 
+    /// <summary>The access audit of sign-ins, tokens, devices, users and credentials: how long its events stay. Bound from
+    /// <c>ControlPlane:AccessAudit</c>.</summary>
+    public AccessAuditOptions AccessAudit { get; set; } = new();
+
     public DataStreamOptions DataStreams { get; set; } = new();
 
     public AssistantChatOptions Assistant { get; set; } = new();
@@ -136,6 +140,7 @@ public sealed class ControlPlaneOptions
         Proxy.Validate();
         Notifications.Validate();
         Maintenance.Validate();
+        AccessAudit.Validate();
         Assistant.Validate();
         DataOps.Validate();
         AiContext.Validate(Assistant.Anthropic);
@@ -657,6 +662,34 @@ public sealed class MaintenanceOptions
         if (PollSeconds < 1)
         {
             throw new InvalidOperationException("ControlPlane:Maintenance:PollSeconds must be positive.");
+        }
+    }
+}
+
+/// <summary>
+/// The access audit: every sign-in, token, device approval, user change and configured credential, kept as its own record
+/// (see <c>AccessAuditStore</c>). The Maintenance page's automatic cleanup removes the events older than
+/// <see cref="RetentionDays"/> on each pass, so with <c>ControlPlane:Maintenance:Enabled</c> off nothing removes them. The
+/// retention is configuration rather than a limit an admin sets on the Maintenance page, so the people the audit watches
+/// cannot shorten it from the GUI.
+/// </summary>
+public sealed class AccessAuditOptions
+{
+    /// <summary>The retention a deployment starts with: a little over a year, so a year-on-year review finds its events.</summary>
+    public const int DefaultRetentionDays = 400;
+
+    /// <summary>The longest retention: enough for any real policy, and low enough that a mistyped value cannot overflow a date.</summary>
+    public const int MaxRetentionDays = 36_500;
+
+    /// <summary>How many days an event stays; 0 keeps every event.</summary>
+    public int RetentionDays { get; set; } = DefaultRetentionDays;
+
+    public void Validate()
+    {
+        if (RetentionDays is < 0 or > MaxRetentionDays)
+        {
+            throw new InvalidOperationException(
+                $"ControlPlane:AccessAudit:RetentionDays must be between 0 (keep every event) and {MaxRetentionDays}.");
         }
     }
 }

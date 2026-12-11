@@ -26,6 +26,10 @@ public sealed class CatalogStorageContributor : IStorageContributor
     /// <summary>Finished compute tasks, with their results (the rows a query returned among them).</summary>
     public const string ComputeTasksArea = "sqlflow.compute-tasks";
 
+    /// <summary>The access audit: every sign-in, token, device approval, user change and configured credential. Kept; the
+    /// automatic cleanup removes what is older than <c>ControlPlane:AccessAudit:RetentionDays</c>.</summary>
+    public const string AccessAuditArea = "sqlflow.access-audit";
+
     private const string Schema = CatalogDbContext.SchemaName;
 
     private const string RunHistory = "Run history";
@@ -110,6 +114,15 @@ public sealed class CatalogStorageContributor : IStorageContributor
                 : "Nothing writes or removes it while notifications are off (ControlPlane:Notifications:Enabled).";
 
         string NotificationBrief(int days) => notifications.Enabled ? $"After {Days(days)}" : "Notifications are off";
+
+        var auditDays = options.AccessAudit.RetentionDays;
+        var auditSetting = $"ControlPlane:AccessAudit:RetentionDays is {auditDays.ToString(CultureInfo.InvariantCulture)}";
+        var (auditBrief, auditLifecycle) = (auditDays, options.Maintenance.Enabled) switch
+        {
+            (0, _) => ("Never removed", $"{auditSetting}, so every event is kept."),
+            (_, false) => ("Automatic cleanup is off", $"Nothing removes it while ControlPlane:Maintenance:Enabled is off; with it on, the automatic cleanup removes an event {Days(auditDays)} after it happened ({auditSetting})."),
+            _ => ($"After {Days(auditDays)}", $"Removed by the automatic cleanup {Days(auditDays)} after it happened ({auditSetting}). Nothing an admin sets on this page shortens it."),
+        };
 
         var nodeHours = options.Dispatch.NodeRetentionHours;
         var nodeBrief = nodeHours > 0 ? $"Offline for {nodeHours.ToString(CultureInfo.InvariantCulture)} hours" : "From the Nodes page";
@@ -423,6 +436,20 @@ public sealed class CatalogStorageContributor : IStorageContributor
                 Lifecycle = "Managed on the Users page; a token is revoked rather than removed, and goes with its user.",
                 Tables = [T("User"), T("Role"), T("AccessToken")],
                 ManagedAt = "/users",
+            },
+            new()
+            {
+                Id = AccessAuditArea,
+                Group = Setup,
+                Title = "Access audit",
+                Verdict = StorageVerdict.Keep,
+                Holds = "One row per sign-in (succeeded, refused or locked out), personal access token created or revoked, device approved or denied, user created, changed or deleted, node credential the configuration set, and external trigger exchange: when, who, on what, how, from which address and how it ended.",
+                Reason = "It is the record of who signed in and who changed whose access, which a security review reads and nothing else holds. Its retention is configuration, not a limit set here, so the people it watches cannot shorten it.",
+                Brief = auditBrief,
+                Lifecycle = auditLifecycle,
+                Grows = auditDays == 0 || !options.Maintenance.Enabled,
+                Tables = [T("AccessAuditEvent")],
+                ManagedAt = "/access-audit",
             },
             new()
             {

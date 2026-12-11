@@ -588,6 +588,52 @@
       ]
     },
     {
+      "id": "concept-access-audit",
+      "corpus": "reference",
+      "path": "concepts/access-audit.md",
+      "title": "Access audit: who signed in, from where, and who changed whose access",
+      "type": "concept",
+      "summary": "Sign-ins and refusals, tokens, device approvals, user changes and configured credentials, each kept as one event admins read, removed after 400 days by default.",
+      "keywords": [
+        "access audit",
+        "audit trail",
+        "audit log",
+        "sign-in history",
+        "failed sign-in",
+        "lockout",
+        "token created",
+        "token revoked",
+        "device approved",
+        "role changed",
+        "user deleted",
+        "AccessAuditEvent",
+        "AccessAuditStore",
+        "ControlPlane:AccessAudit:RetentionDays"
+      ],
+      "related": [
+        "concept-authentication-and-identity",
+        "concept-maintenance",
+        "concept-control-plane",
+        "concept-external-triggers"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.Catalog/CatalogDbContext.cs",
+        "src/SqlFlow.Catalog/AccessAuditStore.cs",
+        "src/SqlFlow.Catalog/Migrations/20261211112616_AccessAudit.cs",
+        "src/SqlFlow.ControlPlane/Security/AccessAudit.cs",
+        "src/SqlFlow.ControlPlane/Api/AccessAuditEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/AuthEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/MeEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/UserEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ExternalTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs",
+        "src/SqlFlow.ControlPlane/Maintenance/MaintenanceRunner.cs",
+        "src/SqlFlow.ControlPlane/Maintenance/CatalogStorageContributor.cs",
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs"
+      ]
+    },
+    {
       "id": "concept-architecture-and-execution",
       "corpus": "reference",
       "path": "concepts/architecture-and-execution.md",

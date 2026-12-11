@@ -131,8 +131,8 @@ writes to, and two cleanups at once remove each row once.
 
 `ControlPlane:Maintenance:Enabled` (on by default) runs a pass every `ControlPlane:Maintenance:PollSeconds` (3600) on
 every control-plane replica. A pass cleans every area that has a limit, records each cleanup that removed something or
-failed (an hourly pass that finds nothing writes nothing), closes interrupted cleanups, and trims the cleanup log to its
-last year. An area with no limit is never touched, so a pass removes nothing until an admin sets one. With the pass off,
+failed (an hourly pass that finds nothing writes nothing), closes interrupted cleanups, trims the cleanup log to its
+last year, and removes the [access audit](access-audit.md)'s events older than `ControlPlane:AccessAudit:RetentionDays`. An area with no limit is never touched, so a pass removes nothing until an admin sets one. With the pass off,
 data goes only when an admin cleans up an area.
 
 The settings that configured the old run-trace sweep, `ControlPlane:RunTrace:*`, are refused at startup with the name of
@@ -194,6 +194,7 @@ limit.
 | Chat conversations | `ChatConversation`, `ChatMessage`, `ChatDiagram` | Optional | Each person deletes their own; the limit an admin sets (above) |
 | AI contexts and saved answers | `AiContext`, `ColumnPolicy`, `SemanticObject`, `SemanticRelationship`, `SemanticMeasure`, `SemanticLayerSettings`, `SemanticReportSpec`, `SemanticExample` | Keep | Removed by an admin, or with the repository |
 | Users and access tokens | `User`, `Role`, `AccessToken` | Keep | Managed on the Users page |
+| Access audit | `AccessAuditEvent` | Keep | `AccessAudit:RetentionDays` (400) after it happened, by the automatic cleanup ([Access audit](access-audit.md#retention)) |
 | External triggers | `ExternalTrigger` | Keep | Managed on the External triggers page; a configured one is written at every start |
 | Retention settings | `RetentionSetting` | Keep | One row per area |
 | Cleanup log | `MaintenanceCleanup` | Safe to remove | A year after the cleanup |

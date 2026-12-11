@@ -281,12 +281,22 @@ public sealed class BootstrapPassTests
                 Assert.NotNull(auth);
                 Assert.Equal(admin, auth.Username);
                 Assert.Equal(["node"], auth.TokenScopes);
+
+                // Issuing it is in the access audit, under the token's display prefix, by the configuration.
+                var prefix = token.Secret[..12];
+                var issued = await db.AccessAuditEvents.AsNoTracking().SingleAsync(e => e.Subject == prefix);
+                Assert.Equal(
+                    (AccessAuditActions.NodeCredentialProvisioned, AccessAuditActors.Configuration, AccessAuditMethods.Configuration),
+                    (issued.Action, issued.Actor, issued.Method));
+                Assert.Contains($"issued; owned by {admin}", issued.Detail, StringComparison.Ordinal);
             }
         }
         finally
         {
             Environment.SetEnvironmentVariable(tokenVariable, null);
             await using var db = CatalogDatabase.Create(cs);
+            var issuedPrefix = token.Secret[..12];
+            await db.AccessAuditEvents.Where(e => e.Subject == issuedPrefix).ExecuteDeleteAsync();
             var repo = await db.Repos.AsNoTracking().FirstOrDefaultAsync(r => r.Name == source);
             if (repo is not null)
             {

@@ -103,6 +103,17 @@ public sealed class ExternalTriggerApiTests
             Assert.Equal(HttpStatusCode.Unauthorized, old.StatusCode);
         }
 
+        // Each exchange is in the access audit: the three that worked under the trigger's name, the refused one by its prefix.
+        var opsName = name + "-ops";
+        var oldPrefix = stored.KeyPrefix!;
+        var exchanges = await estate.WithCatalogAsync(db => db.AccessAuditEvents.AsNoTracking()
+            .Where(e => e.Action == AccessAuditActions.TriggerExchanged && (e.Subject == opsName || (e.Detail != null && e.Detail.Contains(oldPrefix))))
+            .ToListAsync());
+        Assert.Equal(2, exchanges.Count(e => e.Outcome == AccessAuditOutcomes.Succeeded && e.Actor == "trigger:" + opsName));
+        Assert.Single(exchanges, e => e.Outcome == AccessAuditOutcomes.Failed && e.Subject == null);
+        var exchangeIds = exchanges.Select(e => e.Id).ToList();
+        await estate.WithCatalogAsync(db => db.AccessAuditEvents.Where(e => exchangeIds.Contains(e.Id)).ExecuteDeleteAsync());
+
         using (var rotateGitHub = await TriggerEstate.Send(client, admin, HttpMethod.Post, $"/api/v1/external-triggers/{listed.Single(t => t.Name == name).Id:D}/key", new RotateTriggerKeyRequest()))
         {
             Assert.Equal(HttpStatusCode.Conflict, rotateGitHub.StatusCode);

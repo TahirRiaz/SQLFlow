@@ -384,7 +384,7 @@ public static class ExternalTriggerEndpoints
     /// </summary>
     private static async Task<IResult> ExchangeGitHubAsync(
         GitHubTriggerExchangeRequest body, HttpContext http, CatalogDbContext db, IGitHubActionsTokenValidator validator,
-        TokenIssuer issuer, IOptions<ControlPlaneOptions> options, TimeProvider clock, ILoggerFactory loggers,
+        TokenIssuer issuer, IOptions<ControlPlaneOptions> options, TimeProvider clock, ILoggerFactory loggers, AccessAudit audit,
         CancellationToken ct)
     {
         AuthEndpoints.NeverCache(http);
@@ -401,6 +401,12 @@ public static class ExternalTriggerEndpoints
         var validation = await validator.ValidateAsync(body.Token, ct).ConfigureAwait(false);
         if (validation.Identity is not { } identity)
         {
+            if (!validation.Outage)
+            {
+                await audit.RecordAsync(http, AccessAuditActions.TriggerExchanged, AccessAuditOutcomes.Failed, null, body.Trigger,
+                    AccessAuditMethods.Trigger, validation.Problem).ConfigureAwait(false);
+            }
+
             return validation.Outage
                 ? Problem(StatusCodes.Status503ServiceUnavailable, "GitHub unavailable", validation.Problem!)
                 : Problem(StatusCodes.Status401Unauthorized, "Invalid GitHub token", validation.Problem!);
@@ -411,12 +417,14 @@ public static class ExternalTriggerEndpoints
         if (choice.Trigger is not { } trigger)
         {
             loggers.CreateLogger(typeof(ExternalTriggerEndpoints)).LogWarning("GitHub trigger exchange refused for {Job}: {Reason}", identity.Describe(), choice.Problem);
+            await audit.RecordAsync(http, AccessAuditActions.TriggerExchanged, AccessAuditOutcomes.Failed, identity.Describe(), body.Trigger,
+                AccessAuditMethods.Trigger, choice.Problem).ConfigureAwait(false);
             return Problem(choice.Status, choice.Status == StatusCodes.Status409Conflict ? "Several triggers" : "Not trusted", choice.Problem!);
         }
 
         var origin = identity.Describe();
         var originUrl = identity.RunUrl(options.Value.ExternalTriggers.GitHub.ServerUrl);
-        return await IssueAsync(db, issuer, options.Value, clock, trigger, origin, originUrl, ct).ConfigureAwait(false);
+        return await IssueAsync(http, audit, db, issuer, options.Value, clock, trigger, origin, originUrl, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -426,7 +434,7 @@ public static class ExternalTriggerEndpoints
     /// </summary>
     private static async Task<IResult> ExchangeKeyAsync(
         KeyTriggerExchangeRequest body, HttpContext http, CatalogDbContext db, TokenIssuer issuer, IOptions<ControlPlaneOptions> options,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, AccessAudit audit, CancellationToken ct)
     {
         AuthEndpoints.NeverCache(http);
         if (!options.Value.ExternalTriggers.Enabled)
@@ -446,20 +454,26 @@ public static class ExternalTriggerEndpoints
             : null;
         if (trigger is null)
         {
+            await audit.RecordAsync(http, AccessAuditActions.TriggerExchanged, AccessAuditOutcomes.Failed, null, null, AccessAuditMethods.Trigger,
+                AccessTokenGenerator.LooksLikeTriggerKey(key)
+                    ? $"key {AccessTokenGenerator.DisplayPrefixOf(key)}... is not one an enabled trigger accepts"
+                    : "not a trigger key").ConfigureAwait(false);
             return Problem(StatusCodes.Status401Unauthorized, "Invalid trigger key", "The key is not one an enabled trigger accepts.");
         }
 
-        return await IssueAsync(db, issuer, options.Value, clock, trigger, origin: null, originUrl: null, ct).ConfigureAwait(false);
+        return await IssueAsync(http, audit, db, issuer, options.Value, clock, trigger, origin: null, originUrl: null, ct).ConfigureAwait(false);
     }
 
     private static async Task<IResult> IssueAsync(
-        CatalogDbContext db, TokenIssuer issuer, ControlPlaneOptions options, TimeProvider clock, CatalogExternalTrigger trigger,
-        string? origin, string? originUrl, CancellationToken ct)
+        HttpContext http, AccessAudit audit, CatalogDbContext db, TokenIssuer issuer, ControlPlaneOptions options, TimeProvider clock,
+        CatalogExternalTrigger trigger, string? origin, string? originUrl, CancellationToken ct)
     {
         var now = clock.GetUtcNow().UtcDateTime;
         var lifetime = TimeSpan.FromMinutes(options.ExternalTriggers.TokenMinutes);
         var token = issuer.IssueTriggerCredential(RunActors.Trigger(trigger.Name, trigger.Id), trigger.Id, Bound(origin, 1000), Bound(originUrl, 1024), lifetime, now);
         await ExternalTriggerStore.RecordUsedAsync(db, trigger.Id, origin ?? $"key {trigger.KeyPrefix}...", now, ct).ConfigureAwait(false);
+        await audit.RecordAsync(http, AccessAuditActions.TriggerExchanged, AccessAuditOutcomes.Succeeded, RunActors.Trigger(trigger.Name, trigger.Id),
+            trigger.Name, AccessAuditMethods.Trigger, origin ?? $"key {trigger.KeyPrefix}...").ConfigureAwait(false);
         return TypedResults.Ok(new TriggerSessionResponse(
             token.Token, "Bearer", (int)lifetime.TotalSeconds, token.ExpiresUtc,
             new TriggerIdentityDto(trigger.Id, trigger.Name, trigger.RepoName, trigger.AllSchedules, ExternalTriggerStore.ParseSchedules(trigger.Schedules))));

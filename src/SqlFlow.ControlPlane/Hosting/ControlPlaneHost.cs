@@ -145,6 +145,9 @@ public static class ControlPlaneHost
         // surface authorizes one token type no matter how the user signed in.
         builder.Services.AddSingleton<IPasswordHasher<CatalogUser>, PasswordHasher<CatalogUser>>();
         builder.Services.AddSingleton<LoginThrottle>();
+        // The access audit: every sign-in, token, device approval, user change and configured credential, written as each
+        // ends and never failing the request it records.
+        builder.Services.AddSingleton<AccessAudit>();
         if (options.AzureAd.IsEnabled)
         {
             builder.Services.AddSingleton<IExternalTokenValidator, EntraTokenValidator>();
@@ -674,6 +677,8 @@ public static class ControlPlaneHost
         // token that requested it).
         v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Admin)
             .MapUserEndpoints()
+            // The access audit: who signed in from where, and who changed whose access.
+            .MapAccessAuditEndpoints()
             // The AI contexts files propose: where each stands, what approving it would change, approve and revoke.
             .MapAiContextEndpoints()
             .MapColumnPolicyEndpoints()

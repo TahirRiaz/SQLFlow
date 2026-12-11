@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using SqlFlow.Catalog;
+using SqlFlow.ControlPlane.Security;
 
 namespace SqlFlow.ControlPlane.Api;
 
@@ -76,7 +77,7 @@ public static class UserEndpoints
 
     private static async Task<Results<Created<UserDto>, ProblemHttpResult>> CreateAsync(
         CreateUserRequest request, CatalogDbContext catalog, IPasswordHasher<CatalogUser> hasher,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Role))
         {
@@ -99,6 +100,7 @@ public static class UserEndpoints
         var (status, id) = await UserStore.CreateLocalAsync(
             catalog, request.Username, hash, request.Role, request.Email, request.DisplayName, nowUtc, ct)
             .ConfigureAwait(false);
+        await audit.UserCreatedAsync(httpContext, status, request.Username.Trim(), request.Role.Trim()).ConfigureAwait(false);
         switch (status)
         {
             case UserCreateStatus.UnknownRole:
@@ -117,7 +119,7 @@ public static class UserEndpoints
     /// value; the sign-in name is required and, for an SSO account, immutable here (Entra owns it).</summary>
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetProfileAsync(
         Guid id, UpdateUserProfileRequest request, CatalogDbContext catalog, TimeProvider clock,
-        CancellationToken ct)
+        HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Username))
         {
@@ -129,9 +131,12 @@ public static class UserEndpoints
             return tooLong;
         }
 
+        var before = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.UpdateProfileAsync(
             catalog, id, request.Username, request.Email, request.DisplayName, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserProfileChanged, result, before?.Username ?? id.ToString("D"),
+            AccessAudit.ProfileChange(before, request.Username, request.Email, request.DisplayName)).ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
@@ -148,7 +153,7 @@ public static class UserEndpoints
     /// <summary>Deletes a user permanently, together with their private rows. Refused for the caller's own account
     /// and for the last active admin; deactivation is the reversible alternative.</summary>
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
-        Guid id, CatalogDbContext catalog, HttpContext httpContext, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (Guid.TryParse(httpContext.User.FindFirst("uid")?.Value, out var callerId) && callerId == id)
         {
@@ -157,7 +162,10 @@ public static class UserEndpoints
                 detail: "An admin cannot delete the account they are signed in as; sign in as another admin to remove it.");
         }
 
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.DeleteAsync(catalog, id, ct).ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserDeleted, result, target?.Username ?? id.ToString("D"),
+            target is null ? null : $"{target.Provider} user with role {target.Role}").ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
@@ -167,15 +175,19 @@ public static class UserEndpoints
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetRoleAsync(
-        Guid id, SetRoleRequest request, CatalogDbContext catalog, TimeProvider clock, CancellationToken ct)
+        Guid id, SetRoleRequest request, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext,
+        AccessAudit audit, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Role))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "A role is required");
         }
 
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.SetRoleAsync(catalog, id, request.Role, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserRoleChanged, result, target?.Username ?? id.ToString("D"),
+            $"from {target?.Role ?? "-"} to {request.Role.Trim()}").ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
@@ -186,9 +198,12 @@ public static class UserEndpoints
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> ActivateAsync(
-        Guid id, CatalogDbContext catalog, TimeProvider clock, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.SetActiveAsync(catalog, id, active: true, clock.GetUtcNow().UtcDateTime, ct)
+            .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserActivated, result, target?.Username ?? id.ToString("D"))
             .ConfigureAwait(false);
         return result switch
         {
@@ -198,9 +213,12 @@ public static class UserEndpoints
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> DeactivateAsync(
-        Guid id, CatalogDbContext catalog, TimeProvider clock, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.SetActiveAsync(catalog, id, active: false, clock.GetUtcNow().UtcDateTime, ct)
+            .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserDeactivated, result, target?.Username ?? id.ToString("D"))
             .ConfigureAwait(false);
         return result switch
         {
@@ -212,7 +230,7 @@ public static class UserEndpoints
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetPasswordAsync(
         Guid id, SetPasswordRequest request, CatalogDbContext catalog, IPasswordHasher<CatalogUser> hasher,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request?.Password is null || request.Password.Length < MinPasswordLength)
         {
@@ -228,6 +246,7 @@ public static class UserEndpoints
         var hash = hasher.HashPassword(user, request.Password);
         var result = await UserStore.SetPasswordHashAsync(catalog, id, hash, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserPasswordSet, result, user.Username).ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),

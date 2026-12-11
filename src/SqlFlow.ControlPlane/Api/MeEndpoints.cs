@@ -70,7 +70,7 @@ public static class MeEndpoints
 
     private static async Task<Results<Created<CreatedAccessTokenDto>, ProblemHttpResult>> CreateTokenAsync(
         CreateAccessTokenRequest request, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext,
-        CancellationToken ct)
+        AccessAudit audit, CancellationToken ct)
     {
         if (!TryGetUserId(httpContext.User, out var userId))
         {
@@ -116,13 +116,16 @@ public static class MeEndpoints
         var id = await AccessTokenStore.CreateAsync(
             catalog, userId, name, minted.Hash, minted.DisplayPrefix, string.Join(' ', granted), expiresUtc, nowUtc, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.TokenCreated, AccessAuditOutcomes.Succeeded, id.ToString("D"),
+            $"'{name}' ({minted.DisplayPrefix}); {AccessAudit.Scopes(granted)}; {(expiresUtc is { } expires ? "expires " + AccessAudit.When(expires) : "never expires")}")
+            .ConfigureAwait(false);
 
         var dto = new AccessTokenDto(id, name, minted.DisplayPrefix, granted, nowUtc, expiresUtc, null, null);
         return TypedResults.Created($"/api/v1/me/tokens/{id}", new CreatedAccessTokenDto(dto, minted.Secret));
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> RevokeTokenAsync(
-        Guid id, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (!TryGetUserId(httpContext.User, out var userId))
         {
@@ -137,6 +140,9 @@ public static class MeEndpoints
 
         var revoked = await AccessTokenStore.RevokeAsync(catalog, userId, id, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.TokenRevoked,
+            revoked ? AccessAuditOutcomes.Succeeded : AccessAuditOutcomes.Failed, id.ToString("D"),
+            revoked ? null : "no active token with that id belongs to the caller").ConfigureAwait(false);
         return revoked
             ? TypedResults.NoContent()
             : TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Not found",

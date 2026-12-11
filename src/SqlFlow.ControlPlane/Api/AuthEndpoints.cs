@@ -118,7 +118,7 @@ public static class AuthEndpoints
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> LoginAsync(
         LoginRequest request, CatalogDbContext catalog, TokenIssuer issuer, IPasswordHasher<CatalogUser> hasher,
         LoginThrottle throttle, IOptions<ControlPlaneOptions> options, TimeProvider clock, HttpContext httpContext,
-        ILoggerFactory loggerFactory, CancellationToken ct)
+        ILoggerFactory loggerFactory, AccessAudit audit, CancellationToken ct)
     {
         var logger = loggerFactory.CreateLogger(typeof(AuthEndpoints));
         NeverCache(httpContext);
@@ -131,6 +131,9 @@ public static class AuthEndpoints
         var clientKey = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         if (throttle.IsLockedOut(request.Username, clientKey, nowUtc))
         {
+            await audit.RecordAsync(httpContext, AccessAuditActions.SignInLocked, AccessAuditOutcomes.Failed, request.Username,
+                request.Username, AccessAuditMethods.Password, $"paused for up to {LoginThrottle.LockoutSeconds / 60} minutes after repeated failures")
+                .ConfigureAwait(false);
             return TypedResults.Problem(
                 statusCode: StatusCodes.Status429TooManyRequests,
                 title: "Too many failed sign-in attempts",
@@ -148,6 +151,8 @@ public static class AuthEndpoints
         if (!eligible || verified == PasswordVerificationResult.Failed)
         {
             throttle.RecordFailure(request.Username, clientKey, nowUtc);
+            await audit.RecordAsync(httpContext, AccessAuditActions.SignInFailed, AccessAuditOutcomes.Failed, request.Username,
+                request.Username, AccessAuditMethods.Password, AccessAudit.PasswordRefusal(user)).ConfigureAwait(false);
             return TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Invalid username or password");
         }
 
@@ -168,12 +173,14 @@ public static class AuthEndpoints
 
         throttle.RecordSuccess(request.Username, clientKey);
         await UserStore.RecordLoginAsync(catalog, user!.Id, nowUtc, ct).ConfigureAwait(false);
-        return await IssueSessionAsync(catalog, issuer, user, nowUtc, ct).ConfigureAwait(false);
+        var session = await IssueSessionAsync(catalog, issuer, user, nowUtc, ct).ConfigureAwait(false);
+        await audit.SignInAsync(httpContext, session, user.Username, AccessAuditMethods.Password).ConfigureAwait(false);
+        return session;
     }
 
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> ExchangeAsync(
         ExchangeRequest request, CatalogDbContext catalog, TokenIssuer issuer, IExternalTokenValidator validator,
-        IOptions<ControlPlaneOptions> options, TimeProvider clock, HttpContext httpContext, CancellationToken ct)
+        IOptions<ControlPlaneOptions> options, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         NeverCache(httpContext);
         if (request is null || string.IsNullOrWhiteSpace(request.Token))
@@ -184,13 +191,21 @@ public static class AuthEndpoints
         var profile = await validator.ValidateAsync(request.Token, ct).ConfigureAwait(false);
         if (profile is null)
         {
+            await audit.RecordAsync(httpContext, AccessAuditActions.SignInFailed, AccessAuditOutcomes.Failed, null, null,
+                AccessAuditMethods.Entra, "the identity token did not validate").ConfigureAwait(false);
             return TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Invalid identity token");
         }
 
         var nowUtc = clock.GetUtcNow().UtcDateTime;
         var (status, user) = await UserStore.EnsureExternalAsync(
             catalog, profile, options.Value.AzureAd.DefaultRole, nowUtc, ct).ConfigureAwait(false);
-        return status switch
+        if (status == ExternalSignInStatus.Provisioned)
+        {
+            await audit.RecordAsync(httpContext, AccessAuditActions.UserCreated, AccessAuditOutcomes.Succeeded, user!.Username,
+                user.Username, AccessAuditMethods.Entra, $"provisioned at the first single sign-on with role {user.Role}").ConfigureAwait(false);
+        }
+
+        Results<Ok<SessionResponse>, ProblemHttpResult> session = status switch
         {
             // The Entra token already proved who the caller is, so account state is safe to disclose.
             ExternalSignInStatus.Inactive => TypedResults.Problem(
@@ -207,6 +222,8 @@ public static class AuthEndpoints
                 detail: "The default role for single sign-on users does not exist; bootstrap provisioning has not completed."),
             _ => await IssueSessionAsync(catalog, issuer, user!, nowUtc, ct).ConfigureAwait(false),
         };
+        await audit.SignInAsync(httpContext, session, user?.Username ?? profile.Username, AccessAuditMethods.Entra).ConfigureAwait(false);
+        return session;
     }
 
     /// <summary>
@@ -290,9 +307,9 @@ public static class AuthEndpoints
         return TypedResults.Ok(new SessionResponse(result.Token, "Bearer", expiresIn, user.Username, user.Role, scopes));
     }
 
-    private static Results<Ok<TokenResponse>, ProblemHttpResult> IssueBootstrapAsync(
+    private static async Task<Results<Ok<TokenResponse>, ProblemHttpResult>> IssueBootstrapAsync(
         TokenRequest request, TokenIssuer issuer, IOptions<ControlPlaneOptions> options, TimeProvider clock,
-        HttpContext httpContext)
+        HttpContext httpContext, AccessAudit audit)
     {
         NeverCache(httpContext);
 
@@ -305,6 +322,9 @@ public static class AuthEndpoints
 
         if (request is null || string.IsNullOrEmpty(request.Secret) || !FixedTimeEquals(request.Secret, configured))
         {
+            var attempted = string.IsNullOrWhiteSpace(request?.Subject) ? "bootstrap" : request.Subject.Trim();
+            await audit.RecordAsync(httpContext, AccessAuditActions.SignInFailed, AccessAuditOutcomes.Failed, attempted, attempted,
+                AccessAuditMethods.Bootstrap, "invalid bootstrap secret").ConfigureAwait(false);
             return TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized, title: "Invalid bootstrap secret");
         }
 
@@ -319,6 +339,8 @@ public static class AuthEndpoints
         var subject = string.IsNullOrWhiteSpace(request.Subject) ? "bootstrap" : request.Subject.Trim();
         var result = issuer.Issue(subject, scopes, clock.GetUtcNow().UtcDateTime);
         var expiresIn = (int)Math.Max(1, (result.ExpiresUtc - clock.GetUtcNow().UtcDateTime).TotalSeconds);
+        await audit.RecordAsync(httpContext, AccessAuditActions.SignInSucceeded, AccessAuditOutcomes.Succeeded, subject, subject,
+            AccessAuditMethods.Bootstrap, AccessAudit.Scopes(scopes)).ConfigureAwait(false);
         return TypedResults.Ok(new TokenResponse(result.Token, "Bearer", expiresIn));
     }
 
@@ -365,8 +387,9 @@ public static class AuthEndpoints
     /// The token carries the approving session's <c>auth_time</c>, so a headless client rolls it at
     /// <c>/auth/renew</c> exactly as the GUI rolls its own session, under the same absolute cap measured from the
     /// approver's real sign-in.</summary>
-    private static Results<Ok<DeviceTokenResponse>, JsonHttpResult<DeviceErrorResponse>> DeviceTokenAsync(
-        DeviceTokenRequest request, DeviceCodeStore store, TokenIssuer issuer, TimeProvider clock, HttpContext httpContext)
+    private static async Task<Results<Ok<DeviceTokenResponse>, JsonHttpResult<DeviceErrorResponse>>> DeviceTokenAsync(
+        DeviceTokenRequest request, DeviceCodeStore store, TokenIssuer issuer, TimeProvider clock, HttpContext httpContext,
+        AccessAudit audit)
     {
         NeverCache(httpContext);
         var nowUtc = clock.GetUtcNow().UtcDateTime;
@@ -404,6 +427,8 @@ public static class AuthEndpoints
                     entry.Username!, entry.GrantedScopes!, nowUtc, entry.Role, entry.UserId, entry.AuthTimeUtc);
                 store.Remove(entry);
                 var expiresIn = (int)Math.Max(1, (result.ExpiresUtc - nowUtc).TotalSeconds);
+                await audit.RecordAsync(httpContext, AccessAuditActions.SignInSucceeded, AccessAuditOutcomes.Succeeded, entry.Username,
+                    entry.Username, AccessAuditMethods.Device, AccessAudit.Scopes(entry.GrantedScopes!)).ConfigureAwait(false);
                 return TypedResults.Ok(new DeviceTokenResponse(
                     result.Token, "Bearer", expiresIn, string.Join(' ', entry.GrantedScopes!)));
             default:
@@ -413,8 +438,8 @@ public static class AuthEndpoints
 
     /// <summary>Approve a device flow from an authenticated session, binding the caller's identity and the granted
     /// (requested ∩ own, minus admin) scopes to the pending entry.</summary>
-    private static Results<NoContent, ProblemHttpResult> ApproveDeviceAsync(
-        DeviceApprovalRequest request, DeviceCodeStore store, TimeProvider clock, HttpContext httpContext)
+    private static async Task<Results<NoContent, ProblemHttpResult>> ApproveDeviceAsync(
+        DeviceApprovalRequest request, DeviceCodeStore store, TimeProvider clock, HttpContext httpContext, AccessAudit audit)
     {
         NeverCache(httpContext);
         if (request is null || string.IsNullOrWhiteSpace(request.UserCode))
@@ -426,6 +451,8 @@ public static class AuthEndpoints
         var entry = store.FindByUserCode(request.UserCode, nowUtc);
         if (entry is null)
         {
+            await audit.CallerAsync(httpContext, AccessAuditActions.DeviceApproved, AccessAuditOutcomes.Failed,
+                AccessAudit.ActorOf(httpContext.User), "unknown or expired code").ConfigureAwait(false);
             return TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Unknown or expired code");
         }
 
@@ -449,6 +476,8 @@ public static class AuthEndpoints
             .ToList();
         if (granted.Count == 0)
         {
+            await audit.CallerAsync(httpContext, AccessAuditActions.DeviceApproved, AccessAuditOutcomes.Failed, username,
+                "holds none of the " + AccessAudit.Scopes(entry.RequestedScopes) + " requested").ConfigureAwait(false);
             return TypedResults.Problem(
                 statusCode: StatusCodes.Status403Forbidden,
                 title: "Insufficient scope",
@@ -467,12 +496,14 @@ public static class AuthEndpoints
             ? DateTimeOffset.FromUnixTimeSeconds(authTimeUnix).UtcDateTime
             : null;
         entry.Status = DeviceCodeStore.DeviceStatus.Approved;
+        await audit.CallerAsync(httpContext, AccessAuditActions.DeviceApproved, AccessAuditOutcomes.Succeeded, username,
+            "granted " + AccessAudit.Scopes(granted)).ConfigureAwait(false);
         return TypedResults.NoContent();
     }
 
     /// <summary>Deny a pending device flow from an authenticated session.</summary>
-    private static Results<NoContent, ProblemHttpResult> DenyDeviceAsync(
-        DeviceApprovalRequest request, DeviceCodeStore store, TimeProvider clock, HttpContext httpContext)
+    private static async Task<Results<NoContent, ProblemHttpResult>> DenyDeviceAsync(
+        DeviceApprovalRequest request, DeviceCodeStore store, TimeProvider clock, HttpContext httpContext, AccessAudit audit)
     {
         NeverCache(httpContext);
         if (request is null || string.IsNullOrWhiteSpace(request.UserCode))
@@ -483,10 +514,14 @@ public static class AuthEndpoints
         var entry = store.FindByUserCode(request.UserCode, clock.GetUtcNow().UtcDateTime);
         if (entry is null)
         {
+            await audit.CallerAsync(httpContext, AccessAuditActions.DeviceDenied, AccessAuditOutcomes.Failed,
+                AccessAudit.ActorOf(httpContext.User), "unknown or expired code").ConfigureAwait(false);
             return TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Unknown or expired code");
         }
 
         entry.Status = DeviceCodeStore.DeviceStatus.Denied;
+        await audit.CallerAsync(httpContext, AccessAuditActions.DeviceDenied, AccessAuditOutcomes.Succeeded,
+            AccessAudit.ActorOf(httpContext.User), "refused " + AccessAudit.Scopes(entry.RequestedScopes)).ConfigureAwait(false);
         return TypedResults.NoContent();
     }
 
