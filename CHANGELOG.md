@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **SQLFlow runs on .NET 10,** the long-term support release, supported to November 2028; .NET 9 left support on
+  2026-11-10. Building needs the .NET 10 SDK, the images build on `sdk:10.0` and run on `aspnet:10.0` and
+  `runtime:10.0` (Ubuntu 24.04), and a list a catalog query filters by still travels as one parameter, however long
+  ([getting started](docs/reference/guides/getting-started.md)).
 - **Each role does what its scopes allow.** Read, operate and author routes check their scope; registering, editing or
   removing a repository source is an admin's; the GUI offers an action only to a session holding its scope
   ([authentication and identity](docs/reference/concepts/authentication-and-identity.md#tokens-scopes-and-roles)).

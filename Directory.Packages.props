@@ -51,12 +51,12 @@
     <PackageVersion Include="LibGit2Sharp" Version="0.32.0" />
     <!-- The EF-managed shadow catalog (SqlFlow.Catalog): a read-model of the git/YAML estate + on-disk run logs,
          the backing store for the GUI/API tier. EF lives ONLY here, never in the engine. -->
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.23" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
     <!-- The control plane (SqlFlow.ControlPlane): the enterprise API + coordination host over the shadow catalog.
-         JWT bearer auth, the built-in .NET 9 OpenAPI document, and EF health-check probe for readiness. -->
-    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="9.0.23" />
+         JWT bearer auth, the built-in .NET 10 OpenAPI document, and EF health-check probe for readiness. -->
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
     <!-- Identity for the control plane's user store: PasswordHasher (PBKDF2) for local SQLFlow users, and the
          OpenID Connect protocol stack for validating Microsoft Entra ID tokens on the /auth/exchange endpoint.
          JwtBearer only declares an OpenIdConnect floor (8.0.1); transitive pinning lifts it to the version below,
@@ -69,8 +69,8 @@
          .NET team recommends over the legacy System.Net.Mail.SmtpClient (which lacks implicit TLS and modern
          auth). Only the SMTP provider uses it; the Graph provider is plain HTTP against Microsoft Graph. -->
     <PackageVersion Include="MailKit" Version="5.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.23" />
+    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
     <!-- The Slack bot (SqlFlow.SlackBot): SlackNet is the Socket Mode + Web API client (no public inbound
          endpoint needed); the Azure AI Foundry agent is driven directly over the OpenAI Responses API
          (System.Net.Http + Azure.Identity for the managed-identity token), the surface current model
@@ -92,6 +92,10 @@
     <!-- Pinned for every project (transitive pinning): libraries ask for 10.0.3 and 10.0.10, inside the .NET denial of
          service advisory GHSA-jhxf-6qff-p2jg, which 10.0.16 fixes. -->
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
+    <!-- Not referenced by any project: on net10.0 Microsoft.IdentityModel.Tokens (through the SQL driver and the OpenID
+         Connect stack) asks for 10.0.2, inside the same advisory GHSA-jhxf-6qff-p2jg. Transitive pinning lifts every
+         project to 10.0.16; drop it once IdentityModel asks for a patched version itself. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <!-- Test stack -->

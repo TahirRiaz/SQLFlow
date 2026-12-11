@@ -442,7 +442,7 @@ public static class ControlPlaneHost
             var product = context.ApplicationServices.GetRequiredService<ProductBranding>();
             if (!product.IsSqlFlow)
             {
-                document.Info ??= new Microsoft.OpenApi.Models.OpenApiInfo();
+                document.Info ??= new Microsoft.OpenApi.OpenApiInfo();
                 document.Info.Title = product.ProductName;
                 document.Info.Description = product.Lockup;
             }
@@ -539,12 +539,11 @@ public static class ControlPlaneHost
                 ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
                 ForwardLimit = options.Proxy.ForwardLimit,
             };
-            forwarded.KnownNetworks.Clear();
+            forwarded.KnownIPNetworks.Clear();
             forwarded.KnownProxies.Clear();
             foreach (var cidr in options.Proxy.KnownNetworks)
             {
-                var (prefix, length) = ProxyOptions.ParseNetwork(cidr);
-                forwarded.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(prefix, length));
+                forwarded.KnownIPNetworks.Add(ProxyOptions.ParseNetwork(cidr));
             }
 
             foreach (var proxy in options.Proxy.KnownProxies)

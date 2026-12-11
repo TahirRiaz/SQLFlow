@@ -38,7 +38,7 @@ public sealed class ControlPlaneLocalEnvFileTests : IDisposable
     {
         // The host runs out of bin/<configuration>/<framework>, several levels under the checkout that holds the file.
         Write(string.Empty, "SQLFLOW_TEST_FROM_PARENT=applied");
-        var contentRoot = Path.Combine(_root, "src", "host", "bin", "Release", "net9.0");
+        var contentRoot = Path.Combine(_root, "src", "host", "bin", "Release", "net10.0");
         Directory.CreateDirectory(contentRoot);
         Remember("SQLFLOW_TEST_FROM_PARENT");
 

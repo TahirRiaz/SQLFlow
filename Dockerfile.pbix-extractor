@@ -8,10 +8,10 @@
 # Build from the repository root:
 #   docker build -f Dockerfile.pbix-extractor -t sqlflow-pbix-extractor:latest .
 
-# The native tool is built on the same Debian release the ASP.NET runtime image uses, so the shared libraries it
+# The native tool is built on the same Ubuntu release the ASP.NET runtime image uses (24.04), so the shared libraries it
 # links against are the ones installed below. Its test suite runs here too: an image whose extractor fails its own
 # checks is not built.
-FROM debian:bookworm-slim AS native
+FROM ubuntu:noble AS native
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential pkg-config libzip-dev libexpat1-dev libsqlite3-dev libjansson-dev \
@@ -23,15 +23,15 @@ COPY tools/pbix-extract/vendor ./vendor
 COPY tools/pbix-extract/tests ./tests
 RUN make && make test
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY . .
 RUN dotnet publish src/SqlFlow.PbixExtractor/SqlFlow.PbixExtractor.csproj \
     -c Release -o /app /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libzip4 libexpat1 libsqlite3-0 libjansson4 \
+    && apt-get install -y --no-install-recommends libzip4t64 libexpat1 libsqlite3-0 libjansson4 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app .

@@ -39,7 +39,7 @@ public static class CliBinary
             {
                 foreach (var config in new[] { "Release", "Debug" })
                 {
-                    var candidate = Path.Combine(projectBin, config, "net9.0", "sqlflow.dll");
+                    var candidate = Path.Combine(projectBin, config, "net10.0", "sqlflow.dll");
                     if (File.Exists(candidate))
                     {
                         return candidate;

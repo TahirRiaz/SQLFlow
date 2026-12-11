@@ -179,7 +179,7 @@ public sealed class ControlPlaneProcessFixture : IAsyncLifetime
             {
                 foreach (var config in new[] { "Release", "Debug" })
                 {
-                    var candidate = Path.Combine(projectBin, config, "net9.0", "SqlFlow.ControlPlane.dll");
+                    var candidate = Path.Combine(projectBin, config, "net10.0", "SqlFlow.ControlPlane.dll");
                     if (File.Exists(candidate))
                     {
                         return candidate;

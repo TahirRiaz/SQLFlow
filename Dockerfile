@@ -6,7 +6,7 @@
 # Directory.Packages.props and the cross-project references both span the repo):
 #   docker build -t sqlflow-control-plane:latest .
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY . .
 # Framework-dependent publish (run via `dotnet <dll>`, no native apphost). Building inside the linux SDK image
@@ -15,11 +15,9 @@ COPY . .
 RUN dotnet publish src/SqlFlow.ControlPlane/SqlFlow.ControlPlane.csproj \
     -c Release -o /app /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
-# LibGit2Sharp's bundled native git needs OpenSSL present on the Debian runtime image for HTTPS remotes.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libssl3 \
-    && rm -rf /var/lib/apt/lists/*
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+# LibGit2Sharp's bundled native git takes OpenSSL for HTTPS remotes from the runtime image, which carries it for .NET
+# itself (libssl3t64 on Ubuntu 24.04).
 WORKDIR /app
 COPY --from=build /app .
 # Listen on 8080 (the unprivileged port the .NET container images default to) and run as the image's non-root user.

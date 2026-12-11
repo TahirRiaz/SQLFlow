@@ -890,8 +890,12 @@ public sealed class ProxyOptions
         }
     }
 
-    /// <summary>Parses a CIDR into its prefix and length, throwing a configuration error naming the bad entry.</summary>
-    public static (IPAddress Prefix, int PrefixLength) ParseNetwork(string cidr)
+    /// <summary>
+    /// Parses a CIDR into the network it names, throwing a configuration error naming the bad entry. An entry with bits
+    /// set past its prefix (<c>10.0.0.1/8</c>) names the network those bits sit in, as it always has: the framework's
+    /// <see cref="IPNetwork"/> refuses such a base address, so the bits are cleared first.
+    /// </summary>
+    public static IPNetwork ParseNetwork(string cidr)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cidr);
         var parts = cidr.Split('/', 2, StringSplitOptions.TrimEntries);
@@ -901,7 +905,14 @@ public sealed class ProxyOptions
             && length >= 0
             && length <= (prefix.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32))
         {
-            return (prefix, length);
+            var bytes = prefix.GetAddressBytes();
+            for (var i = 0; i < bytes.Length; i++)
+            {
+                var kept = Math.Clamp(length - (i * 8), 0, 8);
+                bytes[i] &= (byte)(0xFF << (8 - kept));
+            }
+
+            return new IPNetwork(new IPAddress(bytes), length);
         }
 
         throw new InvalidOperationException(

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/TahirRiaz/SQLFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/TahirRiaz/SQLFlow/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![.NET 9](https://img.shields.io/badge/.NET-9.0-512BD4.svg)](https://dotnet.microsoft.com/)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](https://dotnet.microsoft.com/)
 
 **Metadata-driven, self-evolving ETL for SQL Server. Pipelines are YAML in git; SQLFlow writes the SQL.**
 
@@ -23,7 +23,7 @@ Around that engine sits a complete data platform:
 A single flow file still runs entirely on its own: `sqlflow plan` and `sqlflow run` need no control
 database and no setup. The platform is the upgrade, not the entry fee.
 
-> This is **SQLFlow v3**, a rebuild on .NET 9. The earlier v2 (a Blazor UI over a SQL Server
+> This is **SQLFlow v3**, a rebuild on .NET 10. The earlier v2 (a Blazor UI over a SQL Server
 > metadata database) is preserved at the [`v2`](https://github.com/TahirRiaz/SQLFlow/tree/v2) tag;
 > see [SQLFlow v2](#sqlflow-v2) below.
 
@@ -330,7 +330,7 @@ the catalog database (`db`), computes lineage (`lineage`), and runs a worker nod
 
 ## Build and test
 
-Requires the [.NET 9 SDK](https://dotnet.microsoft.com/download).
+Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
 ```bash
 dotnet build SqlFlow.sln

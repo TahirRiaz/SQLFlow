@@ -41,7 +41,7 @@ This guide takes you from a clean checkout to a loaded SQL Server table, then wa
 
 ## Prerequisites
 
-- .NET 9 SDK (the CLI is `src/SqlFlow.Cli.Host`, run via `dotnet run`).
+- .NET 10 SDK (the CLI is `src/SqlFlow.Cli.Host`, run via `dotnet run`).
 - A SQL Server you can create tables in (local instance, container, or Azure SQL).
 
 All CLI examples below use the source-tree invocation form:

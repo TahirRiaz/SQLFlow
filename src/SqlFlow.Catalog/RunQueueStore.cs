@@ -1191,7 +1191,7 @@ public static class RunQueueStore
     /// millisecond; a longer one in whole seconds, where <c>DATEDIFF</c> in milliseconds would overflow and fail the
     /// write that ends it.
     /// </summary>
-    private static Expression<Func<SetPropertyCalls<CatalogRun>, SetPropertyCalls<CatalogRun>>> Ended(
+    private static Action<UpdateSettersBuilder<CatalogRun>> Ended(
         string status, string error, DateTime nowUtc)
     {
         var timedInMilliseconds = nowUtc - RunElapsed.MillisecondSpan;

@@ -4,7 +4,7 @@ Thanks for your interest in contributing! This guide gets you productive quickly
 
 ## Prerequisites
 
-- [.NET 9 SDK](https://dotnet.microsoft.com/download)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
 - (Optional, for end-to-end runs) a SQL Server instance - LocalDB, a container, or Azure SQL
 
 ## Getting started
