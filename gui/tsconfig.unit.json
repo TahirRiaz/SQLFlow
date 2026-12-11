@@ -29,6 +29,7 @@
     "src/modules/lineageDescriptionKind.ts",
     "src/modules/reportKind.ts",
     "src/features/reports/reportModel.ts",
+    "src/features/access-audit/accessAudit.ts",
     "src/features/catalog/databaseTree.ts",
     "src/features/external-triggers/workflow.ts",
     "src/features/catalog/nodeIds.ts",

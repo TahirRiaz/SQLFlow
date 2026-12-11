@@ -630,7 +630,10 @@
         "src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs",
         "src/SqlFlow.ControlPlane/Maintenance/MaintenanceRunner.cs",
         "src/SqlFlow.ControlPlane/Maintenance/CatalogStorageContributor.cs",
-        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs"
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "gui/src/features/access-audit/AccessAuditPage.tsx",
+        "gui/src/features/access-audit/accessAudit.ts",
+        "gui/src/layout/nav.ts"
       ]
     },
     {

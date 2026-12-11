@@ -38,6 +38,9 @@ sourceRefs:
   - src/SqlFlow.ControlPlane/Maintenance/MaintenanceRunner.cs
   - src/SqlFlow.ControlPlane/Maintenance/CatalogStorageContributor.cs
   - src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs
+  - gui/src/features/access-audit/AccessAuditPage.tsx
+  - gui/src/features/access-audit/accessAudit.ts
+  - gui/src/layout/nav.ts
 ---
 
 # Access audit
@@ -111,7 +114,14 @@ recorded.
 
 ## Reading it
 
-`GET /api/v1/access-audit` (policy `admin`) answers a page of events, newest first:
+**Admin > Access audit** (`/access-audit`, admin only) lists the events newest first, a page at a time like every list:
+when, the action with how it ended (a green check or a red cross), who did it, on what, how they proved who they are, the
+address (the user agent on hover) and the detail. The search finds its text anywhere in an event but its time; the action,
+the outcome and the time window (the last 24 hours, 7, 30 or 90 days, or everything kept; the last 7 days at first) narrow
+it further, and the pager counts what they leave. The page remembers its filters, and the search waits for a pause in
+typing.
+
+The page reads `GET /api/v1/access-audit` (policy `admin`), which answers a page of events, newest first:
 
 | Parameter | Narrows to |
 | --- | --- |

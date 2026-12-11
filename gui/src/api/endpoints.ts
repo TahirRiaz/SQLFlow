@@ -4,7 +4,7 @@
 import { del, get, getAnonymous, getText, post, postAnonymous, postBinary, put, streamSse, type QueryParams, type SseFrame } from "./client";
 import type {
   RunExplained, RunParameterValues, RunValue, ScheduleParameters,
-  AccessToken, AllSearchResult, Attention, AuthProviders,
+  AccessAuditEvent, AccessToken, AllSearchResult, Attention, AuthProviders,
   ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatDiagram, ChatMessage, ChatTranscription,
   ColumnHit, ComputeTask, ComputeTaskAccepted, ComputeTaskRequest,
   DataStream, DataStreams, DispatchSnapshot, EstateEnvironments, FlowActivity, FlowFires,
@@ -716,6 +716,26 @@ export const userApi = {
   deactivate: (id: string) => post<User>(`/api/v1/users/${id}/deactivate`),
   setPassword: (id: string, password: string) => post<User>(`/api/v1/users/${id}/password`, { password }),
   roles: () => get<Role[]>("/api/v1/roles"),
+};
+
+// ---- Access audit (admin scope: who signed in, from where, and who changed whose access) -------------------------------
+
+export interface AccessAuditQuery extends PageQuery {
+  /** Events at or after this instant (ISO). */
+  from?: string;
+  /** Events before this instant (ISO). */
+  to?: string;
+  actor?: string;
+  subject?: string;
+  action?: string;
+  outcome?: string;
+  /** Text anywhere in the action, actor, subject, method, address, user agent or detail. */
+  q?: string;
+}
+
+export const accessAuditApi = {
+  /** One page of events, newest first. */
+  list: (query: AccessAuditQuery = {}) => get<PagedResult<AccessAuditEvent>>("/api/v1/access-audit", query as QueryParams),
 };
 
 // ---- AI contexts (admin scope: what the assistant may use, and the approval that lets it) ---------------------------

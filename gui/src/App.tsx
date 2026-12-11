@@ -39,6 +39,7 @@ const SubscribersPage = lazyRoute("SubscribersPage", () => import("./features/su
 const LineageGraphPage = lazyRoute("LineageGraphPage", () => import("./features/lineage/LineageGraphPage"));
 const SearchPage = lazyRoute("SearchPage", () => import("./features/search/SearchPage"));
 const UsersPage = lazyRoute("UsersPage", () => import("./features/users/UsersPage"));
+const AccessAuditPage = lazyRoute("AccessAuditPage", () => import("./features/access-audit/AccessAuditPage"));
 const SemanticLayerPage = lazyRoute("SemanticLayerPage", () => import("./features/semantic-layer/SemanticLayerPage"));
 const ExternalTriggersPage = lazyRoute("ExternalTriggersPage", () => import("./features/external-triggers/ExternalTriggersPage"));
 const AccessTokensPage = lazyRoute("AccessTokensPage", () => import("./features/tokens/AccessTokensPage"));
@@ -128,6 +129,14 @@ export function workbenchPages() {
         element={(
           <RequireScope scope="admin">
             <UsersPage />
+          </RequireScope>
+        )}
+      />
+      <Route
+        path="/access-audit"
+        element={(
+          <RequireScope scope="admin">
+            <AccessAuditPage />
           </RequireScope>
         )}
       />

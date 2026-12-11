@@ -2149,6 +2149,24 @@ export interface Role {
   description: string;
 }
 
+/** One event of the access audit: a sign-in, a token, a device approval, a user change or a configured credential. */
+export interface AccessAuditEvent {
+  id: number;
+  occurredUtc: string;
+  /** The action code, such as `signin.failed` (the control plane's `AccessAuditActions`). */
+  action: string;
+  outcome: "succeeded" | "failed";
+  /** Who did it; null when nobody could be named. */
+  actor: string | null;
+  /** What it acted on: an account, a token's id, a credential's prefix, a trigger. */
+  subject: string | null;
+  /** How the actor proved who they are: password, entra, bootstrap, device, pat, session, trigger, configuration. */
+  method: string | null;
+  clientIp: string | null;
+  userAgent: string | null;
+  detail: string | null;
+}
+
 /** Renames a user and rewrites their display name and email; null clears an optional field. */
 export interface UpdateUserProfileRequest {
   username: string;
