@@ -384,11 +384,11 @@
 
 /*
   React Flow (lineage graph) draws from the workbench tokens in both modes. The library ships a palette of its own per
-  color mode (neutral grays in dark) behind `--xy-*-default` variables, and its stylesheet loads with the graph's
-  chunk, after this one, so a rule here on one of its classes loses to it. The unsuffixed variables below are the
-  library's own override points and win over its defaults wherever they are read: the canvas is the editor surface,
-  a node is a card on it, and an edge's label sits on the canvas color, so it interrupts the line it names without
-  drawing a box around itself.
+  color mode (neutral grays in dark) behind `--xy-*-default` variables, in its `xyflow` cascade layer, so a rule here,
+  outside any layer, wins over its rules on the same class whichever stylesheet loads first. The unsuffixed variables
+  below are the library's own override points and win over its defaults wherever they are read: the canvas is the
+  editor surface, a node is a card on it, and an edge's label sits on the canvas color, so it interrupts the line it
+  names without drawing a box around itself.
 */
 .react-flow {
   --xy-background-color: var(--background);

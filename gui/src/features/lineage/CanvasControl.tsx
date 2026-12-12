@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Panel, useReactFlow, useStore } from "@xyflow/react";
+import { Panel, useOptionsStore, useReactFlow, useViewportStore } from "@xyflow/react";
 import {
   ArrowDownFromLine, ArrowLeftFromLine, ArrowRightFromLine, ArrowUpFromLine, Infinity as AllHops, Maximize, Minus, Plus,
   UnfoldHorizontal, UnfoldVertical, type LucideIcon,
@@ -203,8 +203,11 @@ export function CanvasControl({ orientation, trace, onFit, children }: {
   children: ReactNode;
 }) {
   const flow = useReactFlow();
-  const atLeast = useStore((state) => state.transform[2] <= state.minZoom);
-  const atMost = useStore((state) => state.transform[2] >= state.maxZoom);
+  // The zoom bounds are the canvas's settings and the zoom is its viewport's; each answer re-renders only when it flips.
+  const minZoom = useOptionsStore((state) => state.minZoom);
+  const maxZoom = useOptionsStore((state) => state.maxZoom);
+  const atLeast = useViewportStore((state) => state.transform[2] <= minZoom);
+  const atMost = useViewportStore((state) => state.transform[2] >= maxZoom);
   const mapped = children !== null && children !== undefined && children !== false;
   const side = mapped ? "top" as const : "right" as const;
   // Over a map every group is a row with a rule above it; in a stack a rule parts one group from the next.
