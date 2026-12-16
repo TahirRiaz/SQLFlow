@@ -436,6 +436,13 @@ public class CatalogRun
     /// file set)</c> or <c>last-modified</c>), projected from <c>result.dataSetConvention</c>. Null for a flow that
     /// emits no <c>DataSet_DW</c> (relational ingestion, sp/hc flows).</summary>
     public string? DataSetConvention { get; set; }
+
+    /// <summary>What the run's key match (deleted-row detection) came to, as compact JSON of the artifact's
+    /// <c>result.matchKeys</c>: the rows it weighed, found gone and marked, or withheld and why. Projected for a run of any
+    /// kind whose result holds one, the built-in ingestion kind above all, whose whole result the row does not keep: a
+    /// withheld key match is approved from it, and the run's page says it from it. Null when the run ran no key match or
+    /// ended before it, and for an outcome over <see cref="CatalogProjection.MaxMatchKeysJsonChars"/>.</summary>
+    public string? MatchKeysJson { get; set; }
 }
 
 /// <summary>

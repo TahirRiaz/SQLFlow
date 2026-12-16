@@ -442,24 +442,23 @@ public sealed class MatchKeyGeneratorTests
     }
 
     [Fact]
-    public void ARunsResult_GivesBackItsKeyMatch_OrNoneWhenItKeepsNone()
+    public void ARunsKeyMatch_IsReadFromWhatItKept_OrNoneWhenItKeptNone()
     {
-        var result = """
-            {"rowsLoaded":3,"matchKeys":{"action":"tag","thresholdPercent":100,"flowThresholdPercent":20,"thresholdFromRun":true,"thresholdRows":640,
-             "sourceKeys":160,"totalRows":800,"candidateRows":700,"affectedRows":0,"resurrectedRows":0,"withheld":"threshold"}}
+        var kept = """
+            {"action":"tag","thresholdPercent":100,"flowThresholdPercent":20,"thresholdFromRun":true,"thresholdRows":640,
+             "sourceKeys":160,"totalRows":800,"candidateRows":700,"affectedRows":0,"resurrectedRows":0,"withheld":"threshold"}
             """;
-        var outcome = MatchKeyOutcome.FromRunResult(result);
+        var outcome = MatchKeyOutcome.FromJson(kept);
         Assert.NotNull(outcome);
         Assert.Equal(("tag", 100, 20, true, 640L), (outcome!.Action, outcome.ThresholdPercent, outcome.FlowThresholdPercent, outcome.ThresholdFromRun, outcome.ThresholdRows));
         Assert.Equal((800L, 700L, 0L, MatchKeyWithheldReasons.Threshold), (outcome.TotalRows, outcome.CandidateRows, outcome.AffectedRows, outcome.Withheld));
         Assert.Equal(87.5, outcome.CandidatePercent);
 
-        Assert.Null(MatchKeyOutcome.FromRunResult(null));
-        Assert.Null(MatchKeyOutcome.FromRunResult(" "));
-        Assert.Null(MatchKeyOutcome.FromRunResult("""{"rowsLoaded":3}"""));
-        Assert.Null(MatchKeyOutcome.FromRunResult("""{"matchKeys":null}"""));
-        Assert.Null(MatchKeyOutcome.FromRunResult("[1]"));
-        var ex = Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromRunResult("""{"matchKeys":{"action":"tag"}}"""));
-        Assert.Contains("key match outcome", ex.Message, StringComparison.Ordinal);
+        Assert.Null(MatchKeyOutcome.FromJson(null));
+        Assert.Null(MatchKeyOutcome.FromJson(" "));
+        Assert.Contains("JSON Array", Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromJson("[1]")).Message, StringComparison.Ordinal);
+        Assert.Contains("JSON Null", Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromJson("null")).Message, StringComparison.Ordinal);
+        var ex = Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromJson("""{"action":"tag"}"""));
+        Assert.StartsWith("The run's key match outcome is not one this engine reads", ex.Message, StringComparison.Ordinal);
     }
 }

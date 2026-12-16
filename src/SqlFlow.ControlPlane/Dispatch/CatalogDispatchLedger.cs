@@ -60,7 +60,8 @@ public sealed class CatalogDispatchLedger : IDispatchLedger
         => WithScopeAsync((services, catalog) =>
         {
             // A registered kind's result object is recorded on the run row, where a fan-out root and the run page read
-            // it; a built-in kind's result is projected into the typed columns instead.
+            // it; a built-in kind's result is projected into the typed columns instead, its key match among them, which
+            // every kind's run keeps (CatalogRun.MatchKeysJson).
             var documents = services.GetRequiredService<YamlDocumentLoader>();
             return RunQueueStore.RecordOutcomeAsync(
                 catalog, runId, node, attempt, outcome, failure, artifactJson, nowUtc,

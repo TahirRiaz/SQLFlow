@@ -63,40 +63,27 @@ public sealed record MatchKeyOutcome
     private static readonly JsonSerializerOptions ResultOptions = new(JsonSerializerDefaults.Web);
 
     /// <summary>
-    /// The key match a run's result keeps (<c>result.matchKeys</c> of run.json, as the catalog projects the result), or null
-    /// when the result holds none: the run ran no key match, failed before it, or its result was too large to keep. A
-    /// <c>matchKeys</c> that is not an outcome this engine wrote is a <see cref="SqlFlowException"/> naming the run's result.
+    /// The key match a run kept (<c>result.matchKeys</c> of its run.json, as the catalog keeps it on the run's row,
+    /// CatalogRun.MatchKeysJson), or null when it kept none: the run ran no key match, or ended before it. An outcome that is
+    /// not one this engine wrote is a <see cref="SqlFlowException"/> saying so.
     /// </summary>
-    public static MatchKeyOutcome? FromRunResult(string? resultJson)
+    public static MatchKeyOutcome? FromJson(string? outcomeJson)
     {
-        if (string.IsNullOrWhiteSpace(resultJson))
+        if (string.IsNullOrWhiteSpace(outcomeJson))
         {
             return null;
         }
 
         try
         {
-            using var document = JsonDocument.Parse(resultJson);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return null;
-            }
-
-            foreach (var property in document.RootElement.EnumerateObject())
-            {
-                if (string.Equals(property.Name, "matchKeys", StringComparison.OrdinalIgnoreCase))
-                {
-                    return property.Value.ValueKind == JsonValueKind.Object
-                        ? property.Value.Deserialize<MatchKeyOutcome>(ResultOptions)
-                        : null;
-                }
-            }
-
-            return null;
+            using var document = JsonDocument.Parse(outcomeJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                ? document.RootElement.Deserialize<MatchKeyOutcome>(ResultOptions)
+                : throw new SqlFlowException($"The run's key match outcome is a JSON {document.RootElement.ValueKind}, not the object this engine writes.");
         }
         catch (JsonException ex)
         {
-            throw new SqlFlowException($"The run's result does not hold a key match outcome this engine reads: {ex.Message}", ex);
+            throw new SqlFlowException($"The run's key match outcome is not one this engine reads: {ex.Message}", ex);
         }
     }
 }

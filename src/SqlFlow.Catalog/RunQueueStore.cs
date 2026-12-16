@@ -1452,6 +1452,9 @@ public static class RunQueueStore
         target.IncrementalWatermark = projected.IncrementalWatermark;
         target.IncrementalWatermarkSource = projected.IncrementalWatermarkSource;
         target.DataSetConvention = projected.DataSetConvention;
+        // What its key match came to, for every kind: the built-in ingestion kind keeps no result on its row, and a withheld
+        // key match is approved from this.
+        target.MatchKeysJson = projected.MatchKeysJson;
         // Fill only, never overwrite: an enqueued run already carries what asked for it (a schedule, a person),
         // and the projection's view of an artifact is always "cli". This assigns solely on the path where the
         // completion inserts a row that was never enqueued, which IS a node-local execution.

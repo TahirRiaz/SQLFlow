@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using SqlFlow.Core;
+using SqlFlow.Core.Ingestion;
 using SqlFlow.Core.Secrets;
 
 namespace SqlFlow.Cli.Remote;
@@ -1210,6 +1211,11 @@ internal static partial class RemoteVerbs
             Console.WriteLine($"  key match:   at most {rows} row(s) marked or deleted, whatever their share{(run.RequestedBy is null ? string.Empty : $", given by {run.RequestedBy}")}");
         }
 
+        if (KeyMatchLine(run.MatchKeysJson) is { } keyMatch)
+        {
+            Console.WriteLine($"  key match:   {keyMatch}");
+        }
+
         if (run.IncrementalMode is not null)
         {
             Console.WriteLine($"  incremental: {run.IncrementalMode}{(run.IncrementalWatermark is null ? string.Empty : $", watermark {run.IncrementalWatermark} ({run.IncrementalWatermarkSource})")}{(run.IncrementalFilter is null ? string.Empty : $", filter {run.IncrementalFilter}")}");
@@ -1230,6 +1236,46 @@ internal static partial class RemoteVerbs
             Console.WriteLine($"  failed at:   statement {run.FailedStatementOrdinal} ({run.FailedStatementStep})");
             Console.WriteLine(Indent(run.FailedStatementSql, "      "));
         }
+    }
+
+    /// <summary>
+    /// What a run's key match came to, in a line (sqlflow/docs/reference/flow/ing-match-keys-threshold.md): the rows it found gone
+    /// of the rows it weighed and what it did with them, or that it held them and why; null for a run that ran none.
+    /// </summary>
+    internal static string? KeyMatchLine(string? matchKeysJson)
+    {
+        MatchKeyOutcome? outcome;
+        try
+        {
+            outcome = MatchKeyOutcome.FromJson(matchKeysJson);
+        }
+        catch (SqlFlowException ex)
+        {
+            return ex.Message;
+        }
+
+        if (outcome is null)
+        {
+            return null;
+        }
+
+        if (outcome.Withheld == MatchKeyWithheldReasons.EmptySource)
+        {
+            return "the source's key read landed no key, so it marked nothing (withheld: empty-source)";
+        }
+
+        var found = string.Create(CultureInfo.InvariantCulture,
+            $"{outcome.CandidateRows} of {outcome.TotalRows} row(s) ({outcome.CandidatePercent:0.#}%) gone from the source");
+        if (outcome.Withheld is null)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{found}, {outcome.AffectedRows} {(outcome.Action == "delete" ? "deleted" : "marked deleted")}");
+        }
+
+        var limit = outcome.ThresholdRows is { } rows && outcome.CandidateRows > rows
+            ? string.Create(CultureInfo.InvariantCulture, $"the {rows} row(s) the run allowed")
+            : string.Create(CultureInfo.InvariantCulture, $"its {outcome.ThresholdPercent}% threshold");
+        return $"{found}, held for approval, above {limit}: approve them on the run's page (Approve)";
     }
 
     private static void PrintTraceEntry(RunTraceEntryDto entry)

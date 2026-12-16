@@ -216,6 +216,7 @@ public sealed class CatalogDbContext : DbContext
             entity.Property(r => r.IncrementalWatermark).HasMaxLength(512);
             entity.Property(r => r.IncrementalWatermarkSource).HasMaxLength(256);
             entity.Property(r => r.DataSetConvention).HasMaxLength(128);
+            entity.Property(r => r.MatchKeysJson).HasMaxLength(CatalogProjection.MaxMatchKeysJsonChars);
             entity.Property(r => r.TriggerSource).HasMaxLength(16);
             entity.Property(r => r.Operation).HasMaxLength(32);
             entity.Property(r => r.RequestedBy).HasMaxLength(256);

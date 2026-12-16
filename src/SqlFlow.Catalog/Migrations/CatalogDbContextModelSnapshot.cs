@@ -2005,6 +2005,10 @@ namespace SqlFlow.Catalog.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
 
+                    b.Property<string>("MatchKeysJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
                     b.Property<int?>("MatchKeysThresholdPercent")
                         .HasColumnType("int");
 

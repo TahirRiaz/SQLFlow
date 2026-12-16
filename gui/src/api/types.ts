@@ -392,6 +392,9 @@ export interface RunDetail extends RunSummary {
   /** The most rows this run let its key match mark deleted (or delete), whatever their share (given by requestedBy): an
    * approval of a withheld key match gives the rows the person was shown. Null for a run given no such bound. */
   matchKeysThresholdRows?: number | null;
+  /** What the run's key match came to, as JSON of its run.json's result.matchKeys: the rows it weighed, found gone and marked,
+   * or withheld and why. Null for a run that ran none; absent from a control plane that predates it. */
+  matchKeysJson?: string | null;
   /** True when this run evaluated the flow's data-quality assertions (manual-mode ones included) against the
    * current target without loading anything (the on-demand assertion run). */
   assertionsOnly: boolean;
@@ -988,7 +991,8 @@ export interface KeyMatchApprovalPlan {
   atUtc?: string | null;
   approvable: boolean;
   refusal?: string | null;
-  /** A later run of the flow whose key match supersedes this one's, when one does. */
+  /** The flow's later run whose key match stands in place of this one's, when one does: the plan's counts are that run's,
+   * and an approval approves them. */
   laterRunId?: string | null;
   followers: KeyMatchApprovalFollower[];
   /** What the person types to confirm (where a flow that follows acts, say); absent when nothing is asked. */

@@ -312,8 +312,8 @@ function RunDetailContent({ runId }: { runId: string }) {
   // statement). Once a running run's cancel is in flight, the button is disabled and a "cancelling" badge shows,
   // until polling reflects the terminal "cancelled" status.
   const cancellable = run.status === "queued" || run.status === "running";
-  // What the run's key match held, when it withheld its action: its result keeps it. Null for any other run.
-  const runKeyMatch = run.flowKind === "ing" ? runMatchKeys(run.resultJson) : null;
+  // What the run's key match held, when it withheld its action: the run keeps what its key match came to. Null for any other run.
+  const runKeyMatch = run.flowKind === "ing" ? runMatchKeys(run.matchKeysJson) : null;
   const withheld = runKeyMatch !== null && runKeyMatch.withheld ? runKeyMatch : null;
   const cancelling = run.status === "running" && run.cancelRequestedUtc !== null;
   // What a GUI module adds for this run's kind: header actions, chips and counts, a card above the tabs, and tabs of its

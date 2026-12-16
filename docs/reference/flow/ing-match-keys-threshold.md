@@ -79,7 +79,11 @@ the flow again letting through exactly these rows; or raise matchKeys.thresholdP
 
 The run's page says it above its details, with **Approve** beside it ([Approving what it held](#approving-what-it-held)).
 
-The run's result (`run.json`, `result.matchKeys`) keeps what the key match came to, on every run, whether it acted or not:
+The run's result (`run.json`, `result.matchKeys`) keeps what the key match came to, on every run, whether it acted or not.
+The catalog keeps the same object on the run's row (`MatchKeysJson`, `matchKeysJson` on `GET /api/v1/runs/{runId}`), on
+whichever path the run is recorded by (a queued run's completion, a repository sync), though it keeps no ingestion run's
+whole result; `sqlflow runs show` says it in a line (`key match:   248 of 277 row(s) (89.5%) gone from the source, held
+for approval, above its 20% threshold: ...`). A run recorded before the catalog kept it has none.
 
 | Field | What it holds |
 | --- | --- |
@@ -158,7 +162,9 @@ operate scope. A host module may offer the same approval where its own pages mee
 reads the target's marks, say). **Approve** opens a dialog that reads `GET /api/v1/runs/{runId}/key-match-approval` and says, before
 anything is queued:
 
-- the flow, the table and the rows held of the rows weighed, and why;
+- the flow, the table and the rows held of the rows weighed, and why; the key match is the flow's latest, so a dialog
+  opened on an earlier run (from a note that named it before the flow ran again) shows the later run's count, says which
+  run it is (`laterRunId`), and approves that count;
 - what approving runs, in order: the flow again, its key match letting through at most the rows shown; then each flow a
   host module runs after it, with what it does and the most it lets through;
 - a word to type when a flow that follows asks one (where that flow acts, say).
@@ -167,14 +173,14 @@ anything is queued:
 queues one run group (mode `approval`, anchored on the flow): the flow first, with `matchKeysThresholdPercent` 100 and
 `matchKeysThresholdRows` the rows shown, then the followers, in the next wave, each run only once the flow's run has
 succeeded. Every run keeps who approved (`RequestedBy`). The group page says **Approval of a key match** and offers no
-Re-run: a later withheld key match is approved on its own run.
+Re-run: a later withheld key match is approved as the one that stands.
 
 Nothing other than what was shown is approved. The plan says why it cannot be approved, and the approval is refused with 409:
 
 | The plan says | Why |
 | --- | --- |
-| `A later run of '<flow>', <id>, withheld <n> row(s) again: approve that run, whose count is the one that stands.` | A later run's key match came to another count. |
-| `A later run of '<flow>', <id>, ran the key match and marked <n> row(s): nothing of this run waits for an approval.` | A later run acted. |
+| `A later run of '<flow>', <id>, ran the key match and marked <n> row(s), so nothing waits for an approval.` | The flow's latest key match acted. |
+| `Run <id> of '<flow>' kept no key match, and no later run of it did: ... Run '<flow>' again: ...` (409, with no plan) | The run ran none, ended before it, or was recorded before the catalog kept a run's key match. |
 | `Run <id> of '<flow>' is queued or running; approve once it ends, ...` | The flow (or a flow that follows) is busy. |
 | `The source's key read landed no key at all, ... and no approval lets it through.` | `withheld: empty-source`. |
 | `What follows '<flow>' could not be settled: ...` | A host module could not say what follows; nothing is approved without it. |

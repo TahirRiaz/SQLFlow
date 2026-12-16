@@ -1,4 +1,4 @@
-// A run's key match as its result keeps it, and the words a page uses for one that withheld its action: the count of what it
+// A run's key match as its run keeps it, and the words a page uses for one that withheld its action: the count of what it
 // held of what it weighed, why, whether a person can approve it, and what approving runs first.
 
 import assert from "node:assert/strict";
@@ -9,11 +9,8 @@ import {
 } from "../src/features/runs/keyMatch.ts";
 
 const WITHHELD = JSON.stringify({
-  rowsLoaded: 3,
-  matchKeys: {
-    action: "tag", thresholdPercent: 20, flowThresholdPercent: 20, thresholdFromRun: false, sourceKeys: 3,
-    totalRows: 24, candidateRows: 21, affectedRows: 0, resurrectedRows: 0, withheld: "threshold",
-  },
+  action: "tag", thresholdPercent: 20, flowThresholdPercent: 20, thresholdFromRun: false, sourceKeys: 3,
+  totalRows: 24, candidateRows: 21, affectedRows: 0, resurrectedRows: 0, withheld: "threshold",
 });
 
 function keyMatch(overrides: Partial<RunMatchKeys>): RunMatchKeys {
@@ -24,20 +21,20 @@ function keyMatch(overrides: Partial<RunMatchKeys>): RunMatchKeys {
 }
 
 describe("a run's key match", () => {
-  it("is read from the run's result, whatever the case of its member names", () => {
+  it("is read from what the run keeps of it, whatever the case of its member names", () => {
     const read = runMatchKeys(WITHHELD);
     assert.deepEqual(read, keyMatch({}));
-    const pascal = JSON.stringify({ MatchKeys: { Action: "delete", ThresholdPercent: 100, TotalRows: 5, CandidateRows: 2, AffectedRows: 2, ThresholdRows: 2 } });
+    const pascal = JSON.stringify({ Action: "delete", ThresholdPercent: 100, TotalRows: 5, CandidateRows: 2, AffectedRows: 2, ThresholdRows: 2 });
     assert.deepEqual(runMatchKeys(pascal), {
       action: "delete", thresholdPercent: 100, flowThresholdPercent: 100, thresholdFromRun: false, thresholdRows: 2, sourceKeys: 0,
       totalRows: 5, candidateRows: 2, affectedRows: 2, resurrectedRows: 0, withheld: null,
     });
   });
 
-  it("is null for a result that keeps none, or none that reads", () => {
-    for (const result of [null, undefined, "", "  ", "not json", "[]", "{}", JSON.stringify({ matchKeys: 4 }),
-      JSON.stringify({ matchKeys: { action: "drop", totalRows: 1, candidateRows: 1, affectedRows: 0, thresholdPercent: 20 } }),
-      JSON.stringify({ matchKeys: { action: "tag", totalRows: "24", candidateRows: 1, affectedRows: 0, thresholdPercent: 20 } })]) {
+  it("is null for a run that keeps none, or none that reads", () => {
+    for (const result of [null, undefined, "", "  ", "not json", "[]", "{}", "4", "null",
+      JSON.stringify({ action: "drop", totalRows: 1, candidateRows: 1, affectedRows: 0, thresholdPercent: 20 }),
+      JSON.stringify({ action: "tag", totalRows: "24", candidateRows: 1, affectedRows: 0, thresholdPercent: 20 })]) {
       assert.equal(runMatchKeys(result), null, String(result));
     }
   });

@@ -1,28 +1,23 @@
-// A run's key match (deleted-row detection) as its result keeps it, and the words a page uses for one that withheld its
+// A run's key match (deleted-row detection) as its run keeps it, and the words a page uses for one that withheld its
 // action: what it held, why, and what approving does. The run page and a module's pages (a flow that reads the marks) say
 // it the same way (sqlflow/docs/reference/flow/ing-match-keys-threshold.md).
 
 import type { KeyMatchApprovalPlan, RunMatchKeys } from "../../api/types.ts";
 
-/** The key match a run's result keeps (`result.matchKeys` of the run's result JSON), or null when it keeps none or none that reads. */
-export function runMatchKeys(resultJson: string | null | undefined): RunMatchKeys | null {
-  if (resultJson === null || resultJson === undefined || resultJson.trim() === "") {
+/** The key match a run keeps (`matchKeysJson` of the run: its run.json's `result.matchKeys`), or null when it keeps none or none that reads. */
+export function runMatchKeys(matchKeysJson: string | null | undefined): RunMatchKeys | null {
+  if (matchKeysJson === null || matchKeysJson === undefined || matchKeysJson.trim() === "") {
     return null;
   }
 
-  let parsed: unknown;
+  let entry: unknown;
   try {
-    parsed = JSON.parse(resultJson);
+    entry = JSON.parse(matchKeysJson);
   } catch {
     return null;
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return null;
-  }
-
-  const entry = Object.entries(parsed).find(([name]) => name.toLowerCase() === "matchkeys")?.[1];
-  if (typeof entry !== "object" || entry === null) {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
     return null;
   }
 

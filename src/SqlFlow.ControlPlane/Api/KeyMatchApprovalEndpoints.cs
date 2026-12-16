@@ -53,10 +53,11 @@ public sealed record KeyMatchApprovalFollower(string FlowName, string FlowKind, 
 public sealed record KeyMatchApprovalFollowerDto(string FlowName, string FlowKind, Guid PipelineId, string Does, long Bound, string? Confirm);
 
 /// <summary>
-/// What approving a withheld key match does, or why it cannot be approved: the run that withheld and its flow, the table, the
-/// action, the rows it withheld of the rows it weighed and their share, the threshold that held them and why (<c>threshold</c>,
-/// <c>empty-source</c>), and when. <see cref="Approvable"/> is false with <see cref="Refusal"/> saying why (a later run of the
-/// flow supersedes this one, <see cref="LaterRunId"/> naming it; the flow is busy; the source read no key), and
+/// What approving a withheld key match does, or why it cannot be approved. The key match is the flow's latest: the run asked
+/// about (<see cref="RunId"/>), or a later run of the flow that kept its own (<see cref="LaterRunId"/>), whose count is then the
+/// one shown and approved. The plan holds its flow, the table, the action, the rows it withheld of the rows it weighed and their
+/// share, the threshold that held them and why (<c>threshold</c>, <c>empty-source</c>), and when. <see cref="Approvable"/> is
+/// false with <see cref="Refusal"/> saying why (the key match acted; the flow is busy; the source read no key), and
 /// <see cref="Followers"/> are the flows that run after it. <see cref="Confirm"/> is what the person types to confirm, null when
 /// nothing is asked.
 /// </summary>
@@ -83,9 +84,6 @@ public sealed record KeyMatchApprovalAccepted(Guid GroupId, Guid RunId, IReadOnl
 /// </summary>
 public static class KeyMatchApprovalEndpoints
 {
-    /// <summary>How many of a flow's runs after the one being approved are read to find a later key match.</summary>
-    private const int LaterRunsRead = 25;
-
     public static RouteGroupBuilder MapKeyMatchApprovalEndpoints(this RouteGroupBuilder group)
     {
         ArgumentNullException.ThrowIfNull(group);
@@ -205,7 +203,7 @@ public static class KeyMatchApprovalEndpoints
     {
         var run = await db.Runs.AsNoTracking()
             .Where(r => r.RunId == runId)
-            .Select(r => new { r.RunId, r.PipelineId, r.RepoId, r.FlowName, r.FlowKind, r.Status, r.StartUtc, r.EndUtc, r.ResultJson })
+            .Select(r => new { r.RunId, r.PipelineId, r.RepoId, r.FlowName, r.FlowKind, r.Status, r.StartUtc, r.EndUtc })
             .FirstOrDefaultAsync(ct).ConfigureAwait(false);
         if (run is null)
         {
@@ -218,25 +216,40 @@ public static class KeyMatchApprovalEndpoints
                 $"Run {runId:D} is a run of '{run.FlowName}', a '{run.FlowKind}' flow; only an ingestion flow's key match withholds rows a person approves."));
         }
 
+        // The key match that stands is the flow's latest: this run's, or a later run's when one kept its own. A card or a note
+        // that names an earlier run leads here all the same, and what is approved is the count of the run that stands, which the
+        // plan names (LaterRunId when it is not this one).
+        var standing = await db.Runs.AsNoTracking()
+            .Where(r => r.PipelineId == run.PipelineId && r.MatchKeysJson != null && (r.RunId == run.RunId || r.StartUtc > run.StartUtc))
+            .OrderByDescending(r => r.StartUtc)
+            .ThenByDescending(r => r.EndUtc)
+            .Select(r => new { r.RunId, r.StartUtc, r.EndUtc, r.MatchKeysJson })
+            .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        if (standing is null)
+        {
+            return (null, [], Problem(StatusCodes.Status409Conflict, "Not approvable",
+                $"Run {runId:D} of '{run.FlowName}' kept no key match, and no later run of it did: it ran none, ended before it, or ended before the catalog kept a run's key match. Run '{run.FlowName}' again: if its key match holds the rows again, approve them then."));
+        }
+
         MatchKeyOutcome? outcome;
         try
         {
-            outcome = MatchKeyOutcome.FromRunResult(run.ResultJson);
+            outcome = MatchKeyOutcome.FromJson(standing.MatchKeysJson);
         }
         catch (SqlFlowException ex)
         {
-            return (null, [], Problem(StatusCodes.Status409Conflict, "Not approvable", ex.Message));
+            return (null, [], Problem(StatusCodes.Status409Conflict, "Not approvable", $"Run {standing.RunId:D} of '{run.FlowName}': {ex.Message}"));
         }
 
         if (outcome is null)
         {
             return (null, [], Problem(StatusCodes.Status409Conflict, "Not approvable",
-                $"Run {runId:D} of '{run.FlowName}' keeps no key match in its result: it ran none, ended before it, or its result was too large to keep."));
+                $"Run {standing.RunId:D} of '{run.FlowName}' kept a key match outcome that holds nothing this engine reads."));
         }
 
+        Guid? laterRunId = standing.RunId == run.RunId ? null : standing.RunId;
         var target = string.Empty;
         string? refusal = null;
-        Guid? laterRunId = null;
         RelationalObject? table = null;
         var pipeline = await db.Pipelines.AsNoTracking()
             .Where(p => p.Id == run.PipelineId)
@@ -270,51 +283,16 @@ public static class KeyMatchApprovalEndpoints
             }
         }
 
+        var standingRun = laterRunId is { } later ? $"A later run of '{run.FlowName}', {later:D}," : $"The key match of run {runId:D}";
         refusal ??= outcome.Withheld switch
         {
             null => string.Create(CultureInfo.InvariantCulture,
-                $"The key match of run {runId:D} withheld nothing: it {(outcome.Action == "delete" ? "deleted" : "marked")} {outcome.AffectedRows} row(s)."),
+                $"{standingRun} {(laterRunId is null ? "withheld nothing: it" : "ran the key match and")} {(outcome.Action == "delete" ? "deleted" : "marked")} {outcome.AffectedRows} row(s), so nothing waits for an approval."),
             MatchKeyWithheldReasons.EmptySource =>
                 "The source's key read landed no key at all, which is more often a broken read than a source that removed everything, and no approval lets it through. Check what the flow reads, then run it again.",
-            _ when outcome.CandidateRows <= 0 => $"The key match of run {runId:D} withheld no row.",
+            _ when outcome.CandidateRows <= 0 => $"{standingRun} withheld no row.",
             _ => null,
         };
-
-        if (refusal is null)
-        {
-            // A later run of the flow whose key match came to something supersedes this one: its count is the one that stands.
-            var later = await db.Runs.AsNoTracking()
-                .Where(r => r.PipelineId == run.PipelineId && r.RunId != run.RunId && r.StartUtc > run.StartUtc && r.ResultJson != null)
-                .OrderByDescending(r => r.StartUtc)
-                .Select(r => new { r.RunId, r.ResultJson })
-                .Take(LaterRunsRead)
-                .ToListAsync(ct).ConfigureAwait(false);
-            foreach (var candidate in later)
-            {
-                MatchKeyOutcome? next;
-                try
-                {
-                    next = MatchKeyOutcome.FromRunResult(candidate.ResultJson);
-                }
-                catch (SqlFlowException)
-                {
-                    continue;
-                }
-
-                if (next is null)
-                {
-                    continue;
-                }
-
-                laterRunId = candidate.RunId;
-                refusal = next.Withheld is null
-                    ? string.Create(CultureInfo.InvariantCulture,
-                        $"A later run of '{run.FlowName}', {candidate.RunId:D}, ran the key match and {(next.Action == "delete" ? "deleted" : "marked")} {next.AffectedRows} row(s): nothing of this run waits for an approval.")
-                    : string.Create(CultureInfo.InvariantCulture,
-                        $"A later run of '{run.FlowName}', {candidate.RunId:D}, withheld {next.CandidateRows} row(s) again: approve that run, whose count is the one that stands.");
-                break;
-            }
-        }
 
         if (refusal is null)
         {
@@ -332,7 +310,7 @@ public static class KeyMatchApprovalEndpoints
         var followerDtos = new List<KeyMatchApprovalFollowerDto>();
         if (refusal is null && table is not null)
         {
-            var subject = new KeyMatchApprovalSubject(repoId, run.FlowName, table, outcome.Action, outcome.CandidateRows, run.RunId);
+            var subject = new KeyMatchApprovalSubject(repoId, run.FlowName, table, outcome.Action, outcome.CandidateRows, standing.RunId);
             foreach (var contributor in contributors)
             {
                 try
@@ -362,7 +340,7 @@ public static class KeyMatchApprovalEndpoints
         var confirmWords = followerDtos.Select(f => f.Confirm).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var dto = new KeyMatchApprovalPlanDto(
             run.RunId, repoId, run.FlowName, run.PipelineId, target, outcome.Action, outcome.CandidateRows, outcome.TotalRows, outcome.CandidatePercent,
-            outcome.ThresholdPercent, outcome.ThresholdRows, outcome.ThresholdFromRun, outcome.Withheld ?? string.Empty, run.EndUtc ?? run.StartUtc,
+            outcome.ThresholdPercent, outcome.ThresholdRows, outcome.ThresholdFromRun, outcome.Withheld ?? string.Empty, standing.EndUtc ?? standing.StartUtc,
             refusal is null, refusal, laterRunId, refusal is null ? followerDtos : [], refusal is null && confirmWords.Count > 0 ? string.Join(", ", confirmWords) : null);
         return (dto, refusal is null ? follows : [], null);
     }

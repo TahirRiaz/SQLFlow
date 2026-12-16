@@ -107,23 +107,27 @@ export function KeyMatchApprovalDialog({ runId, open, onClose, onApproved }: {
           </Alert>
         )}
 
-        {shown && (
+        {/* Why it held, for a key match that did: one that acted (a later run's, say) held nothing to explain. */}
+        {shown && shown.reason !== "" && (
           <p className="text-[12.5px] leading-snug" data-testid="key-match-approval-why">
             {`${withheldReason({ withheld: shown.reason === "empty-source" ? "empty-source" : "threshold", thresholdPercent: shown.thresholdPercent, thresholdRows: shown.thresholdRows ?? null, thresholdFromRun: shown.thresholdFromRun, candidateRows: shown.rows })} Approve only when the source really lost them.`}
+          </p>
+        )}
+
+        {shown?.laterRunId && (
+          <p className="text-[12px] leading-snug text-muted-foreground" data-testid="key-match-approval-later">
+            {`These are the counts of ${shown.flowName}'s latest key match, run `}
+            <Link to={`/runs/${shown.laterRunId}`} onClick={onClose} className="font-mono text-primary hover:underline">
+              {shown.laterRunId.slice(0, 8)}
+            </Link>
+            {", which came after the run this was opened from."}
           </p>
         )}
 
         {shown && !shown.approvable && (
           <Alert data-testid="key-match-approval-refusal">
             <CircleAlert />
-            <AlertDescription className="flex flex-col gap-1.5">
-              <span>{shown.refusal}</span>
-              {shown.laterRunId && (
-                <Link to={`/runs/${shown.laterRunId}`} onClick={onClose} className="text-[12px] text-primary hover:underline" data-testid="key-match-approval-later">
-                  Open that run
-                </Link>
-              )}
-            </AlertDescription>
+            <AlertDescription>{shown.refusal}</AlertDescription>
           </Alert>
         )}
 
