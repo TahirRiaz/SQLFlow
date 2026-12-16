@@ -11,9 +11,14 @@ public sealed record MatchKeyScriptOptions
 
     public MatchKeyAction Action { get; init; } = MatchKeyAction.Tag;
 
-    /// <summary>Skip the action (and report the breach) when more than this percentage of the target would be
-    /// affected.</summary>
+    /// <summary>Skip the action (and report the breach) when more than this percentage of the rows the pass weighs would be
+    /// affected: the target's rows within <see cref="TargetFilter"/>, and in tag mode only those not marked deleted yet and
+    /// within the ignore window, so rows marked long ago never dilute the share.</summary>
     public int ActionThresholdPercent { get; init; } = 20;
+
+    /// <summary>Skip the action (and report the breach) when more than this many rows would be affected, whatever their share;
+    /// null for no bound. A run given it lets through at most what a person was shown (an approval of a withheld key match).</summary>
+    public long? ActionThresholdRows { get; init; }
 
     /// <summary>Tag mode only: tag a row only when its <see cref="DateColumn"/> is within this many months.</summary>
     public int? IgnoreDeletedRowsAfterMonths { get; init; }
@@ -46,7 +51,8 @@ public sealed record MatchKeyScriptOptions
 /// <summary>The counters the key-match script reports as its single result row.</summary>
 public sealed record MatchKeyCounters
 {
-    /// <summary>Total rows in the target before the action.</summary>
+    /// <summary>The rows the pass weighed before the action: the target's rows within its filter, and in tag mode only those not
+    /// marked deleted yet and within the ignore window. The share of them the candidates are is what the threshold holds.</summary>
     public long TotalRows { get; init; }
 
     /// <summary>Target rows whose keys are missing from the source key set (within the filters/window).</summary>
@@ -100,6 +106,11 @@ public static class MatchKeyGenerator
         if (options.ActionThresholdPercent is < 0 or > 100)
         {
             throw new SqlFlowException($"ActionThresholdPercent must be 0 to 100, got {options.ActionThresholdPercent}.");
+        }
+
+        if (options.ActionThresholdRows is < 0)
+        {
+            throw new SqlFlowException($"ActionThresholdRows must be 0 or more, got {options.ActionThresholdRows}.");
         }
 
         if (options.Action == MatchKeyAction.Tag && string.IsNullOrWhiteSpace(options.DeletedDateColumn))
@@ -180,14 +191,27 @@ public static class MatchKeyGenerator
                 """
             : string.Empty;
 
+        // A run given a bound on rows withholds the action when more would be marked or deleted, whatever their share.
+        var rowBound = options.ActionThresholdRows is { } rows
+            ? $"""
+
+                IF @Candidates > {rows.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                    SET @Breached = 1;
+                """
+            : string.Empty;
+
+        // The share is of the rows the pass weighs, the population its candidates are drawn from: within the target filter,
+        // and in tag mode not marked yet and within the ignore window. A table whose earlier marks were counted would let a
+        // broken read of what is left through: after 80 of 100 rows are marked, losing the other 20 is all of the live rows,
+        // not 20% of the table.
         return $"""
             SET NOCOUNT ON;
             DECLARE @Total bigint = 0, @Candidates bigint = 0, @Affected bigint = 0, @Resurrected bigint = 0, @Breached bit = 0;
-            SELECT @Total = COUNT_BIG(*) FROM {trg};
+            SELECT @Total = COUNT_BIG(*) FROM {trg} AS trg WHERE 1=1{candidatePredicates}{targetFilter};
             SELECT @Candidates = COUNT_BIG(*) FROM {trg} AS trg WHERE {missing}{candidatePredicates}{targetFilter};
             DECLARE @SourceEmpty bit = CASE WHEN EXISTS (SELECT 1 FROM {keys}) THEN 0 ELSE 1 END;
             IF @Total > 0 AND @Candidates * 100.0 / @Total > {options.ActionThresholdPercent}
-                SET @Breached = 1;{emptySource}
+                SET @Breached = 1;{rowBound}{emptySource}
             IF @Breached = 0 AND @Candidates > 0
             BEGIN
                 {actionStatement}

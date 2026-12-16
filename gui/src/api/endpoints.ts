@@ -3,6 +3,7 @@
 
 import { del, get, getAnonymous, getText, post, postAnonymous, postBinary, put, streamSse, type QueryParams, type SseFrame } from "./client";
 import type {
+  KeyMatchApprovalAccepted, KeyMatchApprovalPlan, KeyMatchApprovalRequest,
   RunExplained, RunParameterValues, RunValue, ScheduleParameters,
   AccessAuditEvent, AccessToken, AllSearchResult, Attention, AuthProviders,
   ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatDiagram, ChatMessage, ChatTranscription,
@@ -327,6 +328,11 @@ export const runApi = {
   streamGroup: (groupId: string, onFrame: (frame: SseFrame) => void, signal: AbortSignal, onOpen?: () => void) =>
     streamSse(`/api/v1/runs/groups/${groupId}/stream`, undefined, onFrame, signal, onOpen),
   cancelGroup: (groupId: string) => post<RunTriggerAccepted>(`/api/v1/runs/groups/${groupId}/cancel`),
+  /** What approving the rows a run's key match withheld would run, or why it cannot be approved. */
+  keyMatchApproval: (runId: string) => get<KeyMatchApprovalPlan>(`/api/v1/runs/${runId}/key-match-approval`),
+  /** Queues the approval: the flow run again letting through the rows shown, then the flows that follow it. */
+  approveKeyMatch: (runId: string, request: KeyMatchApprovalRequest) =>
+    post<KeyMatchApprovalAccepted>(`/api/v1/runs/${runId}/key-match-approval`, request),
 };
 
 // ---- Activity trace (generic operation trace: repo sync, lineage, ...) ------------------------------------------

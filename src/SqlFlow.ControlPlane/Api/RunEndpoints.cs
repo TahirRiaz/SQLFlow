@@ -70,8 +70,9 @@ public sealed record RunSummaryDto(
 /// chained fire started, <see cref="Causes"/> is the chain of parent fires behind it, from the fire it followed back to
 /// the first link (<see cref="RunStartedBy.ReadCausesAsync"/>); empty for every other run. <see cref="WarningCount"/> is how
 /// many warnings the run raised, as on <see cref="RunSummaryDto"/>. <see cref="MatchKeysThresholdPercent"/> is the key match
-/// threshold the run gave itself in place of its flow's (null for a run held to the flow's), given by
-/// <see cref="RequestedBy"/>.</summary>
+/// threshold the run gave itself in place of its flow's (null for a run held to the flow's), and
+/// <see cref="MatchKeysThresholdRows"/> the most rows it let that key match mark (an approval of a withheld key match gives the
+/// rows the person was shown), both given by <see cref="RequestedBy"/>.</summary>
 public sealed record RunDetailDto(
     Guid RunId, Guid PipelineId, Guid? RepoId, string FlowName, string FlowKind, string Batch, int Wave,
     string Status, bool Success,
@@ -87,7 +88,8 @@ public sealed record RunDetailDto(
     string? Operation = null, string? RequestedBy = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
     JsonElement? Payload = null, Guid? FanOutRoot = null, int? FanOutSlot = null, int? FanOutCount = null,
     string? ResultJson = null, Guid? TriggerRunId = null, RunStartedByDto? StartedBy = null,
-    IReadOnlyList<RunCauseDto>? Causes = null, int WarningCount = 0, int? MatchKeysThresholdPercent = null);
+    IReadOnlyList<RunCauseDto>? Causes = null, int WarningCount = 0, int? MatchKeysThresholdPercent = null,
+    long? MatchKeysThresholdRows = null);
 
 /// <summary>One file a run processed (file flows): a drill-down row under a run.</summary>
 public sealed record RunFileDto(
@@ -527,7 +529,7 @@ public static class RunEndpoints
                     null, null, null, run.GroupId,
                     run.TriggerSource, run.TriggerScheduleId, run.Operation, run.RequestedBy, null, null,
                     run.FanOutRoot, run.FanOutSlot, run.FanOutCount, run.ResultJson, run.TriggerRunId, null, null,
-                    run.WarningCount, run.MatchKeysThresholdPercent) })
+                    run.WarningCount, run.MatchKeysThresholdPercent, run.MatchKeysThresholdRows) })
             .FirstOrDefaultAsync(ct).ConfigureAwait(false);
         if (row is null)
         {

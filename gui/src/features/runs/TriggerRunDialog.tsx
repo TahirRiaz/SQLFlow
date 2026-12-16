@@ -43,6 +43,8 @@ export interface TriggerRunParameterValues {
   assertionsOnly?: boolean;
   /** The key match threshold the run being repeated gave itself; null or absent for one held to the flow's. */
   matchKeysThresholdPercent?: number | null;
+  /** The most rows the run being repeated let its key match mark; null or absent for none. */
+  matchKeysThresholdRows?: number | null;
 }
 
 export interface TriggerRunDialogProps {
@@ -165,12 +167,15 @@ export function TriggerRunDialog({
       setFilePattern(initialParameters?.filePattern ?? "");
       setSourceFilter(initialParameters?.sourceFilter ?? "");
       setAssertionsOnly(initialParameters?.assertionsOnly ?? false);
-      // A Re-run opens with the key match threshold the repeated run gave itself, in view, for the operator to keep or reset.
-      setBuiltInSettingFields(
-        initialParameters?.matchKeysThresholdPercent !== null && initialParameters?.matchKeysThresholdPercent !== undefined
+      // A Re-run opens with the key match settings the repeated run gave itself, in view, for the operator to keep or reset.
+      setBuiltInSettingFields({
+        ...(initialParameters?.matchKeysThresholdPercent !== null && initialParameters?.matchKeysThresholdPercent !== undefined
           ? { matchKeysThresholdPercent: String(initialParameters.matchKeysThresholdPercent) }
-          : {},
-      );
+          : {}),
+        ...(initialParameters?.matchKeysThresholdRows !== null && initialParameters?.matchKeysThresholdRows !== undefined
+          ? { matchKeysThresholdRows: String(initialParameters.matchKeysThresholdRows) }
+          : {}),
+      });
       setIncludeAll(false);
       setOperation(initialOperation ?? null);
       setKindBody({ error: null });
@@ -270,6 +275,8 @@ export function TriggerRunDialog({
     .filter((setting) => builtInSettingValues[setting.key] === null)
     .map((setting) => `${setting.label} is a whole number from ${setting.minimum ?? 0} to ${setting.maximum ?? 100}, or empty for the flow's value.`)[0] ?? null;
   const givesMatchKeysThreshold = typeof builtInSettingValues.matchKeysThresholdPercent === "number";
+  const givesMatchKeysRows = typeof builtInSettingValues.matchKeysThresholdRows === "number";
+  const givesKeyMatchSetting = givesMatchKeysThreshold || givesMatchKeysRows;
 
   // The schedule(s) this flow is a member of: firing one runs the whole source in dependency order (the V3
   // "whole batch"). Membership is the selector, so this asks the API by pipeline id.
@@ -366,8 +373,8 @@ export function TriggerRunDialog({
     ? null
     : assertionsOnly && (fullLoad || hasWindow || hasPattern)
       ? "Assertions-only cannot be combined with full load, a window, or a file pattern."
-      : assertionsOnly && givesMatchKeysThreshold
-        ? "Assertions-only runs no key match: leave the key match threshold empty, or turn assertions-only off."
+      : assertionsOnly && givesKeyMatchSetting
+        ? "Assertions-only runs no key match: leave the key match settings empty, or turn assertions-only off."
         : trimmedTo !== "" && trimmedFrom === ""
         ? "An end date needs a start date."
         : fullLoad && hasWindow
@@ -429,6 +436,9 @@ export function TriggerRunDialog({
       matchKeysThresholdPercent: applies("matchKeysThresholdPercent") && givesMatchKeysThreshold
         ? builtInSettingValues.matchKeysThresholdPercent as number
         : null,
+      matchKeysThresholdRows: applies("matchKeysThresholdRows") && givesMatchKeysRows
+        ? builtInSettingValues.matchKeysThresholdRows as number
+        : null,
       includeAll: selectedScope === "node" ? includeAll : false,
       // A module kind's single-flow run: the operation in effect, the values its fields and the flow's parameters hold, and
       // the payload its fields and the flow's settings make.
@@ -448,7 +458,7 @@ export function TriggerRunDialog({
         const isFull = desc.key === "fullLoad";
         const checked = isFull ? fullLoad : assertionsOnly;
         const onChange = isFull ? setFullLoad : setAssertionsOnly;
-        const disabled = isFull ? assertionsOnly : (fullLoad || hasWindow || hasPattern || hasSourceFilter || givesMatchKeysThreshold);
+        const disabled = isFull ? assertionsOnly : (fullLoad || hasWindow || hasPattern || hasSourceFilter || givesKeyMatchSetting);
         return (
           <div key={desc.key} className="flex flex-col gap-1">
             <Label className="flex items-center gap-2 text-[13px] font-normal">

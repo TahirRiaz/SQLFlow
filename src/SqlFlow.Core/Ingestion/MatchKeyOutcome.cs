@@ -30,13 +30,18 @@ public sealed record MatchKeyOutcome
     /// <summary>The document's <c>matchKeys.thresholdPercent</c>, which the run kept or was given another in place of.</summary>
     public required int FlowThresholdPercent { get; init; }
 
-    /// <summary>True when the run gave the key match a threshold of its own (<c>matchKeysThresholdPercent</c>).</summary>
+    /// <summary>True when the run gave the key match a threshold of its own (<c>matchKeysThresholdPercent</c>, <c>matchKeysThresholdRows</c>).</summary>
     public bool ThresholdFromRun { get; init; }
+
+    /// <summary>The most rows the run's key match was allowed to mark or delete, whatever their share
+    /// (<c>matchKeysThresholdRows</c>); null when the run gave no such bound.</summary>
+    public long? ThresholdRows { get; init; }
 
     /// <summary>Distinct keys the source's key read landed.</summary>
     public required long SourceKeys { get; init; }
 
-    /// <summary>Rows the target held before the action.</summary>
+    /// <summary>The rows the key match weighed before the action: the target's rows within its filter, and when it marks, only
+    /// those not marked yet (and within its ignore window). The threshold holds the share of them the candidates are.</summary>
     public required long TotalRows { get; init; }
 
     /// <summary>Target rows whose key the source no longer holds: the rows the action would mark or delete.</summary>
@@ -51,9 +56,49 @@ public sealed record MatchKeyOutcome
     /// <summary>Why the key match withheld its action (<see cref="MatchKeyWithheldReasons"/>); null when it acted.</summary>
     public string? Withheld { get; init; }
 
-    /// <summary>The share of the target the candidates are, to one decimal.</summary>
+    /// <summary>The share of the weighed rows the candidates are, to one decimal.</summary>
     [JsonIgnore]
     public double CandidatePercent => TotalRows > 0 ? Math.Round(CandidateRows * 100.0 / TotalRows, 1) : 0;
+
+    private static readonly JsonSerializerOptions ResultOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// The key match a run's result keeps (<c>result.matchKeys</c> of run.json, as the catalog projects the result), or null
+    /// when the result holds none: the run ran no key match, failed before it, or its result was too large to keep. A
+    /// <c>matchKeys</c> that is not an outcome this engine wrote is a <see cref="SqlFlowException"/> naming the run's result.
+    /// </summary>
+    public static MatchKeyOutcome? FromRunResult(string? resultJson)
+    {
+        if (string.IsNullOrWhiteSpace(resultJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(resultJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "matchKeys", StringComparison.OrdinalIgnoreCase))
+                {
+                    return property.Value.ValueKind == JsonValueKind.Object
+                        ? property.Value.Deserialize<MatchKeyOutcome>(ResultOptions)
+                        : null;
+                }
+            }
+
+            return null;
+        }
+        catch (JsonException ex)
+        {
+            throw new SqlFlowException($"The run's result does not hold a key match outcome this engine reads: {ex.Message}", ex);
+        }
+    }
 }
 
 /// <summary>
@@ -93,7 +138,7 @@ public sealed record MatchKeyNote
     /// <summary>The rows it would have marked or deleted.</summary>
     public required long CandidateRows { get; init; }
 
-    /// <summary>The rows the table held.</summary>
+    /// <summary>The rows it weighed: the table's rows within its filter, not marked yet when it marks.</summary>
     public required long TotalRows { get; init; }
 
     /// <summary>The threshold it was held to.</summary>
@@ -101,6 +146,10 @@ public sealed record MatchKeyNote
 
     /// <summary>True when that threshold was the run's own rather than the flow's.</summary>
     public bool ThresholdFromRun { get; init; }
+
+    /// <summary>The most rows the run allowed it to mark or delete, when the run gave such a bound (an approval of an earlier
+    /// withheld key match gives the rows the person was shown); null otherwise.</summary>
+    public long? ThresholdRows { get; init; }
 
     /// <summary>The note as the extended property holds it.</summary>
     public string ToJson()
@@ -130,7 +179,7 @@ public sealed record MatchKeyNote
             return false;
         }
 
-        if (note is null || string.IsNullOrWhiteSpace(note.Flow) || note.TotalRows < 0 || note.CandidateRows < 0)
+        if (note is null || string.IsNullOrWhiteSpace(note.Flow) || note.TotalRows < 0 || note.CandidateRows < 0 || note.ThresholdRows < 0)
         {
             note = null;
             problem = $"the extended property {PropertyName} is not a note SQLFlow's key match wrote";
@@ -147,7 +196,9 @@ public sealed record MatchKeyNote
         var verb = Action == "delete" ? "deletions" : "marks";
         var why = Reason == MatchKeyWithheldReasons.EmptySource
             ? "since the source's keys read none"
-            : string.Create(CultureInfo.InvariantCulture, $"above its {ThresholdPercent}% threshold{(ThresholdFromRun ? " (the run's own)" : string.Empty)}");
+            : ThresholdRows is { } rows && CandidateRows > rows
+                ? string.Create(CultureInfo.InvariantCulture, $"above the {rows} row(s) its run allowed")
+                : string.Create(CultureInfo.InvariantCulture, $"above its {ThresholdPercent}% threshold{(ThresholdFromRun ? " (the run's own)" : string.Empty)}");
         return string.Create(CultureInfo.InvariantCulture,
             $"the key match of {Flow} run {RunId} at {AtUtc:yyyy-MM-dd HH:mm} UTC withheld {CandidateRows} of {TotalRows} {verb} ({share:0.#}%) {why}");
     }

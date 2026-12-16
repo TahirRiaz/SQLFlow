@@ -191,9 +191,9 @@ public sealed class MatchKeyEdgeCaseTests
 
         var sql = MatchKeyGenerator.Generate(MkTarget(), MkKeyTable(), options);
 
-        // The window bounds only the candidate side (count + tag UPDATE), twice. Un-tagging is always safe, so
-        // the resurrect UPDATE must not be date-bounded.
-        Assert.Equal(2, CountOccurrences(sql, "DATEADD(MONTH, -6, SYSUTCDATETIME())"));
+        // The window bounds only the candidate side: the rows weighed for the share, the candidate count and the tag UPDATE.
+        // Un-tagging is always safe, so the resurrect UPDATE must not be date-bounded.
+        Assert.Equal(3, CountOccurrences(sql, "DATEADD(MONTH, -6, SYSUTCDATETIME())"));
         var resurrectStart = sql.IndexOf("UPDATE trg SET trg.[DeletedDate_DW] = NULL", StringComparison.Ordinal);
         Assert.True(resurrectStart > 0, "Resurrect UPDATE should be present in tag mode.");
         Assert.DoesNotContain("DATEADD", sql[resurrectStart..], StringComparison.Ordinal);
@@ -331,9 +331,10 @@ public sealed class MatchKeyEdgeCaseTests
     {
         var sql = MatchKeyGenerator.Generate(MkTarget(), MkKeyTable(), MkTag(["OrderId"]));
 
-        // The "IS NULL" guard keeps the count and the tag UPDATE from re-tagging already-tagged rows; it
-        // appears exactly twice (candidate count + tag UPDATE) and never in the resurrect branch.
-        Assert.Equal(2, CountOccurrences(sql, "AND trg.[DeletedDate_DW] IS NULL"));
+        // The "IS NULL" guard keeps the count and the tag UPDATE from re-tagging already-tagged rows, and keeps rows marked
+        // before out of the rows the share is weighed against; it appears exactly three times (weighed rows, candidate count,
+        // tag UPDATE) and never in the resurrect branch.
+        Assert.Equal(3, CountOccurrences(sql, "AND trg.[DeletedDate_DW] IS NULL"));
     }
 
     [Fact]

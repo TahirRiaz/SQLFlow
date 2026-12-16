@@ -2628,6 +2628,9 @@ internal static class Program
                                [--match-keys-threshold <0-100>]  The share of the target this run's key match may
                                                  mark or delete, in place of matchKeys.thresholdPercent (ing flows
                                                  that run the key match); a source read with no key is still withheld
+                               [--match-keys-threshold-rows <n>]  The most rows this run's key match may mark or
+                                                 delete, whatever their share (with --match-keys-threshold 100, exactly
+                                                 the rows a withheld run named)
                                [--health-check]  Run the flow's embedded healthCheck: block (the derived hc
                                                  pipeline) instead of the load; nothing is loaded (ing flows)
               sqlflow infer    <pipeline.yaml>   Profile the loaded table and output inferred types (JSON)
@@ -2760,7 +2763,7 @@ internal static class Program
               sqlflow trigger  --repo <name|id> --flow <f> [--scope flow|node]
                                [--pool <p>] [--commit <sha>] [--full] [--from <date>] [--to <date>]
                                [--file-pattern <glob>] [--source-filter <predicate>] [--assertions-only]
-                               [--match-keys-threshold <0-100>]
+                               [--match-keys-threshold <0-100>] [--match-keys-threshold-rows <n>]
                                [--operation <name>] [--set name=value]... [--payload <json>|@<file>]
                                [--include-all] [--preview] [--follow]
                                                  Enqueue a run on the fleet (POST /runs), exactly as the GUI's trigger
@@ -3518,6 +3521,7 @@ internal static class Program
             AssertionsOnly = args.Contains("--assertions-only"),
             SourceFilter = GetOption(args, "--source-filter"),
             MatchKeysThresholdPercent = ParsePercent(GetOption(args, "--match-keys-threshold"), "--match-keys-threshold"),
+            MatchKeysThresholdRows = ParseCount(GetOption(args, "--match-keys-threshold-rows"), "--match-keys-threshold-rows"),
             Operation = GetOption(args, "--operation"),
             Values = RunParameters.ParseValues(GetOptions(args, "--set")),
             Payload = ReadPayload(GetOption(args, "--payload")),
@@ -3538,6 +3542,20 @@ internal static class Program
         return int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var percent) && percent is >= 0 and <= 100
             ? percent
             : throw new SqlFlowException($"{flag} '{value}' is not a whole number from 0 to 100.");
+    }
+
+    /// <summary>Reads a whole-number count option (<c>--match-keys-threshold-rows</c>): null when it is not given, refused naming
+    /// the flag when it is not a whole number of 0 or more.</summary>
+    private static long? ParseCount(string? value, string flag)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        return long.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count)
+            ? count
+            : throw new SqlFlowException($"{flag} '{value}' is not a whole number of 0 or more.");
     }
 
     /// <summary>Reads the <c>--payload</c> value: inline JSON, or <c>@path</c> for a file holding it. The JSON is stored

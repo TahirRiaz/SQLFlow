@@ -389,6 +389,9 @@ export interface RunDetail extends RunSummary {
   /** The key match threshold this run gave itself in place of its flow's matchKeys.thresholdPercent (given by
    * requestedBy); null for a run held to the flow's. Absent from a control plane that predates it. */
   matchKeysThresholdPercent?: number | null;
+  /** The most rows this run let its key match mark deleted (or delete), whatever their share (given by requestedBy): an
+   * approval of a withheld key match gives the rows the person was shown. Null for a run given no such bound. */
+  matchKeysThresholdRows?: number | null;
   /** True when this run evaluated the flow's data-quality assertions (manual-mode ones included) against the
    * current target without loading anything (the on-demand assertion run). */
   assertionsOnly: boolean;
@@ -831,6 +834,9 @@ export interface RunTriggerRequest {
   /** The share of the target, 0 to 100, this run's key match may mark deleted (or delete) before it withholds its action,
    * in place of the flow's matchKeys.thresholdPercent. Ingestion flows that run the key match; single-flow scope only. */
   matchKeysThresholdPercent?: number | null;
+  /** The most rows this run's key match may mark deleted (or delete), whatever their share; it withholds its action when more
+   * would be. Ingestion flows that run the key match; single-flow scope only. */
+  matchKeysThresholdRows?: number | null;
   /** The execution scope: one flow (default), a flow and its descendants (node), or a whole batch (batch). */
   scope?: RunScope;
   /** Node scope's "find all": include mode: manual and mode: disabled descendants in the group. False (the
@@ -929,12 +935,90 @@ export interface RunGroupCounts {
   skipped: number;
 }
 
+/** A run's key match as its result keeps it (run.json `result.matchKeys`): what it weighed, what left the source, what it
+ * marked (or deleted), and why it withheld its action when it did (`threshold`, `empty-source`). */
+export interface RunMatchKeys {
+  action: "tag" | "delete";
+  /** The share of the weighed rows the run's key match was allowed to mark. */
+  thresholdPercent: number;
+  /** The flow's own matchKeys.thresholdPercent. */
+  flowThresholdPercent: number;
+  /** True when the run gave the key match a threshold of its own. */
+  thresholdFromRun?: boolean;
+  /** The most rows the run allowed it to mark, when it gave such a bound. */
+  thresholdRows?: number | null;
+  sourceKeys: number;
+  /** The rows it weighed: the target's rows within its filter, not marked yet when it marks. */
+  totalRows: number;
+  /** The weighed rows whose key the source no longer holds. */
+  candidateRows: number;
+  affectedRows: number;
+  resurrectedRows: number;
+  withheld?: "threshold" | "empty-source" | null;
+}
+
+/** A flow an approval of a withheld key match runs after the ingestion flow, with what it does and the most it lets through. */
+export interface KeyMatchApprovalFollower {
+  flowName: string;
+  flowKind: string;
+  pipelineId: string;
+  does: string;
+  bound: number;
+  confirm?: string | null;
+}
+
+/** What approving a run's withheld key match does (GET /runs/{runId}/key-match-approval), or why it cannot be approved. */
+export interface KeyMatchApprovalPlan {
+  runId: string;
+  repoId: string;
+  flowName: string;
+  pipelineId: string;
+  /** The table the key match marks, [Database].[Schema].[Name]. */
+  target: string;
+  action: "tag" | "delete";
+  /** The rows the key match withheld, which the approval lets through and no more. */
+  rows: number;
+  /** The rows it weighed. */
+  weighed: number;
+  share: number;
+  thresholdPercent: number;
+  thresholdRows?: number | null;
+  thresholdFromRun: boolean;
+  reason: "threshold" | "empty-source" | "";
+  atUtc?: string | null;
+  approvable: boolean;
+  refusal?: string | null;
+  /** A later run of the flow whose key match supersedes this one's, when one does. */
+  laterRunId?: string | null;
+  followers: KeyMatchApprovalFollower[];
+  /** What the person types to confirm (where a flow that follows acts, say); absent when nothing is asked. */
+  confirm?: string | null;
+}
+
+/** An approval of a withheld key match: the rows shown, each follower's bound as shown, and the confirmation. */
+export interface KeyMatchApprovalRequest {
+  expected: number;
+  followers: Record<string, number>;
+  confirm?: string | null;
+  pool?: string | null;
+}
+
+/** The run group an approval queued: the ingestion flow's run first, then what follows it. */
+export interface KeyMatchApprovalAccepted {
+  groupId: string;
+  runId: string;
+  runIds: string[];
+  memberCount: number;
+  status: string;
+}
+
 /** One run group's header and the live rollup of its members. The members come from the runs list by groupId. */
 export interface RunGroup {
   groupId: string;
   repoId: string;
-  /** node: a flow and its descendants; batch: a whole batch; fanout: one run's work spread across members of its own pipeline. */
-  mode: "node" | "batch" | "fanout";
+  /** node: a flow and its descendants; batch: a whole batch; fanout: one run's work spread across members of its own pipeline;
+   * approval: an approval of what a key match withheld (the flow run again letting through the rows shown, then what follows). */
+  mode: "node" | "batch" | "fanout" | "approval";
   anchor: string;
   memberCount: number;
   commitSha: string | null;

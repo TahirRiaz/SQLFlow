@@ -99,4 +99,17 @@ public sealed class RunParameterApplicabilityTests
             Assert.DoesNotContain(RunParameterApplicability.For(kind, hasIncrementalDateColumn: true, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdPercent");
         }
     }
+
+    [Fact]
+    public void Ingestion_OffersABoundOnTheRowsItsKeyMatchMarks_BesideTheThreshold_OnlyWhenItRunsTheKeyMatch()
+    {
+        Assert.DoesNotContain(RunParameterApplicability.For("ing", hasIncrementalDateColumn: false), p => p.Key == "matchKeysThresholdRows");
+
+        var offered = RunParameterApplicability.For("ing", hasIncrementalDateColumn: false, matchKeysThresholdPercent: 20).Select(p => p.Key).ToList();
+        Assert.Equal(offered.IndexOf("matchKeysThresholdPercent") + 1, offered.IndexOf("matchKeysThresholdRows"));
+        var rows = Assert.Single(
+            RunParameterApplicability.For("ing", hasIncrementalDateColumn: false, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdRows");
+        Assert.Equal(RunParameterInput.WholeNumber, rows.Input);
+        Assert.Equal(("Key match, rows at most", (string?)null, (string?)null, 0L, (long?)null), (rows.Label, rows.DocumentKey, rows.DocumentValue, rows.Minimum, rows.Maximum));
+    }
 }

@@ -261,4 +261,39 @@ public sealed class RunParametersTests
             Assert.Contains($"--match-keys-threshold '{value}' is not a whole number from 0 to 100", refused.Message, StringComparison.Ordinal);
         }
     }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(640L)]
+    [InlineData(5_000_000_000L)]
+    public void MatchKeysThresholdRows_TakesACountOf0OrMore_AndIsAnOverride(long rows)
+    {
+        var parameters = new RunParameters { MatchKeysThresholdPercent = 100, MatchKeysThresholdRows = rows };
+        parameters.Validate();
+        Assert.False(parameters.IsDefault);
+        Assert.False(new RunParameters { MatchKeysThresholdRows = rows }.IsDefault);
+        Assert.Contains($"key match at most {rows} row(s)", parameters.Describe(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MatchKeysThresholdRows_RefusesANegativeCount_AndAssertionsOnly()
+    {
+        var negative = Assert.Throws<SqlFlowException>(new RunParameters { MatchKeysThresholdRows = -1 }.Validate);
+        Assert.Contains("matchKeysThresholdRows is -1", negative.Message, StringComparison.Ordinal);
+        var assertions = Assert.Throws<SqlFlowException>(new RunParameters { MatchKeysThresholdRows = 5, AssertionsOnly = true }.Validate);
+        Assert.Contains("runs no key match", assertions.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheCommandLine_GivesARunABoundOnTheRowsItsKeyMatchMarks_AndRefusesOneThatIsNotACount()
+    {
+        var parameters = SqlFlow.Cli.Program.ParseRunParameters(["run", "f.yaml", "--match-keys-threshold", "100", "--match-keys-threshold-rows", "640"]);
+        Assert.Equal((100, 640L), (parameters.MatchKeysThresholdPercent, parameters.MatchKeysThresholdRows));
+        Assert.Null(SqlFlow.Cli.Program.ParseRunParameters(["run", "f.yaml"]).MatchKeysThresholdRows);
+        foreach (var value in new[] { "lots", "+3", "12.5" })
+        {
+            var refused = Assert.Throws<SqlFlowException>(() => SqlFlow.Cli.Program.ParseRunParameters(["run", "f.yaml", "--match-keys-threshold-rows", value]));
+            Assert.Contains($"--match-keys-threshold-rows '{value}' is not a whole number of 0 or more", refused.Message, StringComparison.Ordinal);
+        }
+    }
 }

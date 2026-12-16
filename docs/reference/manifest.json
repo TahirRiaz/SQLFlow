@@ -2814,13 +2814,19 @@
       "id": "flow-ing-match-keys-threshold",
       "corpus": "reference",
       "path": "flow/ing-match-keys-threshold.md",
-      "title": "The key match's threshold: a withheld action, the note it leaves on the target, and a run's own threshold",
+      "title": "The key match's threshold: a withheld action, the note it leaves on the target, a run's own threshold, and approving what it held",
       "type": "flow-reference",
-      "summary": "A key match withheld above matchKeys.thresholdPercent: the run warning, run.json's matchKeys, the note on the target, and a run's own threshold.",
+      "summary": "A key match withheld above matchKeys.thresholdPercent: the share it weighs, the run warning, run.json's matchKeys, the note on the target, a run's own thresh...",
       "keywords": [
         "thresholdPercent",
         "matchKeysThresholdPercent",
+        "matchKeysThresholdRows",
         "match-keys-threshold",
+        "match-keys-threshold-rows",
+        "approve key match",
+        "approve withheld rows",
+        "key-match-approval",
+        "bulk removal",
         "key match threshold",
         "action skipped",
         "withheld",
@@ -2847,8 +2853,11 @@
         "src/SqlFlow.Core/Runs/RunParameterApplicability.cs",
         "src/SqlFlow.Catalog/FlowLoadProfiles.cs",
         "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/KeyMatchApprovalEndpoints.cs",
         "src/SqlFlow.Cli/Program.cs",
-        "gui/src/features/runs/TriggerRunDialog.tsx"
+        "gui/src/features/runs/TriggerRunDialog.tsx",
+        "gui/src/features/runs/KeyMatchApprovalDialog.tsx",
+        "gui/src/features/runs/keyMatch.ts"
       ]
     },
     {

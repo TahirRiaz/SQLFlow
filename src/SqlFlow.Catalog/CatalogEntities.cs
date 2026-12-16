@@ -282,6 +282,12 @@ public class CatalogRun
     /// <see cref="RequestedBy"/>, so who loosened (or tightened) a key match, and to what, is read from the history.</summary>
     public int? MatchKeysThresholdPercent { get; set; }
 
+    /// <summary>Per-run substitution: the most rows an ingestion flow's key match was allowed to mark or delete on this run,
+    /// whatever their share (<c>RunParameters.MatchKeysThresholdRows</c>); null for a run given no such bound. An approval of a
+    /// withheld key match sets it to the rows the person was shown, beside <see cref="MatchKeysThresholdPercent"/> 100, and
+    /// <see cref="RequestedBy"/> names who approved.</summary>
+    public long? MatchKeysThresholdRows { get; set; }
+
     /// <summary>The run group this run belongs to when it was enqueued as one member of a multi-flow execution
     /// (a Node run: a flow and its descendants; or a Batch run: a whole data source), or null for a standalone
     /// single-flow run. Members of a group share this id and are ordered by <see cref="GroupWave"/>: the queue
@@ -475,6 +481,11 @@ public static class RunGroupModes
     /// <summary>The member runs a running run spread part of its work across (<see cref="CatalogRun.FanOutRoot"/>),
     /// executing beside it.</summary>
     public const string FanOut = "fan-out";
+
+    /// <summary>An approval of what a key match withheld: the ingestion flow run again letting through the rows a person was
+    /// shown, then the flows a host module runs after it (a flow that reads its marks), in wave order. Once only: it is
+    /// not re-run, since what it approved was a count a person saw.</summary>
+    public const string Approval = "approval";
 }
 
 /// <summary>

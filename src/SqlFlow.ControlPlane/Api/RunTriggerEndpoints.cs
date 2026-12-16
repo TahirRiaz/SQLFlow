@@ -27,13 +27,14 @@ namespace SqlFlow.ControlPlane.Api;
 /// and every other kind refuses them. They apply to a single flow.</para>
 /// <para><c>matchKeysThresholdPercent</c> (0 to 100, ingestion flows that run the key match only) is the share of the
 /// target this run's key match may mark or delete, in place of the document's <c>matchKeys.thresholdPercent</c>; it
-/// applies to a single flow, is kept on the run with who asked, and is refused to an AI client.</para>
+/// applies to a single flow, is kept on the run with who asked, and is refused to an AI client. <c>matchKeysThresholdRows</c>
+/// (0 or more) bounds the rows that key match may mark or delete on the run, whatever their share, under the same rules.</para>
 public sealed record RunTriggerRequest(
     Guid RepoId, string FlowName, string? Pool = null, string? CommitSha = null,
     bool FullLoad = false, DateTime? BackfillFrom = null, DateTime? BackfillTo = null, string? FilePattern = null,
     string? Scope = null, string? Batch = null, bool AssertionsOnly = false, string? SourceFilter = null,
     bool IncludeAll = false, string? Operation = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
-    System.Text.Json.JsonElement? Payload = null, int? MatchKeysThresholdPercent = null);
+    System.Text.Json.JsonElement? Payload = null, int? MatchKeysThresholdPercent = null, long? MatchKeysThresholdRows = null);
 
 /// <summary>The accepted-run acknowledgement: the minted run id and its queued status. The run executes
 /// asynchronously; poll <c>GET /api/v1/runs/{runId}</c> (the <c>Location</c> header) for the outcome.</summary>
@@ -149,6 +150,7 @@ public static class RunTriggerEndpoints
             AssertionsOnly = request.AssertionsOnly,
             SourceFilter = string.IsNullOrWhiteSpace(request.SourceFilter) ? null : request.SourceFilter.Trim(),
             MatchKeysThresholdPercent = request.MatchKeysThresholdPercent,
+            MatchKeysThresholdRows = request.MatchKeysThresholdRows,
             Operation = string.IsNullOrWhiteSpace(request.Operation) ? null : request.Operation.Trim(),
             Values = request.Values is { Count: > 0 } values
                 ? new Dictionary<string, string>(values, StringComparer.Ordinal)
@@ -195,11 +197,11 @@ public static class RunTriggerEndpoints
                 title: "Invalid run parameters");
         }
 
-        // A key match threshold of the run's own applies to an ingestion flow that runs the key match, read from its document
-        // as the engine reads it; anywhere else it would apply to nothing, so it is refused before anything is queued. It lets
-        // the key match mark or delete more of the target than the flow allows, so an AI client is refused it, as it is any
-        // run that destroys what earlier runs wrote.
-        if (parameters.MatchKeysThresholdPercent is { } threshold)
+        // A key match threshold of the run's own (a share, a bound on rows, or both) applies to an ingestion flow that runs the
+        // key match, read from its document as the engine reads it; anywhere else it would apply to nothing, so it is refused
+        // before anything is queued. It lets the key match mark or delete more of the target than the flow allows, so an AI
+        // client is refused it, as it is any run that destroys what earlier runs wrote.
+        if (KeyMatchOverride(parameters) is { } given)
         {
             var flowThreshold = string.Equals(pipeline.Kind, "ing", StringComparison.OrdinalIgnoreCase)
                 ? FlowLoadProfiles.FromYaml(pipeline.Yaml, documents).MatchKeysThresholdPercent
@@ -207,7 +209,7 @@ public static class RunTriggerEndpoints
             if (flowThreshold is null)
             {
                 return TypedResults.Problem(
-                    detail: $"matchKeysThresholdPercent applies only to an ingestion flow that runs the key match "
+                    detail: $"{given.Names} applies only to an ingestion flow that runs the key match "
                             + $"(load.matchKeysInSourceAndTarget); '{flowName}' is a '{pipeline.Kind}' flow that runs none.",
                     statusCode: StatusCodes.Status400BadRequest,
                     title: "Invalid run parameters");
@@ -217,7 +219,7 @@ public static class RunTriggerEndpoints
             {
                 return TypedResults.Problem(
                     detail: Security.DestructiveOperations.Explain(
-                        $"A run of '{flowName}' with a key match threshold of its own ({threshold}%, the flow's is {flowThreshold}%)"),
+                        $"A run of '{flowName}' with a key match threshold of its own ({given.Described}, the flow's is {flowThreshold}%)"),
                     statusCode: StatusCodes.Status403Forbidden,
                     title: Security.DestructiveOperations.RefusedTitle);
             }
@@ -301,6 +303,11 @@ public static class RunTriggerEndpoints
         if (request.MatchKeysThresholdPercent is not null)
         {
             singleFlowOnly.Add("matchKeysThresholdPercent");
+        }
+
+        if (request.MatchKeysThresholdRows is not null)
+        {
+            singleFlowOnly.Add("matchKeysThresholdRows");
         }
 
         if (singleFlowOnly.Count > 0)
@@ -436,6 +443,26 @@ public static class RunTriggerEndpoints
 
     private static bool IsPlausibleCommitSha(string sha)
         => sha.Length is >= 4 and <= 64 && sha.All(char.IsAsciiHexDigit);
+
+    /// <summary>The key match settings a run gives itself, by their request names and in words; null when it gives none.</summary>
+    internal static (string Names, string Described)? KeyMatchOverride(RunParameters parameters)
+    {
+        var names = new List<string>(2);
+        var described = new List<string>(2);
+        if (parameters.MatchKeysThresholdPercent is { } percent)
+        {
+            names.Add("matchKeysThresholdPercent");
+            described.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{percent}%"));
+        }
+
+        if (parameters.MatchKeysThresholdRows is { } rows)
+        {
+            names.Add("matchKeysThresholdRows");
+            described.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"at most {rows} row(s)"));
+        }
+
+        return names.Count == 0 ? null : (string.Join(" and ", names), string.Join(", ", described));
+    }
 
     private static async Task<Results<Ok<RunGroupAccepted>, Accepted<RunGroupAccepted>, ProblemHttpResult>> CancelGroupAsync(
         Guid groupId, CatalogDbContext db, IRunDispatcher dispatcher, CancellationToken ct)

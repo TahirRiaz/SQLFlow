@@ -1335,12 +1335,20 @@ public sealed class IngestionFlowRunner
         var keysCopied = await BulkCopyAsync(resolvedSource, keySelect, targetConnectionString, keyTable, keyPairs, flow.Load, ct).ConfigureAwait(false);
         dbg("matchkeys", $"{keysCopied} distinct source key(s) landed in {SchemaQualified(keyTable)}");
 
-        // The run's own threshold, when it was given one, stands in for the document's on this run alone.
+        // The run's own threshold, when it was given one, stands in for the document's on this run alone; a bound on rows, when
+        // given, holds beside it (an approval of a withheld key match gives 100% and the rows the person was shown).
         var runThreshold = options.Parameters.MatchKeysThresholdPercent;
+        var runRows = options.Parameters.MatchKeysThresholdRows;
+        var fromRun = runThreshold is not null || runRows is not null;
         var threshold = runThreshold ?? policy.ActionThresholdPercent;
         if (runThreshold is { } given)
         {
             log.Info("matchkeys", $"this run's own threshold: {given}% (the flow's matchKeys.thresholdPercent is {policy.ActionThresholdPercent}%)");
+        }
+
+        if (runRows is { } bound)
+        {
+            log.Info("matchkeys", $"this run lets the key match mark or delete at most {bound} row(s), whatever their share");
         }
 
         var script = MatchKeyGenerator.Generate(flow.Target.Table, keyTable, new MatchKeyScriptOptions
@@ -1348,7 +1356,8 @@ public sealed class IngestionFlowRunner
             KeyColumns = targetKeys,
             Action = policy.Action,
             ActionThresholdPercent = threshold,
-            WithholdWhenSourceEmpty = runThreshold is not null,
+            ActionThresholdRows = runRows,
+            WithholdWhenSourceEmpty = fromRun,
             IgnoreDeletedRowsAfterMonths = policy.IgnoreDeletedRowsAfterMonths,
             DateColumn = windowDateColumn,
             TargetFilter = policy.TargetFilter,
@@ -1361,10 +1370,10 @@ public sealed class IngestionFlowRunner
         var counters = await ExecuteMatchKeyScriptAsync(targetConnectionString, script, ct).ConfigureAwait(false);
         var action = policy.Action == MatchKeyAction.Delete ? "delete" : "tag";
         // A run given its own threshold that read no source key was held by the empty read, whatever the share; any other
-        // withheld action was held by the threshold.
+        // withheld action was held by the threshold (its share, or its bound on rows).
         var withheld = !counters.ThresholdBreached
             ? null
-            : runThreshold is not null && counters.SourceEmpty
+            : fromRun && counters.SourceEmpty
                 ? MatchKeyWithheldReasons.EmptySource
                 : MatchKeyWithheldReasons.Threshold;
         var outcome = new MatchKeyOutcome
@@ -1372,7 +1381,8 @@ public sealed class IngestionFlowRunner
             Action = action,
             ThresholdPercent = threshold,
             FlowThresholdPercent = policy.ActionThresholdPercent,
-            ThresholdFromRun = runThreshold is not null,
+            ThresholdFromRun = fromRun,
+            ThresholdRows = runRows,
             SourceKeys = keysCopied,
             TotalRows = counters.TotalRows,
             CandidateRows = counters.CandidateRows,
@@ -1388,10 +1398,14 @@ public sealed class IngestionFlowRunner
             var whose = runThreshold is null ? "the" : "this run's own";
             var why = withheld == MatchKeyWithheldReasons.EmptySource
                 ? "the source's key read landed no key, which a run's own threshold never lets through: it is more often a broken read than a source that removed everything"
-                : string.Create(CultureInfo.InvariantCulture, $"above {whose} {threshold}% threshold");
-            var remedy = runThreshold is null
-                ? "raise matchKeys.thresholdPercent, or give one run its own threshold (matchKeysThresholdPercent, the Trigger run dialog's Run settings) to let it through"
-                : "check the source's read, then run again";
+                : runRows is { } allowed && counters.CandidateRows > allowed
+                    ? string.Create(CultureInfo.InvariantCulture, $"above the {allowed} row(s) this run allowed")
+                    : string.Create(CultureInfo.InvariantCulture, $"above {whose} {threshold}% threshold");
+            var remedy = withheld == MatchKeyWithheldReasons.EmptySource
+                ? "check the source's read, then run again"
+                : runRows is not null
+                    ? "the source has lost more since the rows this run was allowed were counted: check the source's read, then approve this run's count (Approve, on its page)"
+                    : "if the source did lose them, approve them on this run's page (Approve), which runs the flow again letting through exactly these rows; or raise matchKeys.thresholdPercent";
             log.Warning("matchkeys", string.Create(CultureInfo.InvariantCulture,
                 $"action SKIPPED - {counters.CandidateRows} of {counters.TotalRows} target row(s) ({outcome.CandidatePercent:0.#}%) " +
                 $"would be {verb}, {why}{resurrected}. A mass key disappearance is usually a broken source read; nothing was " +
@@ -1428,6 +1442,7 @@ public sealed class IngestionFlowRunner
                 TotalRows = outcome.TotalRows,
                 ThresholdPercent = outcome.ThresholdPercent,
                 ThresholdFromRun = outcome.ThresholdFromRun,
+                ThresholdRows = outcome.ThresholdRows,
             });
         }
         else
@@ -1538,18 +1553,31 @@ public sealed class IngestionFlowRunner
             : flow.Load.KeyColumns;
 
     /// <summary>
-    /// Refuses a run given a key match threshold of its own (<see cref="RunParameters.MatchKeysThresholdPercent"/>) when the flow
-    /// runs no key match: the threshold would apply to nothing, and a caller who meant to let marks through would be told nothing.
-    /// Checked before any data work.
+    /// Refuses a run given a key match threshold of its own (<see cref="RunParameters.MatchKeysThresholdPercent"/>, or a bound on
+    /// rows, <see cref="RunParameters.MatchKeysThresholdRows"/>) when the flow runs no key match: it would apply to nothing, and a
+    /// caller who meant to let marks through would be told nothing. Checked before any data work.
     /// </summary>
     private static void EnsureMatchKeysThresholdApplies(IngestionFlow flow, RunParameters parameters)
     {
-        if (parameters.MatchKeysThresholdPercent is { } threshold && !flow.Load.MatchKeysInSourceAndTarget)
+        if (flow.Load.MatchKeysInSourceAndTarget)
+        {
+            return;
+        }
+
+        if (parameters.MatchKeysThresholdPercent is { } threshold)
         {
             throw new SqlFlowException(
                 $"The run was given a key match threshold of {threshold}% (matchKeysThresholdPercent), but flow " +
                 $"'{flow.SysAlias ?? flow.Target.Table.Name}' runs no key match (load.matchKeysInSourceAndTarget is off), so it has " +
                 "nothing to apply to. Run it without the threshold.");
+        }
+
+        if (parameters.MatchKeysThresholdRows is { } rows)
+        {
+            throw new SqlFlowException(
+                $"The run was given a key match bound of {rows} row(s) (matchKeysThresholdRows), but flow " +
+                $"'{flow.SysAlias ?? flow.Target.Table.Name}' runs no key match (load.matchKeysInSourceAndTarget is off), so it has " +
+                "nothing to apply to. Run it without the bound.");
         }
     }
 

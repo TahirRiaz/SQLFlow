@@ -22,7 +22,8 @@ public enum RunParameterInput
 
     /// <summary>A whole number between <see cref="RunParameterDescriptor.Minimum"/> and
     /// <see cref="RunParameterDescriptor.Maximum"/> standing in for a value the flow's document gives
-    /// (<see cref="RunParameterDescriptor.DocumentValue"/>), for this run alone (<c>matchKeysThresholdPercent</c>).</summary>
+    /// (<see cref="RunParameterDescriptor.DocumentValue"/>), for this run alone (<c>matchKeysThresholdPercent</c>), or bounding
+    /// the run where the document gives nothing (<c>matchKeysThresholdRows</c>).</summary>
     WholeNumber,
 }
 
@@ -30,7 +31,7 @@ public enum RunParameterInput
 /// One run parameter that applies to a flow, carrying the presentation metadata a client needs to render a
 /// labelled input with help text. <see cref="Key"/> is the stable identifier the GUI maps back to the trigger
 /// request: <c>fullLoad</c>, <c>backfillWindow</c> (the from/to pair), <c>filePattern</c>, <c>sourceFilter</c>,
-/// <c>assertionsOnly</c>, <c>matchKeysThresholdPercent</c>. A parameter that stands in for a setting of the flow's document
+/// <c>assertionsOnly</c>, <c>matchKeysThresholdPercent</c>, <c>matchKeysThresholdRows</c>. A parameter that stands in for a setting of the flow's document
 /// says where the document writes it and the value it gives, so a client shows what the run changes.
 /// </summary>
 public sealed record RunParameterDescriptor(string Key, RunParameterInput Input, string Label, string Help)
@@ -56,7 +57,7 @@ public sealed record RunParameterDescriptor(string Key, RunParameterInput Input,
 /// when it declares a date column, file flows also take a glob, ingestion also takes assertions-only, export takes a
 /// window, and the kinds with no selection surface (stored procedure, health check, inventory) take none. A
 /// relational ingestion additionally always takes a raw source filter, which needs no declared column, and, when it runs
-/// the key match, a threshold of the run's own for it. A client renders exactly this set, so a user is never offered a
+/// the key match, a threshold of the run's own for it and a bound on the rows it may mark. A client renders exactly this set, so a user is never offered a
 /// control the run would ignore or reject.
 /// </summary>
 public static class RunParameterApplicability
@@ -93,6 +94,16 @@ public static class RunParameterApplicability
         DocumentValue = flowThreshold.ToString(System.Globalization.CultureInfo.InvariantCulture),
         Minimum = 0,
         Maximum = 100,
+    };
+
+    /// <summary>The most rows the key match may mark on one run, whatever their share; the document gives no such bound.</summary>
+    private static readonly RunParameterDescriptor MatchKeysThresholdRows = new(
+        "matchKeysThresholdRows", RunParameterInput.WholeNumber, "Key match, rows at most",
+        "The most rows this run's key match may mark deleted (or delete), whatever their share; it withholds its action when more "
+        + "would be. Give it with a threshold of 100 to let through exactly the rows a withheld run named, and no more if the "
+        + "source has lost others since (Approve on that run's page does this). A source read that lands no key is still withheld.")
+    {
+        Minimum = 0,
     };
 
     /// <summary>The applicable parameters for a flow, given its kind and (for relational ingestion) whether it
@@ -133,6 +144,7 @@ public static class RunParameterApplicability
                 if (matchKeysThresholdPercent is { } threshold)
                 {
                     ing.Add(MatchKeysThreshold(threshold));
+                    ing.Add(MatchKeysThresholdRows);
                 }
 
                 return ing;

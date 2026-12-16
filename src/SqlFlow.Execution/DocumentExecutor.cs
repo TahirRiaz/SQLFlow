@@ -148,6 +148,13 @@ public sealed class DocumentExecutor : IDocumentRunner
                 "(load.matchKeysInSourceAndTarget): it is the share of the target the key match may mark or delete on one run.");
         }
 
+        if (options.Parameters.MatchKeysThresholdRows is not null && document is not IngestionFlowDocument)
+        {
+            throw new SqlFlowException(
+                "matchKeysThresholdRows applies only to ingestion flows (flowType: ing) that run the key match " +
+                "(load.matchKeysInSourceAndTarget): it is the most rows the key match may mark or delete on one run.");
+        }
+
         // The loader's one rule for a run's parameters. A trigger and a schedule already applied it; a batch member and a
         // direct CLI run reach the executor without either, so it is applied here too. A document of a registered kind
         // is always checked, because the kind alone knows which built-in overrides (a full load, a backfill window, a

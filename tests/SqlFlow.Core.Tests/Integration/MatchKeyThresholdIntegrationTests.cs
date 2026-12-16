@@ -39,10 +39,12 @@ public sealed class MatchKeyThresholdIntegrationTests
         SystemColumns = new SystemColumnsPolicy { InsertedDate = true, UpdatedDate = true, DeletedDate = true },
     };
 
-    private static IngestionRunOptions Options(RecordingSink sink, int? threshold = null) => new()
+    private static IngestionRunOptions Options(RecordingSink sink, int? threshold = null, long? rows = null) => new()
     {
         Events = sink,
-        Parameters = threshold is null ? RunParameters.None : new RunParameters { MatchKeysThresholdPercent = threshold },
+        Parameters = threshold is null && rows is null
+            ? RunParameters.None
+            : new RunParameters { MatchKeysThresholdPercent = threshold, MatchKeysThresholdRows = rows },
     };
 
     [SkippableFact]
@@ -70,8 +72,9 @@ public sealed class MatchKeyThresholdIntegrationTests
             Assert.True(one.Success, one.Error);
             Assert.Equal(1, one.RowsDeleted);
 
-            // 21 more leave, 3 stay: 21 of 25 (84%) is above 20%, so the key match withholds its action. The run still
-            // succeeds, says so as a warning, keeps what it withheld in its result, and leaves the note on the table.
+            // 21 more leave, 3 stay: 21 of the 24 rows not marked yet (87.5%) is above 20%, so the key match withholds its
+            // action. The run still succeeds, says so as a warning, keeps what it withheld in its result, and leaves the note on
+            // the table. The row marked before is not weighed: its share is of the rows the key match could still mark.
             await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}] WHERE [Id] > 3;");
             var held = new RecordingSink();
             var withheld = await runner.RunAsync(flow, Options(held));
@@ -79,15 +82,15 @@ public sealed class MatchKeyThresholdIntegrationTests
             Assert.Equal(0, withheld.RowsDeleted);
             var outcome = Assert.IsType<MatchKeyOutcome>(withheld.MatchKeys);
             Assert.Equal(MatchKeyWithheldReasons.Threshold, outcome.Withheld);
-            Assert.Equal((21L, 25L, 0L, 20, false), (outcome.CandidateRows, outcome.TotalRows, outcome.AffectedRows, outcome.ThresholdPercent, outcome.ThresholdFromRun));
+            Assert.Equal((21L, 24L, 0L, 20, false), (outcome.CandidateRows, outcome.TotalRows, outcome.AffectedRows, outcome.ThresholdPercent, outcome.ThresholdFromRun));
             var warning = Assert.Single(held.Warnings("matchkeys"));
-            Assert.Contains("21 of 25 target row(s) (84%)", warning, StringComparison.Ordinal);
-            Assert.Contains("matchKeysThresholdPercent", warning, StringComparison.Ordinal);
+            Assert.Contains("21 of 24 target row(s) (87.5%)", warning, StringComparison.Ordinal);
+            Assert.Contains("approve them on this run's page (Approve)", warning, StringComparison.Ordinal);
             Assert.Equal(1, await TaggedAsync(cs, trg));
 
             var note = await NoteAsync(cs, trg);
             Assert.NotNull(note);
-            Assert.Equal(("templates-ing", withheld.RunId, 21L, 25L, 20), (note!.Flow, note.RunId, note.CandidateRows, note.TotalRows, note.ThresholdPercent));
+            Assert.Equal(("templates-ing", withheld.RunId, 21L, 24L, 20), (note!.Flow, note.RunId, note.CandidateRows, note.TotalRows, note.ThresholdPercent));
             Assert.Equal(MatchKeyWithheldReasons.Threshold, note.Reason);
             Assert.False(note.ThresholdFromRun);
 
@@ -115,6 +118,70 @@ public sealed class MatchKeyThresholdIntegrationTests
             Assert.Equal(MatchKeyWithheldReasons.Threshold, heldAgain.MatchKeys!.Withheld);
             Assert.Single(again.Warnings("matchkeys"));
             Assert.Equal(heldAgain.RunId, (await NoteAsync(cs, trg))!.RunId);
+        }
+        finally
+        {
+            await ResetAsync(cs, src, trg);
+        }
+    }
+
+    [SkippableFact]
+    public async Task An_approval_lets_through_exactly_the_rows_it_was_shown_and_holds_them_all_again_when_the_source_lost_more()
+    {
+        var cs = IntegrationDb.Require();
+        const string src = "_SfMKT_ApproveSrc";
+        const string trg = "_SfMKT_ApproveTrg";
+        await ResetAsync(cs, src, trg);
+        await IntegrationDb.ExecuteAsync(cs, $"CREATE TABLE [dbo].[{src}] ([Id] int NOT NULL, [Name] nvarchar(50) NULL);");
+        await IntegrationDb.ExecuteAsync(cs,
+            $"INSERT INTO [dbo].[{src}] SELECT TOP (25) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), N'template' FROM sys.all_objects;");
+
+        try
+        {
+            var runner = RelationalIngestionHarness.BuildRunner();
+            var flow = BuildFlow(src, trg);
+            Assert.True((await runner.RunAsync(flow, Options(new RecordingSink()))).Success);
+
+            // 20 of 25 leave: withheld at the flow's 20%, and a person is shown 20 rows.
+            await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}] WHERE [Id] > 5;");
+            var shown = await runner.RunAsync(flow, Options(new RecordingSink()));
+            Assert.Equal((MatchKeyWithheldReasons.Threshold, 20L), (shown.MatchKeys!.Withheld, shown.MatchKeys.CandidateRows));
+
+            // One more leaves before the approval runs: 21 would be marked, more than the 20 approved, so it marks none and says why.
+            await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}] WHERE [Id] = 5;");
+            var more = new RecordingSink();
+            var approval = await runner.RunAsync(flow, Options(more, threshold: 100, rows: 20));
+            Assert.True(approval.Success, approval.Error);
+            Assert.Equal(0, approval.RowsDeleted);
+            Assert.Equal((MatchKeyWithheldReasons.Threshold, 21L, 20L, true), (approval.MatchKeys!.Withheld, approval.MatchKeys.CandidateRows, approval.MatchKeys.ThresholdRows, approval.MatchKeys.ThresholdFromRun));
+            var warning = Assert.Single(more.Warnings("matchkeys"));
+            Assert.Contains("above the 20 row(s) this run allowed", warning, StringComparison.Ordinal);
+            Assert.Contains("the source has lost more since", warning, StringComparison.Ordinal);
+            Assert.Contains(more.Events, e => e.Step == "matchkeys" && e.Message.Contains("at most 20 row(s), whatever their share", StringComparison.Ordinal));
+            Assert.Equal(0, await TaggedAsync(cs, trg));
+            var note = await NoteAsync(cs, trg);
+            Assert.Equal((approval.RunId, 21L, 20L), (note!.RunId, note.CandidateRows, note.ThresholdRows));
+            Assert.EndsWith("above the 20 row(s) its run allowed", note.Describe(), StringComparison.Ordinal);
+
+            // Approving the 21 now shown marks exactly those and takes the note off.
+            var marked = await runner.RunAsync(flow, Options(new RecordingSink(), threshold: 100, rows: 21));
+            Assert.Equal((21, (string?)null), (marked.RowsDeleted, marked.MatchKeys!.Withheld));
+            Assert.Equal(21, await TaggedAsync(cs, trg));
+            Assert.Null(await NoteAsync(cs, trg));
+
+            // What is left is now the whole: 4 rows. A read that loses 3 of them loses 3 of the 4 left (75%), not 3 of 25, so
+            // the flow's 20% withholds it: the marks of the earlier removal never dilute the share.
+            await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}];");
+            await IntegrationDb.ExecuteAsync(cs, $"INSERT INTO [dbo].[{src}] VALUES (1, N'template');");
+            var broken = await runner.RunAsync(flow, Options(new RecordingSink()));
+            Assert.Equal((MatchKeyWithheldReasons.Threshold, 3L, 4L), (broken.MatchKeys!.Withheld, broken.MatchKeys.CandidateRows, broken.MatchKeys.TotalRows));
+            Assert.Equal(21, await TaggedAsync(cs, trg));
+
+            // A run given only a bound on rows still refuses a source read that landed no key.
+            await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}];");
+            var empty = await runner.RunAsync(flow, Options(new RecordingSink(), rows: 100));
+            Assert.Equal(MatchKeyWithheldReasons.EmptySource, empty.MatchKeys!.Withheld);
+            Assert.Equal(21, await TaggedAsync(cs, trg));
         }
         finally
         {

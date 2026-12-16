@@ -657,6 +657,8 @@ public static class ControlPlaneHost
         v1.MapGroup(string.Empty).RequireAuthorization(ControlPlanePolicies.Operate)
             .MapCatalogWriteEndpoints()
             .MapRunTriggerEndpoints()
+            // Approving what a key match withheld: the flow run again letting through the rows a person was shown, and what follows.
+            .MapKeyMatchApprovalEndpoints()
             // A run form's looked-up parameter values read the flow's own data, as a run does.
             .MapRunInputOperateEndpoints()
             .MapDatasourceComputeEndpoints()

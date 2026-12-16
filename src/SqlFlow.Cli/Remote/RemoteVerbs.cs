@@ -340,7 +340,8 @@ internal static partial class RemoteVerbs
                 Operation: parameters.Operation,
                 Values: parameters.Values.Count > 0 ? parameters.Values : null,
                 Payload: parameters.Payload is null ? null : JsonDocument.Parse(parameters.Payload).RootElement.Clone(),
-                MatchKeysThresholdPercent: parameters.MatchKeysThresholdPercent);
+                MatchKeysThresholdPercent: parameters.MatchKeysThresholdPercent,
+                MatchKeysThresholdRows: parameters.MatchKeysThresholdRows);
             var outcome = await client.TriggerRunAsync(request, ct).ConfigureAwait(false);
 
             if (outcome.Run is { } run)
@@ -1202,6 +1203,11 @@ internal static partial class RemoteVerbs
         if (run.MatchKeysThresholdPercent is { } threshold)
         {
             Console.WriteLine($"  key match:   the run's own threshold, {threshold}% (in place of the flow's matchKeys.thresholdPercent){(run.RequestedBy is null ? string.Empty : $", given by {run.RequestedBy}")}");
+        }
+
+        if (run.MatchKeysThresholdRows is { } rows)
+        {
+            Console.WriteLine($"  key match:   at most {rows} row(s) marked or deleted, whatever their share{(run.RequestedBy is null ? string.Empty : $", given by {run.RequestedBy}")}");
         }
 
         if (run.IncrementalMode is not null)

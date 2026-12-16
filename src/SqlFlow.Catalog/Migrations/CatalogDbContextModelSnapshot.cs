@@ -2008,6 +2008,9 @@ namespace SqlFlow.Catalog.Migrations
                     b.Property<int?>("MatchKeysThresholdPercent")
                         .HasColumnType("int");
 
+                    b.Property<long?>("MatchKeysThresholdRows")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Operation")
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
