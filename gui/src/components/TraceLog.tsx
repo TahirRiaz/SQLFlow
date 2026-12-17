@@ -7,23 +7,11 @@ import { cn } from "@/lib/utils";
 import { downloadText } from "@/lib/download";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { prettyPrintSql } from "@/lib/sql";
+import { isErrorLine, isProblemLine, traceLinesText, type TraceLine } from "@/lib/traceText";
 import { useTraceStatusReport } from "../layout/workbench/TraceTray";
 import { parseUtc } from "../lib/time";
 
-/** One line of a trace, in the terminal-log shape both the run trace and the activity (sync/lineage/...) trace
- * render through. Statement/SQL lines carry `sql`; a failing line carries `error`; `groupKey` draws a separator
- * between successive groups (a run's attempts, an activity's runs). */
-export interface TraceLine {
-  key: string;
-  timestampUtc: string | null;
-  /** The short step/kind tag shown in the fixed tag column. */
-  tag: string;
-  level: "trace" | "debug" | "info" | "warning" | "error";
-  message: string;
-  sql?: string | null;
-  error?: string | null;
-  groupKey?: string;
-}
+export type { TraceLine };
 
 /**
  * Message text stays neutral at every level: a trace can be thousands of warnings long, and tinting all of them
@@ -101,12 +89,13 @@ function StatusPill({ connected, ended, failed, refused }: { connected: boolean;
 export const TRACE_HEADER_ACTION =
   "inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
 
-/** A small ghost icon+label button for the panel header (copy, download, clear). */
+/** A small ghost icon+label button for the panel header (copy, download, clear); `title` says what it takes. */
 function HeaderButton({
-  icon: Icon, label, onClick, disabled, "data-testid": testId,
+  icon: Icon, label, title, onClick, disabled, "data-testid": testId,
 }: {
   icon: typeof Copy;
   label: string;
+  title?: string;
   onClick: () => void;
   disabled?: boolean;
   "data-testid"?: string;
@@ -116,6 +105,7 @@ function HeaderButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
+      title={title}
       data-testid={testId}
       className={TRACE_HEADER_ACTION}
     >
@@ -305,6 +295,8 @@ function TraceRow({ line, separated }: { line: TraceLine; separated: boolean }) 
  * between groups, and a header carrying Copy trace, Download, Clear (console-style, hides current lines while the
  * stream keeps running), and a live/complete/failed pill. The owner supplies the whole trace as text, since it decides
  * what the whole trace is, and Copy trace and Download both carry that one document; Clear is a view-only action.
+ * While the problems filter shows only the problem lines, Copy takes what is shown, those lines alone (Copy problems),
+ * and Download still saves the whole trace.
  *
  * `currentGroup` names the group the header reports on. When it is set, the problems count, the problems band and
  * the problems filter take only that group's lines, so a scrollback of earlier groups (an operation's previous
@@ -365,15 +357,13 @@ export function TraceLog({
   }, [lines, hiddenUpTo]);
 
   const problems = useMemo(
-    () => visible.filter((l) => (l.level === "warning" || l.level === "error" || l.error)
-      && (currentGroup === undefined || l.groupKey === currentGroup)),
+    () => visible.filter((l) => isProblemLine(l) && (currentGroup === undefined || l.groupKey === currentGroup)),
     [visible, currentGroup],
   );
-  const errorCount = useMemo(
-    () => problems.filter((l) => l.level === "error" || l.error).length,
-    [problems],
-  );
-  const shown = problemsOnly && problems.length > 0 ? problems : visible;
+  const errorCount = useMemo(() => problems.filter(isErrorLine).length, [problems]);
+  // The filter shows only the problem lines; with none left (Clear hid them) every visible line is shown again.
+  const filtered = problemsOnly && problems.length > 0;
+  const shown = filtered ? problems : visible;
 
   // What the trace tray is told: every line of the current group counts, whatever Clear has hidden from view.
   const reportStatus = useTraceStatusReport();
@@ -381,10 +371,9 @@ export function TraceLog({
     let found = 0;
     let errors = 0;
     for (const line of lines) {
-      const isError = line.level === "error" || Boolean(line.error);
-      if ((isError || line.level === "warning") && (currentGroup === undefined || line.groupKey === currentGroup)) {
+      if (isProblemLine(line) && (currentGroup === undefined || line.groupKey === currentGroup)) {
         found += 1;
-        errors += isError ? 1 : 0;
+        errors += isErrorLine(line) ? 1 : 0;
       }
     }
 
@@ -423,13 +412,21 @@ export function TraceLog({
     return () => observer.disconnect();
   }, []);
 
+  // What Copy takes: what is shown. Filtered, that is the problem lines alone, rendered here; otherwise the whole
+  // trace its owner supplies, past what the panel holds.
+  const problemLines = `${problems.length} problem line${problems.length === 1 ? "" : "s"}`;
   const doCopy = async () => {
     setBusy("copy");
     try {
-      await navigator.clipboard.writeText(await text());
-      toast.success("Trace copied to clipboard.");
+      if (filtered) {
+        await navigator.clipboard.writeText(traceLinesText(problems));
+        toast.success(`${problemLines} copied to clipboard.`);
+      } else {
+        await navigator.clipboard.writeText(await text());
+        toast.success("Trace copied to clipboard.");
+      }
     } catch (error) {
-      toast.error("Could not copy the trace.", { description: reasonOf(error) });
+      toast.error(filtered ? "Could not copy the problem lines." : "Could not copy the trace.", { description: reasonOf(error) });
     } finally {
       setBusy(null);
     }
@@ -472,7 +469,8 @@ export function TraceLog({
           ) : null}
           <HeaderButton
             icon={busy === "copy" ? Loader2 : Copy}
-            label="Copy trace"
+            label={filtered ? "Copy problems" : "Copy trace"}
+            title={filtered ? `Copy the ${problemLines} shown` : "Copy the whole trace"}
             onClick={doCopy}
             disabled={busy !== null || lines.length === 0}
             data-testid="trace-copy"
@@ -480,6 +478,7 @@ export function TraceLog({
           <HeaderButton
             icon={busy === "download" ? Loader2 : Download}
             label="Download"
+            title="Download the whole trace"
             onClick={doDownload}
             disabled={busy !== null || lines.length === 0}
             data-testid="trace-download"
@@ -520,7 +519,7 @@ export function TraceLog({
           <span className="ml-auto shrink-0 text-muted-foreground">show only problems</span>
         </button>
       ) : null}
-      {problemsOnly && problems.length > 0 ? (
+      {filtered ? (
         <button
           type="button"
           onClick={() => setProblemsOnly(false)}
@@ -528,7 +527,7 @@ export function TraceLog({
           className="flex w-full shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-3 py-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
         >
           <CircleAlert className="size-3.5 shrink-0" />
-          <span>Showing only the {problems.length} problem line{problems.length === 1 ? "" : "s"}</span>
+          <span>Showing only the {problemLines}</span>
           <span className="ml-auto shrink-0">show all lines</span>
         </button>
       ) : null}
@@ -540,7 +539,7 @@ export function TraceLog({
           <table className="w-full border-collapse">
             <tbody>
               {shown.map((line, i) => {
-                const newGroup = !problemsOnly && i > 0 && line.groupKey !== undefined
+                const newGroup = !filtered && i > 0 && line.groupKey !== undefined
                   && shown[i - 1].groupKey !== line.groupKey;
                 return <TraceRow key={line.key} line={line} separated={newGroup} />;
               })}
