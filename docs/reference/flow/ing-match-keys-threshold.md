@@ -169,10 +169,15 @@ anything is queued:
   host module runs after it, with what it does and the most it lets through;
 - a word to type when a flow that follows asks one (where that flow acts, say).
 
+When the latest key match already marked the rows (it acted, a run given its own bound, say), the plan is `marked`: nothing of
+the flow runs again, and it is approvable only while a host module still follows the marks (a flow that reads them and has not
+read them since): approving runs that flow alone, letting exactly the rows marked through. With nothing that follows waiting,
+the plan says the key match acted and nothing waits.
+
 `POST /api/v1/runs/{runId}/key-match-approval` with `{ "expected": 21, "followers": { "<flow>": <bound> }, "confirm": "..." }`
 queues one run group (mode `approval`, anchored on the flow): the flow first, with `matchKeysThresholdPercent` 100 and
 `matchKeysThresholdRows` the rows shown, then the followers, in the next wave, each run only once the flow's run has
-succeeded. Every run keeps who approved (`RequestedBy`). The group page says **Approval of a key match** and offers no
+succeeded; a `marked` plan queues the followers alone, in the first wave. Every run keeps who approved (`RequestedBy`). The group page says **Approval of a key match** and offers no
 Re-run: a later withheld key match is approved as the one that stands.
 
 Nothing other than what was shown is approved. The plan says why it cannot be approved, and the approval is refused with 409:
@@ -189,7 +194,8 @@ The approval is also refused with 409 when `expected` or a follower's bound diff
 `What follows changed`), with 400 without `expected` or without the word asked for, and with 403 to an AI client.
 
 A host module adds the flows that follow by registering an `IKeyMatchApprovalFollowers` in the control plane: it is asked,
-with the flow, its target table, its action and the rows approved, for the flows to run after it, each with its run
+with the flow, its target table, its action, the rows approved, the run whose key match stands and, for marks it already
+wrote, when (`MarkedUtc`), for the flows to run after it, each with its run
 parameters, a sentence of what it does, the most it lets through, and an optional word to confirm.
 
 ## Validation errors

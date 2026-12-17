@@ -79,7 +79,12 @@ export function followerBounds(plan: KeyMatchApprovalPlan): Record<string, numbe
 }
 
 /** The approval's first step in words: the flow run again, its key match letting through at most the rows shown. */
-export function approvalFirstStep(plan: Pick<KeyMatchApprovalPlan, "flowName" | "rows" | "action">): { title: string; effect: string } {
+export function approvalFirstStep(plan: Pick<KeyMatchApprovalPlan, "flowName" | "rows" | "action" | "marked">): { title: string; effect: string } | null {
+  // Rows the key match already marked need none of the flow again: what follows it is the whole approval.
+  if (plan.marked === true) {
+    return null;
+  }
+
   const verb = plan.action === "delete" ? "delete" : "mark deleted";
   return {
     title: `Run ${plan.flowName} again, letting its key match ${verb} at most ${plan.rows.toLocaleString("en-US")} row${plan.rows === 1 ? "" : "s"}`,

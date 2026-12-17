@@ -54,14 +54,22 @@ public sealed class KeyMatchApprovalApiTests
 
     private const string Node = "kma-node";
 
-    /// <summary>A module that follows every approval with one flow, recording what it was asked.</summary>
-    private sealed class Follower(string flowName, string confirm, bool refuse = false) : IKeyMatchApprovalFollowers
+    /// <summary>
+    /// A module that follows every approval with one flow, recording what it was asked. Marks a key match already wrote it follows
+    /// only when told it has not read them since (<paramref name="unreadMarks"/>), as a module that read them has nothing left to do.
+    /// </summary>
+    private sealed class Follower(string flowName, string confirm, bool refuse = false, bool unreadMarks = false) : IKeyMatchApprovalFollowers
     {
         public ConcurrentQueue<KeyMatchApprovalSubject> Asked { get; } = new();
 
         public Task<IReadOnlyList<KeyMatchApprovalFollower>> FollowersAsync(KeyMatchApprovalSubject subject, CancellationToken ct)
         {
             Asked.Enqueue(subject);
+            if (subject.MarkedUtc is not null && !unreadMarks)
+            {
+                return Task.FromResult<IReadOnlyList<KeyMatchApprovalFollower>>([]);
+            }
+
             if (refuse)
             {
                 throw new SqlFlowException("the follower's partition cannot be settled");
@@ -112,7 +120,8 @@ public sealed class KeyMatchApprovalApiTests
             }
 
             Assert.True(follower.Asked.TryPeek(out var subject));
-            Assert.Equal((repoId, "tpl-ing", "Template", "tag", 21L, withheldRun), (subject!.RepoId, subject.FlowName, subject.Target.Name, subject.Action, subject.Rows, subject.WithheldRunId));
+            Assert.Equal((repoId, "tpl-ing", "Template", "tag", 21L, withheldRun), (subject!.RepoId, subject.FlowName, subject.Target.Name, subject.Action, subject.Rows, subject.KeyMatchRunId));
+            Assert.Null(subject.MarkedUtc);
 
             // Nothing other than what was shown is approved: no count, another count, another bound, no confirmation, an AI client.
             using (var noCount = await ApproveAsync(client, token, withheldRun, new { followers = new Dictionary<string, long> { ["watch-template"] = 25 }, confirm = "dev" }))
@@ -302,7 +311,7 @@ public sealed class KeyMatchApprovalApiTests
             }
 
             Assert.True(follower.Asked.TryPeek(out var subject));
-            Assert.Equal((again, 22L), (subject!.WithheldRunId, subject.Rows));
+            Assert.Equal((again, 22L, (DateTime?)null), (subject!.KeyMatchRunId, subject.Rows, subject.MarkedUtc));
 
             // Approved from the earlier run, the count approved is the one that stands, and nothing else.
             using (var stale = await ApproveAsync(client, token, before, new { expected = 21, followers = new Dictionary<string, long> { ["watch-template"] = 25 }, confirm = "dev" }))
@@ -318,6 +327,78 @@ public sealed class KeyMatchApprovalApiTests
             {
                 var first = await db.Runs.AsNoTracking().SingleAsync(r => r.RunId == approval.RunId);
                 Assert.Equal(("tpl-ing", 100, 22L), (first.FlowName, first.MatchKeysThresholdPercent, first.MatchKeysThresholdRows));
+            }
+        }
+        finally
+        {
+            await CleanupAsync(cs, repoId);
+        }
+    }
+
+    [SkippableFact]
+    public async Task Rows_a_key_match_already_marked_are_approved_through_what_follows_alone()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var name = $"kmm-{Guid.NewGuid():N}";
+        var repoId = SqlFlow.Core.Identity.FlowIdentity.FromName($"repo/{name}");
+        var follower = new Follower("watch-template", "dev", unreadMarks: true);
+        try
+        {
+            await SeedAsync(cs, repoId, name);
+            using var factory = new ControlPlaneAppFactory().WithCatalog(cs).WithServices(s => s.AddScoped<IKeyMatchApprovalFollowers>(_ => follower));
+            using var client = factory.CreateClient();
+            var token = await TokenAsync(client);
+
+            // The key match held the rows, then a run given its own bound marked them; what follows has not read the marks since.
+            var withheldRun = await CompleteAsync(factory, cs, repoId, "tpl-ing", "ing", Withheld);
+            var markingRun = await CompleteAsync(factory, cs, repoId, "tpl-ing", "ing",
+                """{"action":"tag","thresholdPercent":100,"flowThresholdPercent":20,"thresholdFromRun":true,"thresholdRows":21,"sourceKeys":3,"totalRows":24,"candidateRows":21,"affectedRows":21,"resurrectedRows":0}""");
+
+            // Opened from the run that held them (the note a removal read names it), the plan is the marking run's: the flow runs
+            // no more, and what follows lets exactly the marked rows through.
+            using (var plan = await GetAsync(client, token, $"/api/v1/runs/{withheldRun}/key-match-approval"))
+            {
+                var root = plan.RootElement;
+                Assert.True(root.GetProperty("approvable").GetBoolean(), root.ToString());
+                Assert.True(root.GetProperty("marked").GetBoolean());
+                Assert.Equal((markingRun, 21L, 24L, 87.5, ""), (
+                    root.GetProperty("laterRunId").GetGuid(), root.GetProperty("rows").GetInt64(), root.GetProperty("weighed").GetInt64(),
+                    root.GetProperty("share").GetDouble(), root.GetProperty("reason").GetString()));
+                var followed = Assert.Single(root.GetProperty("followers").EnumerateArray().ToList());
+                Assert.Equal(("watch-template", 25L), (followed.GetProperty("flowName").GetString(), followed.GetProperty("bound").GetInt64()));
+            }
+
+            Assert.True(follower.Asked.TryPeek(out var subject));
+            Assert.Equal((markingRun, 21L), (subject!.KeyMatchRunId, subject.Rows));
+            Assert.NotNull(subject.MarkedUtc);
+
+            // Another count is refused, saying the rows were marked; the one shown queues what follows alone, in the first wave.
+            using (var otherCount = await ApproveAsync(client, token, withheldRun, new { expected = 20, followers = new Dictionary<string, long> { ["watch-template"] = 25 }, confirm = "dev" }))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, otherCount.StatusCode);
+                Assert.Contains($"The key match of run {markingRun:D} marked 21 row(s), and the approval was given for 20", await otherCount.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            using var accepted = await ApproveAsync(client, token, withheldRun, new { expected = 21, followers = new Dictionary<string, long> { ["watch-template"] = 25 }, confirm = "dev", pool = "kmm-unserved" });
+            Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+            var approval = await accepted.Content.ReadFromJsonAsync<KeyMatchApprovalAccepted>();
+            Assert.NotNull(approval);
+            Assert.Equal(1, approval.MemberCount);
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var group = await db.RunGroups.AsNoTracking().SingleAsync(g => g.GroupId == approval.GroupId);
+                Assert.Equal((RunGroupModes.Approval, "tpl-ing", 1), (group.Mode, group.Anchor, group.MemberCount));
+                var member = await db.Runs.AsNoTracking().SingleAsync(r => r.GroupId == approval.GroupId);
+                Assert.Equal(("watch-template", 0, approval.RunId), (member.FlowName, member.GroupWave, member.RunId));
+                Assert.Null(member.MatchKeysThresholdRows);
+            }
+
+            // While what follows is queued, the approval waits for it, so it is never queued twice.
+            using (var busy = await GetAsync(client, token, $"/api/v1/runs/{withheldRun}/key-match-approval"))
+            {
+                Assert.False(busy.RootElement.GetProperty("approvable").GetBoolean());
+                Assert.Contains("is queued or running", busy.RootElement.GetProperty("refusal").GetString(), StringComparison.Ordinal);
             }
         }
         finally

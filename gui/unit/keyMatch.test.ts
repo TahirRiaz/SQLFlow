@@ -84,8 +84,13 @@ describe("an approval", () => {
 
   it("first runs the flow again, letting its key match through for at most the rows shown", () => {
     const first = approvalFirstStep(plan);
-    assert.equal(first.title, "Run orders-02-ing again, letting its key match mark deleted at most 640 rows");
-    assert.match(first.effect, /marks none and holds them all again/);
-    assert.match(approvalFirstStep({ ...plan, action: "delete", rows: 1 }).title, /delete at most 1 row$/);
+    assert.equal(first?.title, "Run orders-02-ing again, letting its key match mark deleted at most 640 rows");
+    assert.match(first?.effect ?? "", /marks none and holds them all again/);
+    assert.match(approvalFirstStep({ ...plan, action: "delete", rows: 1 })?.title ?? "", /delete at most 1 row$/);
+  });
+
+  it("runs none of the flow for rows its key match already marked: what follows it is the whole approval", () => {
+    assert.equal(approvalFirstStep({ flowName: "orders-02-ing", rows: 640, action: "tag", marked: true }), null);
+    assert.notEqual(approvalFirstStep({ flowName: "orders-02-ing", rows: 640, action: "tag", marked: false }), null);
   });
 });

@@ -35,11 +35,14 @@ public interface IKeyMatchApprovalFollowers
 }
 
 /// <summary>
-/// What an approval of a withheld key match is about: the ingestion flow and its repository, the table whose rows its key match
-/// marks (or deletes), its action (<c>tag</c> or <c>delete</c>), how many rows the approval lets through, and the run that withheld
-/// them.
+/// What an approval of a key match is about: the ingestion flow and its repository, the table whose rows its key match marks (or
+/// deletes), its action (<c>tag</c> or <c>delete</c>), how many rows the approval lets through, and the run whose key match stands
+/// (<see cref="KeyMatchRunId"/>). <see cref="MarkedUtc"/> is set when that key match already marked the rows (when its run
+/// ended): the approval then runs none of the flow, only what follows it, and a module follows with the flows that have not read
+/// those marks since. Null for a key match that withheld its action, which the approval runs again.
 /// </summary>
-public sealed record KeyMatchApprovalSubject(Guid RepoId, string FlowName, RelationalObject Target, string Action, long Rows, Guid WithheldRunId);
+public sealed record KeyMatchApprovalSubject(
+    Guid RepoId, string FlowName, RelationalObject Target, string Action, long Rows, Guid KeyMatchRunId, DateTime? MarkedUtc = null);
 
 /// <summary>
 /// One flow a module runs after an approved key match: its name and kind in the same repository, the parameters it runs with,
@@ -53,18 +56,19 @@ public sealed record KeyMatchApprovalFollower(string FlowName, string FlowKind, 
 public sealed record KeyMatchApprovalFollowerDto(string FlowName, string FlowKind, Guid PipelineId, string Does, long Bound, string? Confirm);
 
 /// <summary>
-/// What approving a withheld key match does, or why it cannot be approved. The key match is the flow's latest: the run asked
-/// about (<see cref="RunId"/>), or a later run of the flow that kept its own (<see cref="LaterRunId"/>), whose count is then the
-/// one shown and approved. The plan holds its flow, the table, the action, the rows it withheld of the rows it weighed and their
-/// share, the threshold that held them and why (<c>threshold</c>, <c>empty-source</c>), and when. <see cref="Approvable"/> is
-/// false with <see cref="Refusal"/> saying why (the key match acted; the flow is busy; the source read no key), and
-/// <see cref="Followers"/> are the flows that run after it. <see cref="Confirm"/> is what the person types to confirm, null when
-/// nothing is asked.
+/// What approving a key match does, or why it cannot be approved. The key match is the flow's latest: the run asked about
+/// (<see cref="RunId"/>), or a later run of the flow that kept its own (<see cref="LaterRunId"/>), whose count is then the one
+/// shown and approved. The plan holds its flow, the table, the action, the rows it withheld (or marked) of the rows it weighed and
+/// their share, the threshold that held them and why (<c>threshold</c>, <c>empty-source</c>; empty for one that acted), and when.
+/// <see cref="Marked"/> is true when the key match already marked the rows and what follows it has not read them since: the
+/// approval then runs only <see cref="Followers"/>, letting exactly those rows through. <see cref="Approvable"/> is false with
+/// <see cref="Refusal"/> saying why (the key match acted and nothing waits on it; the flow is busy; the source read no key).
+/// <see cref="Confirm"/> is what the person types to confirm, null when nothing is asked.
 /// </summary>
 public sealed record KeyMatchApprovalPlanDto(
     Guid RunId, Guid RepoId, string FlowName, Guid PipelineId, string Target, string Action, long Rows, long Weighed, double Share,
     int ThresholdPercent, long? ThresholdRows, bool ThresholdFromRun, string Reason, DateTime? AtUtc, bool Approvable, string? Refusal,
-    Guid? LaterRunId, IReadOnlyList<KeyMatchApprovalFollowerDto> Followers, string? Confirm);
+    Guid? LaterRunId, IReadOnlyList<KeyMatchApprovalFollowerDto> Followers, string? Confirm, bool Marked = false);
 
 /// <summary>
 /// An approval of a withheld key match: the rows the person was shown (<see cref="Expected"/>), the bound each flow that follows
@@ -79,7 +83,8 @@ public sealed record KeyMatchApprovalAccepted(Guid GroupId, Guid RunId, IReadOnl
 /// Approving what an ingestion flow's key match withheld (sqlflow/docs/reference/flow/ing-match-keys-threshold.md): <c>GET</c>
 /// says what approving a run's withheld key match would do, and <c>POST</c> queues it as one run group, the ingestion flow
 /// first with a key match threshold of 100% and a bound of exactly the rows the person was shown
-/// (<see cref="RunParameters.MatchKeysThresholdRows"/>), then the flows host modules follow it with. Both live under the
+/// (<see cref="RunParameters.MatchKeysThresholdRows"/>), then the flows host modules follow it with. When the flow's latest key
+/// match already marked the rows and what follows has not read them since, the group runs only what follows. Both live under the
 /// operate scope; an AI client is refused the approval, since it lets a key match mark more than its flow allows.
 /// </summary>
 public static class KeyMatchApprovalEndpoints
@@ -122,7 +127,7 @@ public static class KeyMatchApprovalEndpoints
         if (request?.Expected is not > 0)
         {
             return Problem(StatusCodes.Status400BadRequest, "Count required",
-                "Give expected, the number of rows you were shown the key match withheld; nothing is approved without it.");
+                "Give expected, the number of rows you were shown the key match withheld or marked; nothing is approved without it.");
         }
 
         var plan = await BuildAsync(runId, db, documents, followers, logs, ct).ConfigureAwait(false);
@@ -136,7 +141,7 @@ public static class KeyMatchApprovalEndpoints
         {
             return TypedResults.Problem(
                 detail: Security.DestructiveOperations.Explain(
-                    $"An approval of the {dto.Rows.ToString(CultureInfo.InvariantCulture)} row(s) the key match of '{dto.FlowName}' withheld"),
+                    $"An approval of the {dto.Rows.ToString(CultureInfo.InvariantCulture)} row(s) the key match of '{dto.FlowName}' {(dto.Marked ? "marked" : "withheld")}"),
                 statusCode: StatusCodes.Status403Forbidden,
                 title: Security.DestructiveOperations.RefusedTitle);
         }
@@ -149,7 +154,7 @@ public static class KeyMatchApprovalEndpoints
         if (request.Expected != dto.Rows)
         {
             return Problem(StatusCodes.Status409Conflict, "Count changed", string.Create(CultureInfo.InvariantCulture,
-                $"The key match of run {runId:D} withheld {dto.Rows} row(s), and the approval was given for {request.Expected}. Nothing was queued; look at it again and approve again."));
+                $"The key match of run {dto.LaterRunId ?? runId:D} {(dto.Marked ? "marked" : "withheld")} {dto.Rows} row(s), and the approval was given for {request.Expected}. Nothing was queued; look at it again and approve again."));
         }
 
         var shown = request.Followers ?? new Dictionary<string, long>();
@@ -165,18 +170,26 @@ public static class KeyMatchApprovalEndpoints
             return Problem(StatusCodes.Status400BadRequest, "Confirmation required", $"Type {confirm} to confirm.");
         }
 
-        var approval = new RunParameters { MatchKeysThresholdPercent = 100, MatchKeysThresholdRows = dto.Rows };
-        var members = new List<RunScopeMember> { new(dto.FlowName, "ing", 0, string.Empty, dto.PipelineId) };
-        var parameters = new Dictionary<string, RunParameters>(StringComparer.Ordinal) { [dto.FlowName] = approval };
+        // Rows the key match already marked need none of the flow again: only what follows it runs, in the group's first wave.
+        var members = new List<RunScopeMember>();
+        var parameters = new Dictionary<string, RunParameters>(StringComparer.Ordinal);
         try
         {
-            approval.Validate();
-            documents.ValidateRunParameters("ing", approval);
+            if (!dto.Marked)
+            {
+                var approval = new RunParameters { MatchKeysThresholdPercent = 100, MatchKeysThresholdRows = dto.Rows };
+                approval.Validate();
+                documents.ValidateRunParameters("ing", approval);
+                members.Add(new RunScopeMember(dto.FlowName, "ing", 0, string.Empty, dto.PipelineId));
+                parameters[dto.FlowName] = approval;
+            }
+
+            var wave = dto.Marked ? 0 : 1;
             foreach (var follower in plan.Followers)
             {
                 follower.Parameters.Validate();
                 documents.ValidateRunParameters(follower.FlowKind, follower.Parameters);
-                members.Add(new RunScopeMember(follower.FlowName, follower.FlowKind, 1, string.Empty, CatalogIdentity.Pipeline(dto.RepoId, follower.FlowName)));
+                members.Add(new RunScopeMember(follower.FlowName, follower.FlowKind, wave, string.Empty, CatalogIdentity.Pipeline(dto.RepoId, follower.FlowName)));
                 parameters[follower.FlowName] = follower.Parameters;
             }
         }
@@ -284,10 +297,17 @@ public static class KeyMatchApprovalEndpoints
         }
 
         var standingRun = laterRunId is { } later ? $"A later run of '{run.FlowName}', {later:D}," : $"The key match of run {runId:D}";
+        var acted = string.Create(CultureInfo.InvariantCulture,
+            $"{standingRun} {(laterRunId is null ? "withheld nothing: it" : "ran the key match and")} {(outcome.Action == "delete" ? "deleted" : "marked")} {outcome.AffectedRows} row(s), so nothing waits for an approval.");
+
+        // A key match that acted marked the rows itself: nothing of the flow runs again, but what follows it may not have read the
+        // marks yet (a gate of its own holds what it finds, say), and a module says so when asked.
+        var marked = outcome.Withheld is null && string.Equals(outcome.Action, "tag", StringComparison.Ordinal) && outcome.AffectedRows > 0;
+        var rows = marked ? outcome.AffectedRows : outcome.CandidateRows;
         refusal ??= outcome.Withheld switch
         {
-            null => string.Create(CultureInfo.InvariantCulture,
-                $"{standingRun} {(laterRunId is null ? "withheld nothing: it" : "ran the key match and")} {(outcome.Action == "delete" ? "deleted" : "marked")} {outcome.AffectedRows} row(s), so nothing waits for an approval."),
+            null when !marked => acted,
+            null => null,
             MatchKeyWithheldReasons.EmptySource =>
                 "The source's key read landed no key at all, which is more often a broken read than a source that removed everything, and no approval lets it through. Check what the flow reads, then run it again.",
             _ when outcome.CandidateRows <= 0 => $"{standingRun} withheld no row.",
@@ -310,7 +330,8 @@ public static class KeyMatchApprovalEndpoints
         var followerDtos = new List<KeyMatchApprovalFollowerDto>();
         if (refusal is null && table is not null)
         {
-            var subject = new KeyMatchApprovalSubject(repoId, run.FlowName, table, outcome.Action, outcome.CandidateRows, standing.RunId);
+            var subject = new KeyMatchApprovalSubject(
+                repoId, run.FlowName, table, outcome.Action, rows, standing.RunId, marked ? standing.EndUtc ?? standing.StartUtc : null);
             foreach (var contributor in contributors)
             {
                 try
@@ -335,13 +356,21 @@ public static class KeyMatchApprovalEndpoints
             {
                 (followerDtos, refusal) = await FollowersAsync(db, repoId, run.FlowName, follows, ct).ConfigureAwait(false);
             }
+
+            // Marks nothing that follows waits on are done with: there is nothing to approve.
+            if (refusal is null && marked && followerDtos.Count == 0)
+            {
+                refusal = acted;
+            }
         }
 
         var confirmWords = followerDtos.Select(f => f.Confirm).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var dto = new KeyMatchApprovalPlanDto(
-            run.RunId, repoId, run.FlowName, run.PipelineId, target, outcome.Action, outcome.CandidateRows, outcome.TotalRows, outcome.CandidatePercent,
+            run.RunId, repoId, run.FlowName, run.PipelineId, target, outcome.Action, rows, outcome.TotalRows,
+            outcome.TotalRows > 0 ? Math.Round(rows * 100.0 / outcome.TotalRows, 1) : 0,
             outcome.ThresholdPercent, outcome.ThresholdRows, outcome.ThresholdFromRun, outcome.Withheld ?? string.Empty, standing.EndUtc ?? standing.StartUtc,
-            refusal is null, refusal, laterRunId, refusal is null ? followerDtos : [], refusal is null && confirmWords.Count > 0 ? string.Join(", ", confirmWords) : null);
+            refusal is null, refusal, laterRunId, refusal is null ? followerDtos : [], refusal is null && confirmWords.Count > 0 ? string.Join(", ", confirmWords) : null,
+            refusal is null && marked);
         return (dto, refusal is null ? follows : [], null);
     }
 

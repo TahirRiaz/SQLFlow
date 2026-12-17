@@ -88,7 +88,7 @@ export function KeyMatchApprovalDialog({ runId, open, onClose, onApproved }: {
           <div className="flex items-center gap-2">
             <AlertDialogTitle className="flex min-w-0 flex-1 items-center gap-2">
               <ShieldCheck className="size-4 shrink-0 text-warning" />
-              Approve the rows the key match held
+              {shown?.marked === true ? "Approve the rows the key match marked" : "Approve the rows the key match held"}
             </AlertDialogTitle>
             {confirmWord !== null && <Badge variant="secondary" className="font-mono" data-testid="key-match-approval-confirm-word">{confirmWord}</Badge>}
           </div>
@@ -114,6 +114,12 @@ export function KeyMatchApprovalDialog({ runId, open, onClose, onApproved }: {
           </p>
         )}
 
+        {shown?.marked === true && (
+          <p className="text-[12.5px] leading-snug" data-testid="key-match-approval-marked">
+            {`${shown.flowName}'s key match already marked these rows deleted, and what follows it has not read them since: approving runs only that, letting exactly these rows through. Approve only when the source really lost them.`}
+          </p>
+        )}
+
         {shown?.laterRunId && (
           <p className="text-[12px] leading-snug text-muted-foreground" data-testid="key-match-approval-later">
             {`These are the counts of ${shown.flowName}'s latest key match, run `}
@@ -131,15 +137,15 @@ export function KeyMatchApprovalDialog({ runId, open, onClose, onApproved }: {
           </Alert>
         )}
 
-        {shown?.approvable && first && (
+        {shown?.approvable && (first !== null || shown.followers.length > 0) && (
           <>
             <ol className="flex flex-col gap-1.5" data-testid="key-match-approval-steps">
-              <Step index={1} title={first.title} effect={first.effect} testId="key-match-approval-step-flow" />
+              {first !== null && <Step index={1} title={first.title} effect={first.effect} testId="key-match-approval-step-flow" />}
               {shown.followers.map((follower, index) => (
                 <Step
                   key={follower.flowName}
-                  index={index + 2}
-                  title={`Then ${follower.flowName}`}
+                  index={index + (first === null ? 1 : 2)}
+                  title={`${first === null && index === 0 ? "Run" : "Then"} ${follower.flowName}`}
                   effect={follower.does}
                   testId={`key-match-approval-step-${follower.flowName}`}
                 />

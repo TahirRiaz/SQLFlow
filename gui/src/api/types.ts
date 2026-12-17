@@ -994,6 +994,9 @@ export interface KeyMatchApprovalPlan {
   /** The flow's later run whose key match stands in place of this one's, when one does: the plan's counts are that run's,
    * and an approval approves them. */
   laterRunId?: string | null;
+  /** True when the key match already marked the rows and what follows it has not read them since: approving runs only the
+   * followers, letting exactly these rows through. Absent from a control plane that predates it. */
+  marked?: boolean;
   followers: KeyMatchApprovalFollower[];
   /** What the person types to confirm (where a flow that follows acts, say); absent when nothing is asked. */
   confirm?: string | null;
