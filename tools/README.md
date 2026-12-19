@@ -358,7 +358,10 @@ access token it mints), the name `install` registers it under, and the prefix of
 A host also says which of SQLFlow's own tools it does not offer (`McpHost::without_tools`): a product that answers from
 metadata alone leaves out the tools that read rows (`prepare_query`, `run_query` and the rest of the data-operations
 surface). A tool left out is neither listed nor callable, and the instructions end by naming what is not offered, since
-other tools' descriptions still refer to it.
+other tools' descriptions still refer to it. In the same way it leaves out pages of SQLFlow's documentation
+(`McpHost::without_docs`), such as the page of a source type it has no reader for: a page left out is neither listed,
+searched nor fetched, a related list naming it leaves it out, and a module may index a page of its own under its id. An
+id that is not one of SQLFlow's pages stops the host at start.
 
 Everything a module declares is checked when the host starts, and a problem stops the server with a message naming the
 module: a name another module took, a tool SQLFlow's server already has, a page id already indexed, a census that does
