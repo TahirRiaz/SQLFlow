@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -31,11 +32,19 @@ namespace SqlFlow.ControlPlane.Api;
 /// a fresh one, so a token stays short-lived (and a leaked one stays short-lived) while the person behind it stays
 /// signed in for as long as they keep working. Renewal re-reads the account every time, so deactivating a user or
 /// changing their role takes effect at their next roll instead of lingering for the life of an issued token; an Entra
-/// user's roll that presents a fresh Entra ID token also takes the role their app roles map to now.</para>
+/// user's roll that presents a fresh Entra ID token also takes the role their app roles map to now. A browser's Entra
+/// session ends one token lifetime after Entra last confirmed the account, so an account blocked or removed in Entra
+/// loses it within that lifetime however long it rolls.</para>
 /// </summary>
 public static class AuthEndpoints
 {
     private static readonly string[] BootstrapAllowedScopes = ["read", "operate", "author", "admin", "node"];
+
+    /// <summary>
+    /// The least time a roll without a fresh Entra confirmation must leave before the session's end
+    /// (<see cref="TokenIssuer.ConfirmedUntil"/>): a token shorter than this would be spent on the round trip that asked for it.
+    /// </summary>
+    private static readonly TimeSpan ConfirmedRunway = TimeSpan.FromMinutes(1);
 
     /// <summary>A hash verified for sign-in attempts against unknown/ineligible accounts, so the response time
     /// does not reveal whether a username exists. Computed once from ephemeral random material.</summary>
@@ -255,7 +264,9 @@ public static class AuthEndpoints
                 statusCode: StatusCodes.Status500InternalServerError,
                 title: "Identity is not provisioned",
                 detail: $"The role '{role}' this sign-in maps to does not exist; bootstrap provisioning has not completed."),
-            _ => await IssueSessionAsync(catalog, issuer, user!, nowUtc, ct).ConfigureAwait(false),
+            // Entra confirmed the account just now, so the session runs no later than a token's lifetime past this moment
+            // unless a renewal brings a fresh confirmation (RenewAsync).
+            _ => await IssueSessionAsync(catalog, issuer, user!, nowUtc, ct, confirmedUtc: nowUtc).ConfigureAwait(false),
         };
         await audit.SignInAsync(httpContext, session, user?.Username ?? profile.Username, AccessAuditMethods.Entra).ConfigureAwait(false);
         return session;
@@ -272,7 +283,11 @@ public static class AuthEndpoints
     /// <para>An Entra user's roll may present a fresh Entra ID token (<see cref="RenewRequest.IdToken"/>, which the GUI
     /// gets silently from the Microsoft sign-in it holds): it must be valid and the same account's, and the user then
     /// holds the role their app roles map to now, so a change in Entra takes effect at the roll. Without one the roll
-    /// keeps the role their last Entra sign-in gave them.</para>
+    /// keeps the role their last Entra sign-in gave them, and a session Entra vouches for (one that carries
+    /// <see cref="TokenIssuer.ConfirmedClaim"/>, from a browser's Entra sign-in) keeps the time Entra last confirmed the
+    /// account: its token ends no later than one token lifetime past it, and the roll is refused with 401 once less than
+    /// <see cref="ConfirmedRunway"/> of that is left. A device grant carries no such time, as its client holds no Microsoft
+    /// sign-in to ask; it ends at the absolute cap, or at once when the account is deactivated.</para>
     /// </summary>
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> RenewAsync(
         RenewRequest? request, CatalogDbContext catalog, TokenIssuer issuer, IOptions<ControlPlaneOptions> options,
@@ -320,6 +335,9 @@ public static class AuthEndpoints
                 detail: "This account has been deactivated or removed; sign in again if you believe this is an error.");
         }
 
+        // When Entra last confirmed the account, for a session Entra vouches for: a fresh ID token confirms it now, and a
+        // roll without one keeps the time it had, so the session ends one token lifetime after Entra last confirmed it.
+        var confirmedUtc = ReadUnixTime(principal, TokenIssuer.ConfirmedClaim);
         if (user.Provider == UserProviders.Entra && !string.IsNullOrWhiteSpace(request?.IdToken))
         {
             var refreshed = await ApplyEntraRoleAsync(
@@ -331,10 +349,27 @@ public static class AuthEndpoints
             }
 
             user = refreshed.User!;
+            confirmedUtc = nowUtc;
+        }
+        else if (confirmedUtc is { } lastConfirmed && issuer.ConfirmedUntil(lastConfirmed) - nowUtc < ConfirmedRunway)
+        {
+            loggerFactory.CreateLogger(typeof(AuthEndpoints)).LogInformation(
+                "The session of {Username} was not renewed: Microsoft Entra ID last confirmed the account at {ConfirmedUtc:O}, and the renewal brought no fresh confirmation.",
+                user.Username, lastConfirmed);
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status401Unauthorized,
+                title: "Sign in with Microsoft again",
+                detail: $"Microsoft Entra ID has not confirmed this account for {options.Value.Jwt.AccessTokenMinutes} minutes, so the session ends; sign in again to continue.");
         }
 
-        return await IssueSessionAsync(catalog, issuer, user, nowUtc, ct, authTimeUtc).ConfigureAwait(false);
+        return await IssueSessionAsync(catalog, issuer, user, nowUtc, ct, authTimeUtc, confirmedUtc).ConfigureAwait(false);
     }
+
+    /// <summary>A Unix-seconds claim of <paramref name="principal"/> as a UTC time; null when it carries none.</summary>
+    private static DateTime? ReadUnixTime(ClaimsPrincipal principal, string claimType)
+        => long.TryParse(principal.FindFirst(claimType)?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+            : null;
 
     /// <summary>
     /// At an Entra user's roll: checks the fresh ID token (valid, and the account's own) and gives the user the role its app
@@ -410,10 +445,11 @@ public static class AuthEndpoints
     /// <summary>Loads the user's role grants and issues the session. Fails closed (403) when the role row is
     /// gone: a user whose role was deleted has no defined scopes and must not get a fallback grant.
     /// <paramref name="authTimeUtc"/> carries the original sign-in time through a renewal; null means this
-    /// <em>is</em> the sign-in, so the authentication time is now.</summary>
+    /// <em>is</em> the sign-in, so the authentication time is now. <paramref name="confirmedUtc"/> is when Entra last
+    /// confirmed the account, for a session Entra vouches for (<see cref="TokenIssuer.ConfirmedClaim"/>).</summary>
     private static async Task<Results<Ok<SessionResponse>, ProblemHttpResult>> IssueSessionAsync(
         CatalogDbContext catalog, TokenIssuer issuer, CatalogUser user, DateTime nowUtc, CancellationToken ct,
-        DateTime? authTimeUtc = null)
+        DateTime? authTimeUtc = null, DateTime? confirmedUtc = null)
     {
         var role = await UserStore.FindRoleAsync(catalog, user.Role, ct).ConfigureAwait(false);
         if (role is null)
@@ -425,7 +461,7 @@ public static class AuthEndpoints
         }
 
         var scopes = role.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var result = issuer.Issue(user.Username, scopes, nowUtc, user.Role, user.Id, authTimeUtc ?? nowUtc);
+        var result = issuer.Issue(user.Username, scopes, nowUtc, user.Role, user.Id, authTimeUtc ?? nowUtc, confirmedUtc);
         var expiresIn = (int)Math.Max(1, (result.ExpiresUtc - nowUtc).TotalSeconds);
         return TypedResults.Ok(new SessionResponse(
             result.Token, "Bearer", expiresIn, user.Username, user.Role, scopes, user.Provider));

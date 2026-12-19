@@ -98,11 +98,12 @@ That tick is itself remembered, alongside the subject of the last successful sig
 
 `beginSession` records it, from the `subject` the server returned rather than from the typed field, so one line covers local and Entra sign-in alike (the latter types no username at all) and a local sign-in records the account's canonical name rather than whichever casing was typed. Only a renewable (user-backed) session writes a prefill, so the break-glass path leaves no trace, and because `beginSession` only runs once the server has accepted a credential, a failed sign-in never becomes a prefill. Note that the subject deliberately does **not** come from decoding the session token: by the time the login page renders there is no token left to decode, since sign-out, expiry, and a 401 all wipe it, and retaining a dead-but-possibly-still-valid bearer token purely to read a name out of it would be a worse trade than storing the name.
 
-The call is authenticated by the very token it replaces, so there is no second long-lived refresh credential to store or leak. Three things bound it:
+The call is authenticated by the very token it replaces, so there is no second long-lived refresh credential to store or leak. Four things bound it:
 
 - **`auth_time`**: carried unchanged through every roll, so the cap below is measured from the real sign-in and not from the newest token.
 - **`ControlPlane:Jwt:SessionMaxDays`** (default 30): past this, renewal is refused and a real sign-in is the only way back.
 - **A re-read of the account on every roll**: the new token carries the role the account has now and that role's scopes.
+- **`idp_time`**, for a browser's Entra session: one token lifetime past the moment Entra last confirmed the account, the session ends (below).
 
 Between rolls, every request a user-backed token makes (a sign-in session, a device token, an assistant run's token) is
 held to its account as it stands, as a personal access token's is (src/SqlFlow.ControlPlane/Security/SessionAccountValidation.cs).
@@ -112,6 +113,8 @@ grants, and a promotion waits for the next roll. A token with no user (the boots
 trigger's credential) is taken as issued.
 
 An Entra user's roll may carry a fresh Entra ID token of the same account, `{ "idToken": "..." }`: the control plane validates it as at the exchange, refuses the roll when it does not validate (401 `Invalid identity token`) or belongs to another account (403), and gives the user the role their app roles map to now (see [Roles from Entra app roles](#roles-from-entra-app-roles)). The GUI asks MSAL for one silently before each roll of an Entra session (from the refresh token the tab holds, else from the browser's Microsoft session in a hidden frame); when Microsoft gives none, the roll goes on without it and keeps the role the last sign-in gave. A device token (the MCP server, the CLI) rolls without one, so it holds the role its account's last Entra sign-in or GUI roll gave.
+
+A browser's Entra session ends one token lifetime (`AccessTokenMinutes`) after Entra last confirmed the account, however it rolls. The session token carries that moment as `idp_time` (`TokenIssuer.ConfirmedClaim`): set at the exchange, set again at a roll that brings a fresh ID token, and kept unchanged by a roll without one. A token never runs past `idp_time` plus one lifetime, and a roll without a fresh ID token is refused with 401 `Sign in with Microsoft again` once less than a minute of it is left. So an account blocked or removed in Entra, for which Microsoft gives the GUI no ID token, keeps its browser session at most one token lifetime (12 hours by default), while a roll at which Microsoft gives no ID token for a passing reason (a network blip) still goes on, up to the end of that lifetime. A device token carries no `idp_time`, since its client holds no Microsoft sign-in to ask: it rolls to `SessionMaxDays` as before, and deactivating the account in the product ends it at once, as it does a personal access token.
 
 Renewal is refused outright (403) for any credential with no `auth_time`: a personal access token (which already carries its own lifetime), the break-glass bootstrap token, an assistant run's delegated token (see [Assistant run tokens](#assistant-run-tokens)), and a device token approved by one of those. A device token approved from an interactive session carries that session's `auth_time` and rolls like it.
 
@@ -367,7 +370,7 @@ All settings live in the `ControlPlane` configuration section (appsettings or en
 | `ControlPlane:Jwt:Issuer` | `sqlflow-control-plane` | Token issuer claim |
 | `ControlPlane:Jwt:Audience` | `sqlflow` | Token audience claim |
 | `ControlPlane:Jwt:SigningKey` | none, required | HS256 key, at least 32 bytes, sourced from a secret |
-| `ControlPlane:Jwt:AccessTokenMinutes` | `720` | One token's lifetime, 1 to 1440. Not how long a user stays signed in: the GUI rolls its token at `POST /auth/renew` |
+| `ControlPlane:Jwt:AccessTokenMinutes` | `720` | One token's lifetime, 1 to 1440. Not how long a user stays signed in: the GUI rolls its token at `POST /auth/renew`. It is how long a browser's Entra session outlives the moment Entra last confirmed the account (`idp_time`) |
 | `ControlPlane:Jwt:SessionMaxDays` | `30` | Absolute ceiling on a rolling session, measured from the actual sign-in, 1 to 365 |
 | `ControlPlane:Jwt:BootstrapSecret` | unset | Enables `POST /auth/token`; at least 32 bytes when set |
 | `ControlPlane:AzureAd:Enabled` | unset (auto) | Explicit override. Unset: SSO auto-enables when `AllowedTenantIds` and `ClientId` are both set. `true`: require SSO (startup error if a credential is missing). `false`: force off even with credentials |
