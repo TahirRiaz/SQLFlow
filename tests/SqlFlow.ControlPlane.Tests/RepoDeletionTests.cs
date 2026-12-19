@@ -181,14 +181,14 @@ public sealed class RepoDeletionTests
 
     [SkippableFact]
     [Trait("Category", "Integration")]
-    public async Task DeleteRepoEndpoint_ForUnknownId_Returns404_UnderOperateScope()
+    public async Task DeleteRepoEndpoint_ForUnknownId_Returns404_UnderAdminScope()
     {
         var cs = CatalogTestDb.Require();
         await CatalogDatabase.MigrateAsync(cs);
 
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
 
         using var request = new HttpRequestMessage(HttpMethod.Delete, new Uri($"/api/v1/repos/{Guid.NewGuid()}", UriKind.Relative));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

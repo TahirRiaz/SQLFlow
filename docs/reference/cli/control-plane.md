@@ -55,6 +55,7 @@ raw API shapes. Exit codes: 0 success, 1 error or a followed run that did not su
 sqlflow login --url https://sqlflow.example.com                      # opens the browser: sign in as in the GUI, then approve
 sqlflow login --device                                               # the same, printing the link, for a machine with no browser
 sqlflow login --username tahir                                       # a local account: password from a hidden prompt / piped stdin
+                                                                     # (with Entra on, the break-glass admin alone)
 sqlflow login --with-token                                           # paste an existing sqlf_ personal access token
 sqlflow login --username ci-bot --no-store                           # print the minted secret once (CI bootstrap)
 sqlflow logout                                                       # revoke the stored token and remove it
@@ -78,7 +79,9 @@ plane keeps it.
 
 Password and device sign-ins mint a personal access token (`--token-name`, `--expires-days` default 90,
 `--no-expiry`, `--scopes "read operate"` to narrow) and store that, never the password and never the
-expiring session JWT, so the stored credential is always revocable server-side.
+expiring session JWT, so the stored credential is always revocable server-side. A token lives at most as long as the
+control plane allows (`ControlPlane:Auth:MaxTokenDays`, a year by default): a longer `--expires-days` is refused, and
+`--no-expiry` gets the longest allowed, or a token that never expires where the setting is 0.
 
 ```
 sqlflow user reset-password <username> [--db <conn-ref>]   # local-user password reset, direct against the catalog
@@ -93,6 +96,8 @@ external identity provider, not the catalog. A `--db` value that embeds a litera
 
 ```
 sqlflow trigger --repo bb --flow load_orders [--pool p] [--commit sha] [--full|--from d --to d|--file-pattern g]
+sqlflow trigger --repo bb --flow load_orders --match-keys-threshold 100
+                                                  # one run's own key match threshold (ing flows that run the key match)
 sqlflow trigger --repo bb --flow load_orders --scope node --preview   # the flow + descendants, shown, not enqueued
 sqlflow trigger --repo bb --flow load_orders --scope node [--from d --to d] --follow
                                                   # the flow + descendants, live-streamed; only a window applies
@@ -123,12 +128,12 @@ sqlflow schedules list | show <id> | create --repo r --flow f (--cron "0 6 * * *
                  [--timezone Europe/Oslo] [--disabled] [--catchup]
                  | pause <id> | resume <id> | delete <id>
 sqlflow repos list | show <name> | sync <name>     # git source sync-now, or local-path re-sync
-sqlflow repos register --name bb --remote-url https://... --credential-ref '${env:GIT_TOKEN}'
+sqlflow repos register --name bb --remote-url https://... --credential-ref '${env:GIT_TOKEN}'   # admin
                  [--branch main] [--interval 3600] [--credential-user git] [--disabled]
 sqlflow repos register --name bb --local-path C:\flows [--interval 60]
                  # a directory the control plane reads live on its interval, no git step: uncommitted and
                  # untracked files sync as they sit on disk; the control plane must run where the directory is
-sqlflow repos discover --remote-url https://...    # preview a remote's flows without importing
+sqlflow repos discover --remote-url https://...    # admin: preview a remote's flows without importing
 sqlflow repos auto-sync <name> on|off            # admin: sync on its interval, or only when a trigger request
                  # or 'repos sync' asks, holding its commit until then (concepts/repository-auto-sync.md)
 sqlflow pipelines list [--repo r --kind ing --active true] | show <id> [--yaml|--definition]

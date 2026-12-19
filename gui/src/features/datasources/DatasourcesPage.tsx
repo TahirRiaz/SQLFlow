@@ -11,6 +11,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isApiError } from "../../api/client";
 import { datasourceApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { ConnectionTestResult, Datasource } from "../../api/types";
 import { ConnectionRef } from "../../components/ConnectionRef";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -85,6 +86,8 @@ function TestConnectionSheet({ datasource, onClose }: { datasource: Datasource; 
 export default function DatasourcesPage() {
   const navigate = useNavigate();
   const [testTarget, setTestTarget] = useState<Datasource | null>(null);
+  // Testing and browsing run on a worker node, which takes the operate scope; a viewer reads the list without them.
+  const canOperate = useAuth().hasScope("operate");
 
   const datasources = useQuery({
     queryKey: ["datasources", "list"],
@@ -130,11 +133,11 @@ export default function DatasourcesPage() {
           </Tooltip>
         )),
     },
-    {
+    ...(!canOperate ? [] : [{
       id: "actions",
       header: "Actions",
-      align: "right",
-      render: (row) => (
+      align: "right" as const,
+      render: (row: Datasource) => (
         <span className="flex items-center justify-end gap-2">
           <Button
             variant="ghost"
@@ -164,7 +167,7 @@ export default function DatasourcesPage() {
           </Button>
         </span>
       ),
-    },
+    }]),
   ];
 
   return (

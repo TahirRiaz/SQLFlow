@@ -27,9 +27,10 @@ public sealed class TranslateFlowRunner
     private readonly IConnectionResolver _resolver;
     private readonly ISecretResolver _secrets;
     private readonly IReadOnlyList<IExportDestination> _destinations;
-    private readonly Func<AcquireReliability, HttpClient> _httpClientFactory;
+    private readonly Func<AcquireReliability, HttpClient>? _httpClientFactory;
     private readonly IIngestionRunLog _runLog;
     private readonly TimeProvider _time;
+    private readonly NetworkPolicy? _network;
 
     public TranslateFlowRunner(
         IConnectionResolver resolver,
@@ -37,14 +38,16 @@ public sealed class TranslateFlowRunner
         IEnumerable<IExportDestination>? destinations = null,
         Func<AcquireReliability, HttpClient>? httpClientFactory = null,
         IIngestionRunLog? runLog = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        NetworkPolicy? network = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(secrets);
         _resolver = resolver;
         _secrets = secrets;
         _destinations = destinations?.ToList() ?? [new LocalExportDestination()];
-        _httpClientFactory = httpClientFactory ?? HttpClientBuilder.Build;
+        _httpClientFactory = httpClientFactory;
+        _network = network;
         _runLog = runLog ?? NullIngestionRunLog.Instance;
         _time = time ?? TimeProvider.System;
     }
@@ -140,7 +143,7 @@ public sealed class TranslateFlowRunner
             long skipped = 0;
             if (flow.Invoke is not null)
             {
-                var invoker = new TranslateInvoker(_secrets, _httpClientFactory, _time);
+                var invoker = new TranslateInvoker(_secrets, _httpClientFactory, _time, _network);
                 (sent, skipped) = await invoker.DeliverAsync(flow, writer.Manifest, destination, events, ct).ConfigureAwait(false);
             }
 

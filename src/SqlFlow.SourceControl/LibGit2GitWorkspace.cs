@@ -38,6 +38,7 @@ public sealed class LibGit2GitWorkspace : IGitWorkspace
                 {
                     var options = new CloneOptions();
                     options.FetchOptions.CredentialsProvider = CredentialsProvider();
+                    GitRemoteAddress.RequireLocalFolder(remote);
                     Repository.Clone(remote, workdir, options);
                 }
                 else
@@ -170,6 +171,7 @@ public sealed class LibGit2GitWorkspace : IGitWorkspace
         }
 
         var options = new FetchOptions { CredentialsProvider = CredentialsProvider() };
+        GitRemoteAddress.RequireLocalFolder(origin.Url);
         Commands.Fetch(repo, origin.Name, origin.FetchRefSpecs.Select(r => r.Specification), options, logMessage: null);
 
         // No remote-tracking branch yet means the remote does not carry this branch (an empty repository, or a

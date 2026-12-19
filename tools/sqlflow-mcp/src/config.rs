@@ -359,6 +359,12 @@ impl StateStore {
         self.folder().map(|d| d.join(format!("{}-token.json", self.prefix)))
     }
 
+    /// The folder a stdio server saves the diagrams it draws in (`<prefix>-diagrams`), beside its other files; none when
+    /// there is no home folder.
+    pub fn diagrams_folder(&self) -> Option<PathBuf> {
+        self.folder().map(|d| d.join(format!("{}-diagrams", self.prefix)))
+    }
+
     /// When the config was last written, by this server or another of the same prefix; None while there is none.
     pub fn config_stamp(&self) -> Option<std::time::SystemTime> {
         std::fs::metadata(self.config_path()?).and_then(|m| m.modified()).ok()

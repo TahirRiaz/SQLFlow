@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isApiError } from "../../api/client";
 import { repoApi, repoSourceApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { PipelineSummary, RepoTree, RepoTreeEntry } from "../../api/types";
 import { CorrelationError } from "../../components/CorrelationError";
 import { DetailHeaderCard } from "../../components/DetailHeaderCard";
@@ -304,6 +305,11 @@ export default function RepoDetailPage() {
   const [runBatchFlow, setRunBatchFlow] = useState<string | null>(null);
   const [pipelineFilter, setPipelineFilter] = useState("");
   const [confirmSync, setConfirmSync] = useState(false);
+  // Syncing and starting runs take the operate scope; testing a remote's access with the deployment's credentials is an
+  // admin's, as registering the source is. A viewer reads the repository without those buttons.
+  const { hasScope } = useAuth();
+  const canOperate = hasScope("operate");
+  const canAdmin = hasScope("admin");
 
   const repoQuery = useQuery({
     queryKey: ["repos", "detail", repoId],
@@ -410,7 +416,7 @@ export default function RepoDetailPage() {
           )}
           actions={(
             <>
-              {source !== undefined ? (
+              {canOperate && (source !== undefined ? (
                 <Button
                   variant="outline"
                   size="sm"
@@ -449,8 +455,8 @@ export default function RepoDetailPage() {
                     {`Re-sync from ${repo.rootPath} (connected: reads the live database for object lineage)`}
                   </TooltipContent>
                 </Tooltip>
-              ) : null}
-              {source?.remoteUrl != null && (
+              ) : null)}
+              {canAdmin && source?.remoteUrl != null && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -491,10 +497,12 @@ export default function RepoDetailPage() {
                 <Network />
                 Lineage graph
               </Button>
-              <Button size="sm" onClick={() => setTriggerOpen(true)} data-testid="open-trigger-run">
-                <Play />
-                Trigger run
-              </Button>
+              {canOperate && (
+                <Button size="sm" onClick={() => setTriggerOpen(true)} data-testid="open-trigger-run">
+                  <Play />
+                  Trigger run
+                </Button>
+              )}
             </>
           )}
         >

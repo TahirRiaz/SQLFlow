@@ -316,6 +316,65 @@ public sealed class CopyEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task Unzip_EntryThatExpandsLikeAZipBomb_FailsBeforeExhaustingTheNode()
+    {
+        // 80 MiB of zeros deflates to well under 100 KiB: past the ratio floor it expands hundreds of times its
+        // compressed size, as a zip bomb does, and the run stops instead of holding it all.
+        Directory.CreateDirectory(Path.Combine(_dir, "zips"));
+        using (var archive = ZipFile.Open(Path.Combine(_dir, "zips", "bomb.zip"), ZipArchiveMode.Create))
+        {
+            using var stream = archive.CreateEntry("zeros.bin", CompressionLevel.Optimal).Open();
+            var block = new byte[1024 * 1024];
+            for (var i = 0; i < 80; i++)
+            {
+                stream.Write(block);
+            }
+        }
+
+        var unzip = await Engine().RunAsync(Flow(CopyOperation.Unzip, "zips", "extracted", pattern: "*.zip"), Guid.NewGuid(), NullRunEventSink.Instance, default);
+
+        Assert.False(unzip.Success);
+        Assert.Contains("Archive 'bomb.zip' entry 'zeros.bin' expands more than 250 times its compressed size", unzip.Error, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_dir, "extracted", "bomb", "zeros.bin")));
+    }
+
+    [Fact]
+    public async Task Unzip_ArchiveWithMoreEntriesThanTheLimit_FailsAndExtractsNothing()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "zips"));
+        using (var archive = ZipFile.Open(Path.Combine(_dir, "zips", "many.zip"), ZipArchiveMode.Create))
+        {
+            for (var i = 0; i <= ArchiveLimits.MaxEntries; i++)
+            {
+                archive.CreateEntry($"e{i}.txt", CompressionLevel.NoCompression);
+            }
+        }
+
+        var unzip = await Engine().RunAsync(Flow(CopyOperation.Unzip, "zips", "extracted", pattern: "*.zip"), Guid.NewGuid(), NullRunEventSink.Instance, default);
+
+        Assert.False(unzip.Success);
+        Assert.Contains($"Archive 'many.zip' holds {ArchiveLimits.MaxEntries + 1} entries", unzip.Error, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "extracted")));
+    }
+
+    [Fact]
+    public async Task Unzip_CompressibleEntryBelowTheRatioFloor_Extracts()
+    {
+        // A small, very compressible file (padding, an empty table) is never judged on its ratio.
+        Directory.CreateDirectory(Path.Combine(_dir, "zips"));
+        using (var archive = ZipFile.Open(Path.Combine(_dir, "zips", "padding.zip"), ZipArchiveMode.Create))
+        {
+            using var stream = archive.CreateEntry("pad.bin", CompressionLevel.Optimal).Open();
+            stream.Write(new byte[8 * 1024 * 1024]);
+        }
+
+        var unzip = await Engine().RunAsync(Flow(CopyOperation.Unzip, "zips", "extracted", pattern: "*.zip"), Guid.NewGuid(), NullRunEventSink.Instance, default);
+
+        Assert.True(unzip.Success, unzip.Error);
+        Assert.Equal(8 * 1024 * 1024, new FileInfo(Path.Combine(_dir, "extracted", "padding", "pad.bin")).Length);
+    }
+
+    [Fact]
     public async Task Cancelled_Propagates_RatherThanReportingFailure()
     {
         Write("src/detail.json", "{\"o\":1}");

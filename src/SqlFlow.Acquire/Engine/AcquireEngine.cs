@@ -24,7 +24,13 @@ public sealed class AcquireEngine
     private readonly ISecretResolver _secrets;
     private readonly IReadOnlyList<IAcquireTransport> _transports;
     private readonly TimeProvider _time;
-    private readonly Func<AcquireReliability, HttpClient> _httpClientFactory;
+    /// <summary>Builds a run's HTTP client in place of <see cref="HttpClientBuilder"/> (the tests' scripted handlers); null
+    /// builds the hardened client over the run's network policy.</summary>
+    private readonly Func<AcquireReliability, HttpClient>? _httpClientFactory;
+
+    /// <summary>The addresses a run's requests may reach; null reads them from the process environment at each run
+    /// (<see cref="NetworkPolicy.FromEnvironment"/>).</summary>
+    private readonly NetworkPolicy? _network;
 
     /// <summary>Reads a target-sourced watermark. Optional: only a flow declaring <c>incremental.source: sql</c>
     /// needs one, and such a flow fails with a clear message when the host has not registered it.</summary>
@@ -37,7 +43,8 @@ public sealed class AcquireEngine
         IEnumerable<IAcquireTransport> transports,
         TimeProvider time,
         Func<AcquireReliability, HttpClient>? httpClientFactory = null,
-        IAcquireWatermarkProbe? watermarkProbe = null)
+        IAcquireWatermarkProbe? watermarkProbe = null,
+        NetworkPolicy? network = null)
     {
         _watermarkProbe = watermarkProbe;
         ArgumentNullException.ThrowIfNull(landing);
@@ -50,7 +57,8 @@ public sealed class AcquireEngine
         _secrets = secrets;
         _transports = transports.ToList();
         _time = time;
-        _httpClientFactory = httpClientFactory ?? HttpClientBuilder.Build;
+        _httpClientFactory = httpClientFactory;
+        _network = network;
     }
 
     public async Task<AcquireRunResult> RunAsync(
@@ -119,11 +127,13 @@ public sealed class AcquireEngine
                 baseVars.WithString(bindVar, before);
             }
 
-            client = _httpClientFactory(envelope.Reliability);
-            var dataHttp = HttpExecutorFor(client, envelope.Reliability, envelope.Reliability.UrlAllowlist);
+            // One network policy for the run: the client's connections and both guards reach the same addresses.
+            var network = _network ?? NetworkPolicy.FromEnvironment();
+            client = _httpClientFactory is null ? HttpClientBuilder.Build(envelope.Reliability, network) : _httpClientFactory(envelope.Reliability);
+            var dataHttp = HttpExecutorFor(client, envelope.Reliability, envelope.Reliability.UrlAllowlist, network);
             // Token and OIDC-discovery calls may target a host outside the data allowlist; they are trusted
-            // config, so the auth executor keeps the SSRF IP guard but not the host allowlist.
-            var authHttp = HttpExecutorFor(client, envelope.Reliability, []);
+            // config, so the auth executor keeps the network policy but not the host allowlist.
+            var authHttp = HttpExecutorFor(client, envelope.Reliability, [], network);
 
             var skipStatuses = envelope.Reliability.SkipStatusCodes;
             var refreshPerIteration = envelope.Auth.Token?.RefreshPerIteration == true;
@@ -413,8 +423,10 @@ public sealed class AcquireEngine
         }
     }
 
-    private HttpExecutor HttpExecutorFor(HttpClient client, AcquireReliability reliability, IReadOnlyList<string> allowlist)
-        => new(client, new RetryPolicy(reliability.Retry, _time), new RateLimiter(reliability.RateLimitRps, _time), new UrlGuard(allowlist), reliability.MaxResponseBytes, _time);
+    private HttpExecutor HttpExecutorFor(HttpClient client, AcquireReliability reliability, IReadOnlyList<string> allowlist, NetworkPolicy network)
+        => new(
+            client, new RetryPolicy(reliability.Retry, _time), new RateLimiter(reliability.RateLimitRps, _time), new UrlGuard(allowlist, network),
+            reliability.MaxResponseBytes, _time);
 
     private static async Task<List<TemplateContext>> ExpandAsync(
         AcquireSource source,

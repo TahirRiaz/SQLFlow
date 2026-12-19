@@ -299,4 +299,166 @@ public sealed class MatchKeyGeneratorTests
         Assert.Contains("[Or]]ders]", sql, StringComparison.Ordinal);
         Assert.Contains("[Or]]erId]", sql, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Generate_WithholdsAnEmptySourceRead_OnlyWhenAskedTo()
+    {
+        var held = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100, WithholdWhenSourceEmpty = true });
+        Assert.Contains("IF @SourceEmpty = 1 AND @Candidates > 0", held, StringComparison.Ordinal);
+
+        // A document's threshold keeps its meaning: 100 lets a full wipe through.
+        var document = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100 });
+        Assert.DoesNotContain("IF @SourceEmpty = 1", document, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_ReportsAnEmptySourceAndANoteAnEarlierRunLeft()
+    {
+        var sql = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]));
+
+        Assert.Contains("@SourceEmpty AS SourceEmpty", sql, StringComparison.Ordinal);
+        Assert.Contains($"ep.name = N'{MatchKeyNote.PropertyName}'", sql, StringComparison.Ordinal);
+        Assert.Contains("OBJECT_ID(N'[raw].[Orders]', N'U')", sql, StringComparison.Ordinal);
+        Assert.Contains("AS NoteFound", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WriteNote_AddsOrReplacesTheTablesNote_WithQuotesEscaped()
+    {
+        var note = new MatchKeyNote
+        {
+            Flow = "o'brien-ing",
+            RunId = Guid.Parse("01a2628c-326a-7f17-8f66-d50cd05ec44a"),
+            AtUtc = new DateTime(2026, 12, 11, 0, 25, 0, DateTimeKind.Utc),
+            Action = "tag",
+            Reason = MatchKeyWithheldReasons.Threshold,
+            CandidateRows = 21,
+            TotalRows = 25,
+            ThresholdPercent = 20,
+        };
+
+        var quoted = new RelationalObject { Database = "DW", Schema = "raw", Name = "Or'ders" };
+        var sql = MatchKeyGenerator.WriteNote(quoted, note);
+
+        Assert.Contains("sys.sp_updateextendedproperty", sql, StringComparison.Ordinal);
+        Assert.Contains("sys.sp_addextendedproperty", sql, StringComparison.Ordinal);
+        Assert.Contains("@level0name = N'raw'", sql, StringComparison.Ordinal);
+        Assert.Contains("@level1name = N'Or''ders'", sql, StringComparison.Ordinal);
+        Assert.Contains("OBJECT_ID(N'[raw].[Or''ders]', N'U')", sql, StringComparison.Ordinal);
+        // The note's JSON escapes a quote itself, so nothing in the value can end the literal it is written in.
+        Assert.DoesNotContain("o'brien", sql, StringComparison.Ordinal);
+        Assert.Contains("brien-ing", sql, StringComparison.Ordinal);
+        Assert.Contains("sys.sp_dropextendedproperty", MatchKeyGenerator.ClearNote(quoted), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANote_ReadsBackAsWritten_AndRefusesTextItDidNotWrite()
+    {
+        var note = new MatchKeyNote
+        {
+            Flow = "templates-02-ing",
+            RunId = Guid.Parse("01a2628c-326a-7f17-8f66-d50cd05ec44a"),
+            AtUtc = new DateTime(2026, 12, 11, 0, 25, 0, DateTimeKind.Utc),
+            Action = "tag",
+            Reason = MatchKeyWithheldReasons.Threshold,
+            CandidateRows = 21,
+            TotalRows = 25,
+            ThresholdPercent = 20,
+        };
+
+        Assert.True(MatchKeyNote.TryParse(note.ToJson(), out var read, out var problem), problem);
+        Assert.Equal(note, read);
+        Assert.Equal(
+            "the key match of templates-02-ing run 01a2628c-326a-7f17-8f66-d50cd05ec44a at 2026-12-11 00:25 UTC withheld 21 of 25 marks (84%) above its 20% threshold",
+            read!.Describe());
+
+        Assert.False(MatchKeyNote.TryParse("not json", out var none, out var why));
+        Assert.Null(none);
+        Assert.Contains(MatchKeyNote.PropertyName, why, StringComparison.Ordinal);
+        Assert.False(MatchKeyNote.TryParse("{\"flow\":\"x\"}", out _, out _));
+    }
+
+    [Fact]
+    public void Generate_WeighsTheRowsItCouldStillMark_NotTheMarksOfEarlierRuns()
+    {
+        // In tag mode the share is of the unmarked rows within the filter and the ignore window: the population the candidates
+        // are drawn from. Counting rows marked long ago would let a broken read of what is left through.
+        var tag = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with
+        {
+            TargetFilter = " AND trg.[Region] = N'north'",
+            IgnoreDeletedRowsAfterMonths = 6,
+            DateColumn = "ModifiedDate",
+        });
+        Assert.Contains(
+            "SELECT @Total = COUNT_BIG(*) FROM [raw].[Orders] AS trg WHERE 1=1 AND trg.[DeletedDate_DW] IS NULL AND trg.[ModifiedDate] >= DATEADD(MONTH, -6, SYSUTCDATETIME()) AND trg.[Region] = N'north';",
+            tag, StringComparison.Ordinal);
+
+        // A key match that deletes leaves no marks: it weighs the rows within its filter.
+        var delete = MatchKeyGenerator.Generate(Target, KeyTable, DeleteOptions(["OrderId"]) with { TargetFilter = " AND trg.[Region] = N'north'" });
+        Assert.Contains("SELECT @Total = COUNT_BIG(*) FROM [raw].[Orders] AS trg WHERE 1=1 AND trg.[Region] = N'north';", delete, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_ABoundOnRows_WithholdsWhenMoreWouldBeMarked_WhateverTheirShare()
+    {
+        var bounded = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100, ActionThresholdRows = 640 });
+        Assert.Contains("IF @Candidates > 640", bounded, StringComparison.Ordinal);
+        Assert.True(
+            bounded.IndexOf("IF @Candidates > 640", StringComparison.Ordinal) < bounded.IndexOf("IF @Breached = 0 AND @Candidates > 0", StringComparison.Ordinal),
+            "The bound must be weighed before the action runs.");
+
+        var unbounded = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]));
+        Assert.DoesNotContain("IF @Candidates >", unbounded, StringComparison.Ordinal);
+
+        var none = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdRows = 0 });
+        Assert.Contains("IF @Candidates > 0", none, StringComparison.Ordinal);
+
+        var ex = Assert.Throws<SqlFlowException>(() =>
+            MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdRows = -1 }));
+        Assert.Contains("ActionThresholdRows must be 0 or more", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANote_SaysTheRowsItsRunAllowed_WhenThatBoundHeldThem()
+    {
+        var note = new MatchKeyNote
+        {
+            Flow = "templates-02-ing",
+            RunId = Guid.Parse("01a2628c-326a-7f17-8f66-d50cd05ec44a"),
+            AtUtc = new DateTime(2026, 12, 11, 0, 25, 0, DateTimeKind.Utc),
+            Action = "tag",
+            Reason = MatchKeyWithheldReasons.Threshold,
+            CandidateRows = 22,
+            TotalRows = 24,
+            ThresholdPercent = 100,
+            ThresholdFromRun = true,
+            ThresholdRows = 21,
+        };
+
+        Assert.True(MatchKeyNote.TryParse(note.ToJson(), out var read, out var problem), problem);
+        Assert.Equal(note, read);
+        Assert.EndsWith("withheld 22 of 24 marks (91.7%) above the 21 row(s) its run allowed", read!.Describe(), StringComparison.Ordinal);
+        Assert.False(MatchKeyNote.TryParse(note.ToJson().Replace("\"thresholdRows\":21", "\"thresholdRows\":-1", StringComparison.Ordinal), out _, out _));
+    }
+
+    [Fact]
+    public void ARunsKeyMatch_IsReadFromWhatItKept_OrNoneWhenItKeptNone()
+    {
+        var kept = """
+            {"action":"tag","thresholdPercent":100,"flowThresholdPercent":20,"thresholdFromRun":true,"thresholdRows":640,
+             "sourceKeys":160,"totalRows":800,"candidateRows":700,"affectedRows":0,"resurrectedRows":0,"withheld":"threshold"}
+            """;
+        var outcome = MatchKeyOutcome.FromJson(kept);
+        Assert.NotNull(outcome);
+        Assert.Equal(("tag", 100, 20, true, 640L), (outcome!.Action, outcome.ThresholdPercent, outcome.FlowThresholdPercent, outcome.ThresholdFromRun, outcome.ThresholdRows));
+        Assert.Equal((800L, 700L, 0L, MatchKeyWithheldReasons.Threshold), (outcome.TotalRows, outcome.CandidateRows, outcome.AffectedRows, outcome.Withheld));
+        Assert.Equal(87.5, outcome.CandidatePercent);
+
+        Assert.Null(MatchKeyOutcome.FromJson(null));
+        Assert.Null(MatchKeyOutcome.FromJson(" "));
+        Assert.Contains("JSON Array", Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromJson("[1]")).Message, StringComparison.Ordinal);
+        Assert.Contains("JSON Null", Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromJson("null")).Message, StringComparison.Ordinal);
+        var ex = Assert.Throws<SqlFlowException>(() => MatchKeyOutcome.FromJson("""{"action":"tag"}"""));
+        Assert.StartsWith("The run's key match outcome is not one this engine reads", ex.Message, StringComparison.Ordinal);
+    }
 }

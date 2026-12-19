@@ -118,6 +118,28 @@ export default function LoginPage() {
     void run("bootstrap", () => loginBootstrap(secret));
   };
 
+  // While the control plane signs people in with Microsoft, a password is the administrator's break-glass account alone:
+  // Microsoft's sign-in leads, and the password form waits behind an expander that says whose it is.
+  const breakGlassOnly = providers.data?.localSignIn === "breakGlass" && providers.data.entra.enabled;
+
+  const microsoftButton = providers.data?.entra.enabled && (
+    <Button
+      type="button"
+      variant={breakGlassOnly ? "default" : "outline"}
+      size="lg"
+      className="w-full text-sm"
+      disabled={anyBusy}
+      // The username names the Microsoft account when it is one, so Entra signs it in without asking.
+      onClick={() => void run("entra", () => (
+        loginEntra(providers.data.entra, entraLoginHint(username), { remember, returnTo })
+      ))}
+      data-testid="login-entra"
+    >
+      {busy === "entra" ? <Loader2 className="animate-spin" /> : <MicrosoftMark />}
+      Sign in with Microsoft
+    </Button>
+  );
+
   // The page is the product's first impression, so it is set on the brand's navy in both modes: the dark tokens apply
   // to everything on it, the form's controls included, whichever mode the workbench is in. It clips what the brand
   // panel's lights spill past the page's edges, and lets them spill toward the form.
@@ -176,6 +198,9 @@ export default function LoginPage() {
                   )
               )}
 
+              {breakGlassOnly && microsoftButton}
+
+              {breakGlassOnly ? null : (
               <form onSubmit={submitLocal} className="flex flex-col gap-4">
                 {/* A password manager keys off name + autocomplete together: with autocomplete alone the field is
                     recognised inconsistently, so both are set here and the pair is what makes save/autofill offer. */}
@@ -226,30 +251,73 @@ export default function LoginPage() {
                   Sign in
                 </Button>
               </form>
+              )}
 
-              {providers.data?.entra.enabled && (
+              {!breakGlassOnly && providers.data?.entra.enabled && (
                 <>
                   <div className="flex items-center gap-3">
                     <div className="h-px flex-1 bg-border" />
                     <span className="text-xs text-muted-foreground">or</span>
                     <div className="h-px flex-1 bg-border" />
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="lg"
-                    className="w-full text-sm"
-                    disabled={anyBusy}
-                    // The username names the Microsoft account when it is one, so Entra signs it in without asking.
-                    onClick={() => void run("entra", () => (
-                      loginEntra(providers.data.entra, entraLoginHint(username), { remember, returnTo })
-                    ))}
-                    data-testid="login-entra"
-                  >
-                    {busy === "entra" ? <Loader2 className="animate-spin" /> : <MicrosoftMark />}
-                    Sign in with Microsoft
-                  </Button>
+                  {microsoftButton}
                 </>
+              )}
+
+              {breakGlassOnly && (
+                <Collapsible>
+                  <CollapsibleTrigger
+                    className="group flex w-full items-center gap-1 text-[0.8125rem] text-muted-foreground hover:text-foreground"
+                    data-testid="login-break-glass-expander"
+                  >
+                    <ChevronDown className="size-4 shrink-0 transition-transform duration-120 group-data-[state=open]:rotate-180" />
+                    Administrator: break-glass sign-in
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <form onSubmit={submitLocal} className="flex flex-col gap-3 pt-3">
+                      <p className="text-xs text-muted-foreground">
+                        Everyone signs in with Microsoft. A password signs in the administrator&apos;s break-glass
+                        account only, for when Microsoft&apos;s sign-in cannot be used.
+                      </p>
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="login-username">Username</Label>
+                        <Input
+                          id="login-username"
+                          name="username"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          autoComplete="username"
+                          className="h-10 md:text-sm"
+                          data-testid="login-username"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <Label htmlFor="login-password">Password</Label>
+                        <Input
+                          id="login-password"
+                          name="password"
+                          type="password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          autoComplete="current-password"
+                          className="h-10 md:text-sm"
+                          data-testid="login-password"
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        size="lg"
+                        className="w-full text-sm"
+                        disabled={anyBusy || username.trim() === "" || password === ""}
+                        data-testid="login-submit"
+                      >
+                        {busy === "local" && <Loader2 className="animate-spin" />}
+                        Sign in with the break-glass account
+                      </Button>
+                    </form>
+                  </CollapsibleContent>
+                </Collapsible>
               )}
 
               {providers.data?.bootstrap && (

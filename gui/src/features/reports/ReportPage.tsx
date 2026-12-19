@@ -20,6 +20,8 @@ import { Page } from "@/components/Page";
 import { cn } from "@/lib/utils";
 import { isApiError } from "../../api/client";
 import { reportsApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
+import { ScopeNotice } from "../../auth/RequireAuth";
 import type { Report, ReportParameter } from "../../api/types";
 import { useTabFlowKind, useTabTitle } from "../../layout/workbench/TabsContext";
 import { REPORT_KIND } from "../../modules/reportKind";
@@ -114,6 +116,8 @@ export default function ReportPage() {
   useTabTitle(report.data?.title);
   // The tab wears the report kind's icon, as a pipeline's tab wears its kind's.
   useTabFlowKind(report.data === undefined ? undefined : REPORT_KIND);
+  // A report's queries run on a worker node as its page opens, which takes the operate scope.
+  const canOperate = useAuth().hasScope("operate");
 
   if (report.isPending) {
     return (
@@ -143,6 +147,21 @@ export default function ReportPage() {
           : isApiError(report.error)
             ? <CorrelationError error={report.error} />
             : <p className="text-[13px] text-destructive">{String(report.error)}</p>}
+      </Page>
+    );
+  }
+
+  if (!canOperate) {
+    return (
+      <Page data-testid="page-report">
+        <HeaderFrame
+          name={(
+            <h1 className="min-w-0 max-w-[28rem] truncate text-lg font-semibold leading-7" title={report.data.title} data-testid="report-title">
+              {report.data.title}
+            </h1>
+          )}
+        />
+        <ScopeNotice scope="operate" what="Running a report's queries" testId="report-no-scope" />
       </Page>
     );
   }

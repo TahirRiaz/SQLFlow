@@ -19,6 +19,7 @@ import { CodeView } from "@/components/CodeView";
 import { cn } from "@/lib/utils";
 import { useSqlRun } from "../../features/chat/SqlRunPanel";
 import { QueryResultEmbed } from "../../features/chat/QueryResultEmbed";
+import { DiagramEmbed } from "../../features/chat/DiagramEmbed";
 
 const MarkdownTextImpl = () => {
   return (
@@ -104,9 +105,20 @@ const QueryResultHighlighter: FC<SyntaxHighlighterProps> = ({ code }) => {
   return isStreaming ? null : <QueryResultEmbed code={code} />;
 };
 
+/**
+ * A `diagram` block carries only the id of a diagram the assistant drew and the control plane stored; once the answer
+ * has finished streaming it draws that diagram (DiagramEmbed). While streaming, nothing is drawn, since a half-written
+ * id is not an id.
+ */
+const DiagramHighlighter: FC<SyntaxHighlighterProps> = ({ code }) => {
+  const isStreaming = useAuiState((s) => s.message.status?.type === "running");
+  return isStreaming ? null : <DiagramEmbed code={code} />;
+};
+
 const componentsByLanguage = {
   sql: { SyntaxHighlighter: SqlCodeViewHighlighter },
   "query-result": { SyntaxHighlighter: QueryResultHighlighter },
+  diagram: { SyntaxHighlighter: DiagramHighlighter },
   yaml: { SyntaxHighlighter: makeCodeViewHighlighter("yaml") },
   yml: { SyntaxHighlighter: makeCodeViewHighlighter("yaml") },
   json: { SyntaxHighlighter: makeCodeViewHighlighter("json") },
@@ -123,8 +135,10 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   // While still streaming, a graduating language renders as the plain <pre>/<code> block below
   // (see makeCodeViewHighlighter), which has no toolbar of its own, so this header is the only
   // label/copy affordance and must stay; once finished, CodeView's own toolbar takes over.
-  // A query-result block is a chart, never code: it has no header to label or copy, streaming or not.
-  if (language === "query-result" || (language !== undefined && CODE_VIEW_LANGUAGES.has(language) && !isStreaming)) {
+  // A query-result block is a chart and a diagram block a picture, never code: neither has a header to label or copy,
+  // streaming or not.
+  if (language === "query-result" || language === "diagram"
+    || (language !== undefined && CODE_VIEW_LANGUAGES.has(language) && !isStreaming)) {
     return null;
   }
   const onCopy = () => {

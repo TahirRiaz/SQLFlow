@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { RunGroupCounts, RunStatus, RunSummary } from "../../api/types";
 import { isApiError } from "../../api/client";
 import { runApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
 import { DataTable } from "../../components/DataTable";
@@ -147,6 +148,9 @@ function RunGroupContent({ groupId }: { groupId: string }) {
   const queryClient = useQueryClient();
   const { track } = useRunDock();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Cancelling and re-running a group take the operate scope; a viewer follows the group without them.
+  const { hasScope } = useAuth();
+  const canOperate = hasScope("operate");
 
   const query = useQuery({
     queryKey: ["run-groups", groupId],
@@ -249,7 +253,9 @@ function RunGroupContent({ groupId }: { groupId: string }) {
   }
 
   const active = group.counts.queued > 0 || group.counts.running > 0;
-  const modeLabel = group.mode === "node" ? "Flow + descendants" : group.mode === "fanout" ? "Fan-out" : "Batch";
+  const modeLabel = group.mode === "node"
+    ? "Flow + descendants"
+    : group.mode === "fanout" ? "Fan-out" : group.mode === "approval" ? "Approval of a key match" : "Batch";
 
   // While streaming, the rollup pills count the streamed member statuses directly, so the header agrees with
   // the rows beneath it instead of trailing on the 3s header poll.
@@ -311,7 +317,7 @@ function RunGroupContent({ groupId }: { groupId: string }) {
             <CountPills counts={liveCounts ?? group.counts} />
           </>
         )}
-        actions={active
+        actions={!canOperate ? undefined : active
           ? (
             <Button
               variant="outline"
@@ -324,8 +330,9 @@ function RunGroupContent({ groupId }: { groupId: string }) {
               Cancel group
             </Button>
           )
-          // A fan-out group is its root run's spread across the fleet, so it is repeated from that run, not from here.
-          : group.mode === "fanout" ? undefined : (
+          // A fan-out group is its root run's spread across the fleet, so it is repeated from that run, not from here. An
+          // approval let through a count a person was shown, once: a later withheld key match is approved on its own run.
+          : group.mode === "fanout" || group.mode === "approval" ? undefined : (
             <Button
               variant="outline"
               size="sm"

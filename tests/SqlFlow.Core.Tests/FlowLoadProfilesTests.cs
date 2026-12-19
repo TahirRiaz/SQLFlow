@@ -287,4 +287,30 @@ public sealed class FlowLoadProfilesTests
         Assert.Contains("reads only the rows of the Dataverse table 'account'", incremental.Read, StringComparison.Ordinal);
         Assert.Contains("in versionnumber order", incremental.Read, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AnIngestionFlowsKeyMatchThreshold_IsItsMatchKeysThreshold_OnlyWhenItRunsTheKeyMatch()
+    {
+        const string Flow = """
+            flowType: ing
+            name: templates_02_ing
+            connections:
+              ods: ${env:ODS}
+            source:
+              server: ods
+              object: "[ods].[pre].[v_Template]"
+            target:
+              server: ods
+              object: "[ods].[arc].[Template]"
+            load:
+              keyColumns: [key]
+
+            """;
+
+        Assert.Null(FlowLoadProfiles.FromYaml(Flow).MatchKeysThresholdPercent);
+        var declared = FlowLoadProfiles.FromYaml(Flow.Replace("  keyColumns: [key]\n", "  keyColumns: [key]\n  matchKeysInSourceAndTarget: true\nmatchKeys:\n  thresholdPercent: 35\n", StringComparison.Ordinal));
+        Assert.Equal(35, declared.MatchKeysThresholdPercent);
+        var defaulted = FlowLoadProfiles.FromYaml(Flow.Replace("  keyColumns: [key]\n", "  keyColumns: [key]\n  matchKeysInSourceAndTarget: true\n", StringComparison.Ordinal));
+        Assert.Equal(20, defaulted.MatchKeysThresholdPercent);
+    }
 }

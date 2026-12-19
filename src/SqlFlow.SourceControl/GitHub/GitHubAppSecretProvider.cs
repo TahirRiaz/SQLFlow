@@ -34,10 +34,18 @@ public sealed class GitHubAppSecretProvider : ISecretProvider
 
     /// <exception cref="GitHubAppException">The reference is malformed, the host's App is misconfigured, or GitHub
     /// refused or did not answer; the message names what to change.</exception>
+    /// <exception cref="GitCredentialHostException">The reference names a GitHub API on a host
+    /// <see cref="GitCredentialHosts.Variable"/> does not allow: the App's signed token, which mints tokens as the App, is
+    /// not sent there.</exception>
     public async Task<string> ResolveAsync(string locator, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(locator);
         var request = GitHubAppReference.Parse(locator, GitHubAppEnvironment.Read(_environment));
+        if (GitCredentialHosts.Read(_environment).ApiRefusal(request.ApiRoot) is { } refused)
+        {
+            throw new GitCredentialHostException(refused);
+        }
+
         var token = await _client.GetTokenAsync(request, ct).ConfigureAwait(false);
         return token.Token;
     }

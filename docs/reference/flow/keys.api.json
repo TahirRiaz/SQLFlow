@@ -703,7 +703,7 @@
       "type": "bool",
       "required": false,
       "default": "true",
-      "description": "TLS certificate verification. Disable only for a source with a broken chain you explicitly trust.",
+      "description": "TLS certificate verification. false accepts any certificate, and only on a host whose environment sets SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS=true; anywhere else the run is refused before any request is sent. Trusting the issuing authority on the host is the better fix.",
       "definedIn": "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs"
     },
     {
@@ -711,8 +711,8 @@
       "type": "list<string>",
       "required": false,
       "default": "[] (any public host)",
-      "description": "SSRF host allowlist for data requests: *.suffix matches the bare domain and any subdomain; anything else is an exact host. Private, loopback, link-local (including the 169.254.169.254 cloud metadata address), multicast, and unique-local addresses are ALWAYS blocked regardless of this list. Token/discovery calls keep the IP guard but skip the host allowlist (they are trusted config).",
-      "definedIn": "src/SqlFlow.Acquire/Runtime/UrlGuard.cs"
+      "description": "SSRF host allowlist for data requests: *.suffix matches the bare domain and any subdomain; anything else is an exact host. It narrows the host's network policy and never widens it: an address a URL names, or a host name resolves to, is reachable only when it is public, loopback with SQLFLOW_ACQUIRE_ALLOW_LOOPBACK=true, or private inside a range SQLFLOW_ACQUIRE_PRIVATE_NETWORKS lists; link-local (including the 169.254.169.254 cloud metadata address), multicast and the cloud platform's own addresses never. Redirects are checked hop by hop against the same guard. Token/discovery calls keep the network policy but skip the host allowlist (they are trusted config).",
+      "definedIn": "src/SqlFlow.Acquire/Runtime/UrlGuard.cs, src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs"
     },
     {
       "path": "source.reliability.skipStatusCodes",

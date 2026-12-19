@@ -36,10 +36,11 @@ public sealed class ChatAssistantModeTests
             .WithSetting("ControlPlane:Assistant:Anthropic:Model", "scripted")
             .WithServices(services => services.AddSingleton<IAssistantGateway>(gateway));
         using var client = factory.CreateClient();
-        var userId = Guid.NewGuid();
+        // A session acts with its account as the catalog holds it, so the person asking is an account there.
+        var userId = await factory.AddAccountAsync("chat-mode-user", RoleNames.Operator);
         var nowUtc = DateTime.UtcNow;
         var token = factory.Services.GetRequiredService<TokenIssuer>()
-            .Issue("chat-mode-user", ["read", "operate"], nowUtc, "Operator", userId, nowUtc).Token;
+            .Issue("chat-mode-user", ["read", "operate"], nowUtc, RoleNames.Operator, userId, nowUtc).Token;
         await using var db = CatalogDatabase.Create(cs);
 
         try

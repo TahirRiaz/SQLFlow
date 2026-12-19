@@ -20,7 +20,29 @@ public sealed class ControlPlaneOptions
 
     public AzureAdOptions AzureAd { get; set; } = new();
 
+    /// <summary>Who may sign in with a password (<see cref="AuthOptions.LocalSignIn"/>).</summary>
+    public AuthOptions Auth { get; set; } = new();
+
     public BootstrapOptions Bootstrap { get; set; } = new();
+
+    /// <summary>The password sign-in this control plane offers: <see cref="AuthOptions.LocalSignIn"/> when set, else
+    /// <see cref="LocalSignInModes.BreakGlass"/> while Entra single sign-on is on and <see cref="LocalSignInModes.All"/>
+    /// otherwise.</summary>
+    public string LocalSignInMode
+        => Auth.LocalSignIn is { } configured && !string.IsNullOrWhiteSpace(configured)
+            ? LocalSignInModes.Normalize(configured)
+            : AzureAd.IsEnabled ? LocalSignInModes.BreakGlass : LocalSignInModes.All;
+
+    /// <summary>Whether password sign-in is the break-glass account's alone (<see cref="LocalSignInMode"/>).</summary>
+    public bool PasswordSignInIsBreakGlass => LocalSignInMode == LocalSignInModes.BreakGlass;
+
+    /// <summary>Whether <paramref name="username"/> names the break-glass account: the initial admin
+    /// <see cref="BootstrapOptions.AdminUsername"/> names, whose password <see cref="BootstrapOptions.AdminPasswordReference"/>
+    /// seeds. Compared without regard to case, as the catalog compares sign-in names.</summary>
+    public bool IsBreakGlassAccount(string? username)
+        => !string.IsNullOrWhiteSpace(username)
+            && !string.IsNullOrWhiteSpace(Bootstrap.AdminUsername)
+            && string.Equals(username.Trim(), Bootstrap.AdminUsername.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public RateLimitOptions RateLimit { get; set; } = new();
 
@@ -43,6 +65,10 @@ public sealed class ControlPlaneOptions
     public NotificationOptions Notifications { get; set; } = new();
 
     public MaintenanceOptions Maintenance { get; set; } = new();
+
+    /// <summary>The access audit of sign-ins, tokens, devices, users and credentials: how long its events stay. Bound from
+    /// <c>ControlPlane:AccessAudit</c>.</summary>
+    public AccessAuditOptions AccessAudit { get; set; } = new();
 
     public DataStreamOptions DataStreams { get; set; } = new();
 
@@ -132,10 +158,12 @@ public sealed class ControlPlaneOptions
         ManagedWorkers.Validate();
         ManagedSync.Validate();
         AzureAd.Validate();
+        Auth.Validate();
         Bootstrap.Validate();
         Proxy.Validate();
         Notifications.Validate();
         Maintenance.Validate();
+        AccessAudit.Validate();
         Assistant.Validate();
         DataOps.Validate();
         AiContext.Validate(Assistant.Anthropic);
@@ -221,6 +249,75 @@ public sealed class CorsOptions
     public string[] AllowedOrigins { get; set; } = [];
 }
 
+/// <summary>The values of <see cref="AuthOptions.LocalSignIn"/>.</summary>
+public static class LocalSignInModes
+{
+    /// <summary>Password sign-in is the break-glass account's alone: the initial admin <c>Bootstrap:AdminUsername</c>
+    /// names. Everyone else signs in with Microsoft Entra ID, and the product creates no other password.</summary>
+    public const string BreakGlass = "breakGlass";
+
+    /// <summary>Every local account signs in with its password, and an administrator creates local accounts.</summary>
+    public const string All = "all";
+
+    /// <summary>The mode <paramref name="value"/> names, in its canonical spelling, whatever its case.</summary>
+    /// <exception cref="InvalidOperationException">The value names neither mode.</exception>
+    public static string Normalize(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var trimmed = value.Trim();
+        if (trimmed.Equals(BreakGlass, StringComparison.OrdinalIgnoreCase))
+        {
+            return BreakGlass;
+        }
+
+        return trimmed.Equals(All, StringComparison.OrdinalIgnoreCase)
+            ? All
+            : throw new InvalidOperationException($"ControlPlane:Auth:LocalSignIn is '{value}'; it is '{BreakGlass}' or '{All}'.");
+    }
+}
+
+/// <summary>
+/// How people sign in besides Microsoft Entra ID (section <c>ControlPlane:Auth</c>).
+/// </summary>
+public sealed class AuthOptions
+{
+    /// <summary>
+    /// Who may sign in with a password: <see cref="LocalSignInModes.BreakGlass"/> (the break-glass account alone, the
+    /// initial admin <c>Bootstrap:AdminUsername</c> names) or <see cref="LocalSignInModes.All"/> (every local account).
+    /// Unset, it is break-glass while Entra single sign-on is on and all otherwise, so a deployment that signs people in
+    /// with Microsoft needs no setting for it.
+    /// </summary>
+    public string? LocalSignIn { get; set; }
+
+    /// <summary>
+    /// The longest a personal access token may live, in days: a token asked for longer is refused, and one asked for with
+    /// no expiry is given this many days. 0 sets no limit, so a token may also never expire. It bounds the tokens made
+    /// from now on; a token made before keeps its expiry, and a token the control plane's configuration sets (a node's)
+    /// is set there.
+    /// </summary>
+    public int MaxTokenDays { get; set; } = DefaultMaxTokenDays;
+
+    /// <summary>The default <see cref="MaxTokenDays"/>: a year.</summary>
+    public const int DefaultMaxTokenDays = 365;
+
+    /// <summary>The largest <see cref="MaxTokenDays"/>, and the longest a token may live when it sets no limit.</summary>
+    public const int LongestTokenDays = 3650;
+
+    public void Validate()
+    {
+        if (!string.IsNullOrWhiteSpace(LocalSignIn))
+        {
+            LocalSignInModes.Normalize(LocalSignIn);
+        }
+
+        if (MaxTokenDays is < 0 or > LongestTokenDays)
+        {
+            throw new InvalidOperationException(
+                $"ControlPlane:Auth:MaxTokenDays must be between 0 (no limit) and {LongestTokenDays}; it is {MaxTokenDays}.");
+        }
+    }
+}
+
 /// <summary>
 /// Microsoft Entra ID single sign-on. When enabled, the SPA signs the user in against Entra (MSAL, auth code +
 /// PKCE) and posts the resulting ID token to <c>POST /api/v1/auth/exchange</c>; the control plane validates it
@@ -249,9 +346,65 @@ public sealed class AzureAdOptions
     /// override only for sovereign clouds (e.g. <c>https://login.microsoftonline.us</c>).</summary>
     public string? Authority { get; set; }
 
-    /// <summary>The role a first-time Entra user is provisioned with (least privilege by default; an admin raises
-    /// it afterwards).</summary>
+    /// <summary>The role an Entra user holds when none of the app roles Entra assigns them is in <see cref="RoleMapping"/>
+    /// (least privilege by default).</summary>
     public string DefaultRole { get; set; } = "viewer";
+
+    /// <summary>
+    /// The app role values (the ID token's <c>roles</c> claim, assigned to people and groups on the app registration's
+    /// enterprise application) mapped to the role an Entra user holds here. The highest mapped role wins (admin, then
+    /// operator, then viewer); a user with no mapped app role holds <see cref="DefaultRole"/>. Applied at every Entra
+    /// sign-in, and at a session's renewal when the GUI presents a fresh ID token, so a change in Entra takes effect
+    /// there; an Entra user's role is not edited in the product. Configured entries add to the defaults
+    /// (<see cref="AppRoleAdmin"/>, <see cref="AppRoleOperator"/>, <see cref="AppRoleViewer"/>) or remap them.
+    /// </summary>
+    public Dictionary<string, string> RoleMapping { get; set; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [AppRoleAdmin] = "admin",
+        [AppRoleOperator] = "operator",
+        [AppRoleViewer] = "viewer",
+    };
+
+    /// <summary>The app role value that maps to the admin role by default.</summary>
+    public const string AppRoleAdmin = "SqlFlow.Admin";
+
+    /// <summary>The app role value that maps to the operator role by default.</summary>
+    public const string AppRoleOperator = "SqlFlow.Operator";
+
+    /// <summary>The app role value that maps to the viewer role by default.</summary>
+    public const string AppRoleViewer = "SqlFlow.Viewer";
+
+    /// <summary>The built-in roles from the most to the least privileged: the order <see cref="RoleFor"/> picks the
+    /// highest mapped role by.</summary>
+    private static readonly string[] RolePrecedence = ["admin", "operator", "viewer"];
+
+    /// <summary>The role an Entra user holding <paramref name="appRoles"/> holds here: the highest one
+    /// <see cref="RoleMapping"/> maps them to, or <see cref="DefaultRole"/> when none is mapped.</summary>
+    public string RoleFor(IEnumerable<string> appRoles)
+    {
+        ArgumentNullException.ThrowIfNull(appRoles);
+        string? best = null;
+        foreach (var appRole in appRoles)
+        {
+            if (string.IsNullOrWhiteSpace(appRole) || !RoleMapping.TryGetValue(appRole.Trim(), out var mapped))
+            {
+                continue;
+            }
+
+            if (best is null || Precedence(mapped) < Precedence(best))
+            {
+                best = mapped;
+            }
+        }
+
+        return best ?? DefaultRole;
+    }
+
+    private static int Precedence(string role)
+    {
+        var index = Array.IndexOf(RolePrecedence, role);
+        return index < 0 ? RolePrecedence.Length : index;
+    }
 
     /// <summary>Whether both credentials Entra needs (at least one allowed tenant id and a client id) are
     /// configured, i.e. SSO CAN be offered. The auto-enable default keys on this.</summary>
@@ -259,8 +412,8 @@ public sealed class AzureAdOptions
         => AllowedTenantIds.Any(id => !string.IsNullOrWhiteSpace(id)) && !string.IsNullOrWhiteSpace(ClientId);
 
     /// <summary>Whether Entra single sign-on is actually offered: the explicit <see cref="Enabled"/> flag when set,
-    /// otherwise on automatically when <see cref="HasCredentials"/> is true. Local username/password sign-in is
-    /// always available regardless; this only gates the additive Microsoft option.</summary>
+    /// otherwise on automatically when <see cref="HasCredentials"/> is true. While it is on, password sign-in is the
+    /// break-glass account's alone unless <c>ControlPlane:Auth:LocalSignIn</c> says otherwise.</summary>
     public bool IsEnabled => Enabled ?? HasCredentials;
 
     private string AuthorityHost
@@ -310,6 +463,20 @@ public sealed class AzureAdOptions
         if (string.IsNullOrWhiteSpace(DefaultRole))
         {
             throw new InvalidOperationException("ControlPlane:AzureAd:DefaultRole must not be blank.");
+        }
+
+        foreach (var (appRole, role) in RoleMapping)
+        {
+            if (string.IsNullOrWhiteSpace(appRole))
+            {
+                throw new InvalidOperationException("ControlPlane:AzureAd:RoleMapping must not name a blank app role.");
+            }
+
+            if (!RolePrecedence.Contains(role, StringComparer.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"ControlPlane:AzureAd:RoleMapping:{appRole} maps to '{role}', which is not a built-in role; map an app role to {string.Join(", ", RolePrecedence)}.");
+            }
         }
     }
 }
@@ -662,6 +829,34 @@ public sealed class MaintenanceOptions
 }
 
 /// <summary>
+/// The access audit: every sign-in, token, device approval, user change and configured credential, kept as its own record
+/// (see <c>AccessAuditStore</c>). The Maintenance page's automatic cleanup removes the events older than
+/// <see cref="RetentionDays"/> on each pass, so with <c>ControlPlane:Maintenance:Enabled</c> off nothing removes them. The
+/// retention is configuration rather than a limit an admin sets on the Maintenance page, so the people the audit watches
+/// cannot shorten it from the GUI.
+/// </summary>
+public sealed class AccessAuditOptions
+{
+    /// <summary>The retention a deployment starts with: a little over a year, so a year-on-year review finds its events.</summary>
+    public const int DefaultRetentionDays = 400;
+
+    /// <summary>The longest retention: enough for any real policy, and low enough that a mistyped value cannot overflow a date.</summary>
+    public const int MaxRetentionDays = 36_500;
+
+    /// <summary>How many days an event stays; 0 keeps every event.</summary>
+    public int RetentionDays { get; set; } = DefaultRetentionDays;
+
+    public void Validate()
+    {
+        if (RetentionDays is < 0 or > MaxRetentionDays)
+        {
+            throw new InvalidOperationException(
+                $"ControlPlane:AccessAudit:RetentionDays must be between 0 (keep every event) and {MaxRetentionDays}.");
+        }
+    }
+}
+
+/// <summary>
 /// Reverse-proxy awareness. Behind an ingress or load balancer the raw connection address is the proxy's, which
 /// would collapse every caller into one rate-limit partition and one login-throttle key. When enabled, the
 /// standard <c>X-Forwarded-For</c>/<c>X-Forwarded-Proto</c> headers are honored, but ONLY from the proxies listed
@@ -715,8 +910,12 @@ public sealed class ProxyOptions
         }
     }
 
-    /// <summary>Parses a CIDR into its prefix and length, throwing a configuration error naming the bad entry.</summary>
-    public static (IPAddress Prefix, int PrefixLength) ParseNetwork(string cidr)
+    /// <summary>
+    /// Parses a CIDR into the network it names, throwing a configuration error naming the bad entry. An entry with bits
+    /// set past its prefix (<c>10.0.0.1/8</c>) names the network those bits sit in, as it always has: the framework's
+    /// <see cref="IPNetwork"/> refuses such a base address, so the bits are cleared first.
+    /// </summary>
+    public static IPNetwork ParseNetwork(string cidr)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cidr);
         var parts = cidr.Split('/', 2, StringSplitOptions.TrimEntries);
@@ -726,7 +925,14 @@ public sealed class ProxyOptions
             && length >= 0
             && length <= (prefix.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32))
         {
-            return (prefix, length);
+            var bytes = prefix.GetAddressBytes();
+            for (var i = 0; i < bytes.Length; i++)
+            {
+                var kept = Math.Clamp(length - (i * 8), 0, 8);
+                bytes[i] &= (byte)(0xFF << (8 - kept));
+            }
+
+            return new IPNetwork(new IPAddress(bytes), length);
         }
 
         throw new InvalidOperationException(

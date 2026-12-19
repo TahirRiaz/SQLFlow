@@ -115,29 +115,6 @@ public sealed class RelativeTimeTests
     public void Rejects_garbage() => Assert.Throws<SqlFlowException>(() => RelativeTime.Resolve("banana", Now));
 }
 
-public sealed class UrlGuardTests
-{
-    [Fact]
-    public void Blocks_cloud_metadata_and_private_addresses()
-    {
-        var guard = new UrlGuard([]);
-        Assert.Throws<SqlFlowException>(() => guard.Check(new Uri("http://169.254.169.254/latest/meta-data")));
-        Assert.Throws<SqlFlowException>(() => guard.Check(new Uri("http://127.0.0.1/")));
-        Assert.Throws<SqlFlowException>(() => guard.Check(new Uri("http://10.1.2.3/")));
-        Assert.Throws<SqlFlowException>(() => guard.Check(new Uri("ftp://example.com/")));
-    }
-
-    [Fact]
-    public void Allowlist_matches_suffix_and_exact()
-    {
-        var guard = new UrlGuard(["*.example.com", "api.acme.io"]);
-        guard.Check(new Uri("https://data.example.com/x"));
-        guard.Check(new Uri("https://example.com/x"));
-        guard.Check(new Uri("https://api.acme.io/x"));
-        Assert.Throws<SqlFlowException>(() => guard.Check(new Uri("https://evil.test/x")));
-    }
-}
-
 public sealed class RetryPolicyTests
 {
     private static readonly TimeProvider Time = TimeProvider.System;

@@ -66,6 +66,10 @@ public static class CatalogDatabase
         {
             sql.MigrationsHistoryTable(MigrationsHistoryTable, CatalogDbContext.SchemaName);
             sql.EnableRetryOnFailure();
+            // A list a query filters by (ids.Contains(r.RunId)) travels as one JSON parameter read with OPENJSON,
+            // whatever its length. EF Core 10's default sends a parameter per value, and SQL Server refuses a command
+            // with more than 2,100 of them, so a fan-out or a cleanup over a few thousand ids would fail where it ran.
+            sql.UseParameterizedCollectionMode(ParameterTranslationMode.Parameter);
         });
     }
 

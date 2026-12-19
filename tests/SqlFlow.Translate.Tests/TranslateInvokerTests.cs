@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using SqlFlow.Acquire.Runtime;
 using SqlFlow.Core;
 using SqlFlow.Core.Runs;
 using SqlFlow.Core.Translate;
@@ -260,5 +262,91 @@ public sealed class TranslateInvokerTests
             destination, NullRunEventSink.Instance, CancellationToken.None);
 
         Assert.Equal("https://api.example.com/records?v=2&token=k-1", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
+    public async Task Delivery_ReachesThisMachineOnlyWhenTheNetworkPolicyAllowsLoopback()
+    {
+        // No injected client: the hardened one, whose guards and connections follow the delivery's network policy.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var flow = Flow($$"""
+            output: { path: mem://out, mode: filePerDocument }
+            invoke:
+              url: http://127.0.0.1:{{port}}/records
+            """);
+        var destination = WithFiles(("mem://out/t_1.json", "{\"a\":1}"));
+        TranslateSavedFile[] saved = [new("mem://out/t_1.json", 1, null)];
+        var secrets = new MapSecretResolver(new Dictionary<string, string>(StringComparer.Ordinal));
+
+        var failed = await Assert.ThrowsAsync<SqlFlowException>(() => new TranslateInvoker(secrets, null, TimeProvider.System, new NetworkPolicy())
+            .DeliverAsync(flow, saved, destination, NullRunEventSink.Instance, CancellationToken.None));
+        var refused = Assert.IsType<UrlRefusedException>(failed.InnerException);
+        Assert.Contains("SQLFLOW_ACQUIRE_ALLOW_LOOPBACK", refused.Message, StringComparison.Ordinal);
+        Assert.False(listener.Pending());
+
+        var serve = ServeOnceAsync(listener);
+        var (sent, _) = await new TranslateInvoker(secrets, null, TimeProvider.System, new NetworkPolicy { AllowLoopback = true })
+            .DeliverAsync(flow, saved, destination, NullRunEventSink.Instance, CancellationToken.None);
+
+        Assert.Equal(1, sent);
+        Assert.Equal("POST /records HTTP/1.1", await serve);
+    }
+
+    [Fact]
+    public async Task TokenEndpoint_IsHeldToTheNetworkPolicyToo()
+    {
+        // The token request skips the data allowlist, never the network policy: a private token endpoint is reached only
+        // when the deployment lists its range.
+        var flow = Flow("""
+            output: { path: mem://out, mode: filePerDocument }
+            invoke:
+              url: https://api.example.com/records
+              auth:
+                type: token_exchange
+                token:
+                  url: https://10.20.0.5/token
+                  bodyKind: json
+                  body: { grant: client }
+                  tokenPath: access_token
+            """);
+        var destination = WithFiles(("mem://out/t_1.json", "{}"));
+        TranslateSavedFile[] saved = [new("mem://out/t_1.json", 1, null)];
+        var secrets = new MapSecretResolver(new Dictionary<string, string>(StringComparer.Ordinal));
+
+        var handler = new RecordingHandler();
+        var refused = await Assert.ThrowsAsync<UrlRefusedException>(() => new TranslateInvoker(secrets, _ => new HttpClient(handler), TimeProvider.System, new NetworkPolicy())
+            .DeliverAsync(flow, saved, destination, NullRunEventSink.Instance, CancellationToken.None));
+        Assert.Contains("SQLFLOW_ACQUIRE_PRIVATE_NETWORKS", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(handler.Requests);
+
+        var listed = new NetworkPolicy { PrivateNetworks = NetworkPolicy.ParseNetworks("10.20.0.0/16", NetworkPolicy.PrivateNetworksVariable) };
+        await Assert.ThrowsAnyAsync<SqlFlowException>(() => new TranslateInvoker(secrets, _ => new HttpClient(handler), TimeProvider.System, listed)
+            .DeliverAsync(flow, saved, destination, NullRunEventSink.Instance, CancellationToken.None));
+        Assert.Equal("https://10.20.0.5/token", Assert.Single(handler.Requests).Url);
+    }
+
+    /// <summary>Answers one request on <paramref name="listener"/> with 200 and returns its request line.</summary>
+    private static async Task<string> ServeOnceAsync(TcpListener listener)
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        await using var stream = client.GetStream();
+        var received = new StringBuilder();
+        var buffer = new byte[4096];
+        while (!received.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+        {
+            var read = await stream.ReadAsync(buffer);
+            if (read == 0)
+            {
+                break;
+            }
+
+            received.Append(Encoding.ASCII.GetString(buffer, 0, read));
+        }
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"));
+        await stream.FlushAsync();
+        return received.ToString().Split("\r\n")[0];
     }
 }

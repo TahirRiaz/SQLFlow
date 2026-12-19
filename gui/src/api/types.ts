@@ -20,6 +20,8 @@ export interface SessionResponse {
   subject: string;
   role: string;
   scopes: string[];
+  /** Where the account signs in: `local` or `entra`; absent from a control plane that predates it. */
+  provider?: string | null;
 }
 
 export interface TokenResponse {
@@ -38,6 +40,12 @@ export interface AuthProviders {
   local: boolean;
   bootstrap: boolean;
   entra: EntraProviderInfo;
+  /** Who signs in with a password: every local account (`all`), or the administrator's break-glass account alone
+   * (`breakGlass`) while everyone else signs in with Microsoft. Absent from a control plane that predates it: `all`. */
+  localSignIn?: "all" | "breakGlass";
+  /** The longest a personal access token may live, in days (`ControlPlane:Auth:MaxTokenDays`); 0 for no limit. Absent
+   * from a control plane that predates it: no limit. */
+  maxTokenDays?: number;
 }
 
 // ---- Environments -------------------------------------------------------------------------------------------------
@@ -378,6 +386,15 @@ export interface RunDetail extends RunSummary {
   filePattern: string | null;
   /** The raw predicate this run appended to the source read, in the source's own dialect, or null. */
   sourceFilter: string | null;
+  /** The key match threshold this run gave itself in place of its flow's matchKeys.thresholdPercent (given by
+   * requestedBy); null for a run held to the flow's. Absent from a control plane that predates it. */
+  matchKeysThresholdPercent?: number | null;
+  /** The most rows this run let its key match mark deleted (or delete), whatever their share (given by requestedBy): an
+   * approval of a withheld key match gives the rows the person was shown. Null for a run given no such bound. */
+  matchKeysThresholdRows?: number | null;
+  /** What the run's key match came to, as JSON of its run.json's result.matchKeys: the rows it weighed, found gone and marked,
+   * or withheld and why. Null for a run that ran none; absent from a control plane that predates it. */
+  matchKeysJson?: string | null;
   /** True when this run evaluated the flow's data-quality assertions (manual-mode ones included) against the
    * current target without loading anything (the on-demand assertion run). */
   assertionsOnly: boolean;
@@ -681,16 +698,23 @@ export interface RunHealthCheckMetric {
   error: string | null;
 }
 
-export type RunParameterInput = "Toggle" | "DateRange" | "Glob" | "SqlPredicate";
+export type RunParameterInput = "Toggle" | "DateRange" | "Glob" | "SqlPredicate" | "WholeNumber";
 
 /** One run parameter that applies to a flow, with the metadata the trigger form renders from. `key` maps back to
  *  the trigger request: "fullLoad", "backfillWindow" (backfillFrom/backfillTo), "filePattern", "sourceFilter",
- *  "assertionsOnly". */
+ *  "assertionsOnly", "matchKeysThresholdPercent". One that stands in for a setting of the flow's document says where the
+ *  document writes it and the value it gives. */
 export interface RunParameterDescriptor {
   key: string;
   input: RunParameterInput;
   label: string;
   help: string;
+  /** Where the flow's document writes the setting it stands in for (`matchKeys.thresholdPercent`); absent for none. */
+  documentKey?: string | null;
+  /** The value the flow's document gives that setting; absent when it gives none. */
+  documentValue?: string | null;
+  minimum?: number | null;
+  maximum?: number | null;
 }
 
 /** The run parameters that apply to a pipeline, driven by its kind and definition (the same per-kind rules the
@@ -810,6 +834,12 @@ export interface RunTriggerRequest {
   /** Evaluate the flow's data-quality assertions (manual-mode ones included) against the current target and
    * load nothing. Ingestion flows only; single-flow scope only. */
   assertionsOnly?: boolean;
+  /** The share of the target, 0 to 100, this run's key match may mark deleted (or delete) before it withholds its action,
+   * in place of the flow's matchKeys.thresholdPercent. Ingestion flows that run the key match; single-flow scope only. */
+  matchKeysThresholdPercent?: number | null;
+  /** The most rows this run's key match may mark deleted (or delete), whatever their share; it withholds its action when more
+   * would be. Ingestion flows that run the key match; single-flow scope only. */
+  matchKeysThresholdRows?: number | null;
   /** The execution scope: one flow (default), a flow and its descendants (node), or a whole batch (batch). */
   scope?: RunScope;
   /** Node scope's "find all": include mode: manual and mode: disabled descendants in the group. False (the
@@ -832,6 +862,8 @@ export interface FlowKindOperation {
   description: string;
   /** Whether the operation writes to the flow's target, as opposed to planning or reading only. */
   writesTarget: boolean;
+  /** Whether the operation destroys or reverses what earlier runs wrote; an AI client (an MCP server, the assistant) is refused it. */
+  destructive: boolean;
 }
 
 /** A flow kind a host module registers (GET /api/v1/kinds), with the operations its runs perform. */
@@ -906,12 +938,94 @@ export interface RunGroupCounts {
   skipped: number;
 }
 
+/** A run's key match as its result keeps it (run.json `result.matchKeys`): what it weighed, what left the source, what it
+ * marked (or deleted), and why it withheld its action when it did (`threshold`, `empty-source`). */
+export interface RunMatchKeys {
+  action: "tag" | "delete";
+  /** The share of the weighed rows the run's key match was allowed to mark. */
+  thresholdPercent: number;
+  /** The flow's own matchKeys.thresholdPercent. */
+  flowThresholdPercent: number;
+  /** True when the run gave the key match a threshold of its own. */
+  thresholdFromRun?: boolean;
+  /** The most rows the run allowed it to mark, when it gave such a bound. */
+  thresholdRows?: number | null;
+  sourceKeys: number;
+  /** The rows it weighed: the target's rows within its filter, not marked yet when it marks. */
+  totalRows: number;
+  /** The weighed rows whose key the source no longer holds. */
+  candidateRows: number;
+  affectedRows: number;
+  resurrectedRows: number;
+  withheld?: "threshold" | "empty-source" | null;
+}
+
+/** A flow an approval of a withheld key match runs after the ingestion flow, with what it does and the most it lets through. */
+export interface KeyMatchApprovalFollower {
+  flowName: string;
+  flowKind: string;
+  pipelineId: string;
+  does: string;
+  bound: number;
+  confirm?: string | null;
+}
+
+/** What approving a run's withheld key match does (GET /runs/{runId}/key-match-approval), or why it cannot be approved. */
+export interface KeyMatchApprovalPlan {
+  runId: string;
+  repoId: string;
+  flowName: string;
+  pipelineId: string;
+  /** The table the key match marks, [Database].[Schema].[Name]. */
+  target: string;
+  action: "tag" | "delete";
+  /** The rows the key match withheld, which the approval lets through and no more. */
+  rows: number;
+  /** The rows it weighed. */
+  weighed: number;
+  share: number;
+  thresholdPercent: number;
+  thresholdRows?: number | null;
+  thresholdFromRun: boolean;
+  reason: "threshold" | "empty-source" | "";
+  atUtc?: string | null;
+  approvable: boolean;
+  refusal?: string | null;
+  /** The flow's later run whose key match stands in place of this one's, when one does: the plan's counts are that run's,
+   * and an approval approves them. */
+  laterRunId?: string | null;
+  /** True when the key match already marked the rows and what follows it has not read them since: approving runs only the
+   * followers, letting exactly these rows through. Absent from a control plane that predates it. */
+  marked?: boolean;
+  followers: KeyMatchApprovalFollower[];
+  /** What the person types to confirm (where a flow that follows acts, say); absent when nothing is asked. */
+  confirm?: string | null;
+}
+
+/** An approval of a withheld key match: the rows shown, each follower's bound as shown, and the confirmation. */
+export interface KeyMatchApprovalRequest {
+  expected: number;
+  followers: Record<string, number>;
+  confirm?: string | null;
+  pool?: string | null;
+}
+
+/** The run group an approval queued: the ingestion flow's run first, then what follows it. */
+export interface KeyMatchApprovalAccepted {
+  groupId: string;
+  runId: string;
+  runIds: string[];
+  memberCount: number;
+  status: string;
+}
+
 /** One run group's header and the live rollup of its members. The members come from the runs list by groupId. */
 export interface RunGroup {
   groupId: string;
   repoId: string;
-  /** node: a flow and its descendants; batch: a whole batch; fanout: one run's work spread across members of its own pipeline. */
-  mode: "node" | "batch" | "fanout";
+  /** node: a flow and its descendants; batch: a whole batch; fanout: one run's work spread across members of its own pipeline;
+   * approval: an approval of what a key match withheld (the flow run again letting through the rows shown, then what follows). */
+  mode: "node" | "batch" | "fanout" | "approval";
   anchor: string;
   memberCount: number;
   commitSha: string | null;
@@ -2145,6 +2259,24 @@ export interface Role {
   name: string;
   scopes: string;
   description: string;
+}
+
+/** One event of the access audit: a sign-in, a token, a device approval, a user change or a configured credential. */
+export interface AccessAuditEvent {
+  id: number;
+  occurredUtc: string;
+  /** The action code, such as `signin.failed` (the control plane's `AccessAuditActions`). */
+  action: string;
+  outcome: "succeeded" | "failed";
+  /** Who did it; null when nobody could be named. */
+  actor: string | null;
+  /** What it acted on: an account, a token's id, a credential's prefix, a trigger. */
+  subject: string | null;
+  /** How the actor proved who they are: password, entra, bootstrap, device, pat, session, trigger, configuration. */
+  method: string | null;
+  clientIp: string | null;
+  userAgent: string | null;
+  detail: string | null;
 }
 
 /** Renames a user and rewrites their display name and email; null clears an optional field. */
@@ -3856,6 +3988,17 @@ export interface ChatConversation {
 export interface ChatConversationsPurged {
   conversations: number;
   messages: number;
+}
+
+/** A diagram the assistant drew in a conversation: the SVG the MCP server's render_diagram drew, which an answer
+ * places with a `diagram` block holding its id. */
+export interface ChatDiagram {
+  diagramId: string;
+  conversationId: string;
+  title: string | null;
+  kind: string;
+  svg: string;
+  createdUtc: string;
 }
 
 /** One tool call an answer made (in call order); status is "started" | "completed" | "failed". */

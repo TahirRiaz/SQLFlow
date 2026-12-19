@@ -144,10 +144,11 @@ A report with one refused statement still shows its other queries.
 
 | Caller | List and read reports | Run a query | Read a query's answer |
 | --- | --- | --- | --- |
-| A signed-in person | yes | yes | yes |
+| A person holding `operate` (operator, admin) | yes | yes | yes |
+| A viewer (`read` alone) | yes | no: `403 Scope required` | yes |
 | An assistant run | yes | no: `403 Not available to an assistant run` | no: `403` |
 
-Any signed-in person may run any report: the control plane has no finer permission than signed in for reading and operating ([authentication and scopes](control-plane.md#authentication-and-scopes)). What a report can read is set by its `connection` and by who may merge a document into the repository.
+Any person holding the `operate` scope may run any report: running a query is operating, and the control plane has no finer permission than the scope ([authentication and scopes](control-plane.md#authentication-and-scopes)). What a report can read is set by its `connection` and by who may merge a document into the repository.
 
 A report's statement is not held to the column allow-list that governs what an assistant may read ([column policy](data-operations.md#column-policy-what-the-assistant-may-read-at-all)): it is a document its repository reviewed for people to read. For that reason an assistant run is kept out of the data. It may read a report as a document (its heading, parameters and statements), it cannot queue a query, and it may not read the answer of a query a person queued. What an assistant reads from the data stays what an approved AI context opens, through a prepared query ([assistant run tokens](authentication-and-identity.md#assistant-run-tokens)).
 

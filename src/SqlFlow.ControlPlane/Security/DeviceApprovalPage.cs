@@ -14,17 +14,26 @@ namespace SqlFlow.ControlPlane.Security;
 /// address it answers with a self-contained page that signs the user in against <c>/api/v1/auth/login</c> and then calls
 /// <c>/api/v1/auth/device/approve</c> with the entered code, so a human can approve a headless client (the MCP server)
 /// without any separate front-end deployment. That page is inlined, has no external dependencies, and takes a local
-/// account's password, so it cannot serve an account that signs in with Entra alone.
+/// account's password, so it cannot serve an account that signs in with Entra alone; while password sign-in is the
+/// break-glass account's alone (<see cref="ControlPlaneOptions.LocalSignInMode"/>) it says so, and shows the control
+/// plane's refusal for any other account. It is sent with a policy of its own (<see cref="ContentSecurityPolicy"/>) that
+/// runs its inline style and script and nothing else.
 /// </summary>
 public static class DeviceApprovalPage
 {
     public static IEndpointRouteBuilder MapDeviceApprovalPage(this IEndpointRouteBuilder app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        app.MapGet("/device", (string? code, IOptions<ControlPlaneOptions> options) =>
-                GuiApprovalUrl(options.Value, code) is { } gui
-                    ? Results.Redirect(gui)
-                    : Results.Content(Html, "text/html; charset=utf-8"))
+        app.MapGet("/device", (string? code, IOptions<ControlPlaneOptions> options, HttpContext context) =>
+            {
+                if (GuiApprovalUrl(options.Value, code) is { } gui)
+                {
+                    return Results.Redirect(gui);
+                }
+
+                context.Response.Headers.ContentSecurityPolicy = ContentSecurityPolicy;
+                return Results.Content(Html, "text/html; charset=utf-8");
+            })
             .AllowAnonymous()
             .WithName("DeviceApprovalPage")
             .DisableRateLimiting();
@@ -54,6 +63,34 @@ public static class DeviceApprovalPage
         return string.IsNullOrWhiteSpace(code) ? page : $"{page}?code={Uri.EscapeDataString(code.Trim())}";
     }
 
+    /// <summary>
+    /// The page's own policy: it loads nothing from anywhere, runs exactly its inline style and script (each allowed by
+    /// the hash of its text, so no other inline code runs), calls the control plane's own API, submits no form anywhere
+    /// (the script posts the sign-in), and no page frames it. The hashes are taken from the page itself, so they always
+    /// match what is served.
+    /// </summary>
+    internal static readonly string ContentSecurityPolicy =
+        $"default-src 'none'; style-src '{Hash(Inline(Html, "style"))}'; script-src '{Hash(Inline(Html, "script"))}'; "
+        + "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+    /// <summary>The text between an inline element's opening and closing tag, as a browser hashes it.</summary>
+    internal static string Inline(string html, string element)
+    {
+        var open = $"<{element}>";
+        var start = html.IndexOf(open, StringComparison.Ordinal);
+        var end = html.IndexOf($"</{element}>", StringComparison.Ordinal);
+        if (start < 0 || end < start)
+        {
+            throw new InvalidOperationException($"The device approval page has no inline <{element}> element to allow.");
+        }
+
+        return html[(start + open.Length)..end];
+    }
+
+    /// <summary>A CSP hash source for <paramref name="text"/>: <c>sha256-</c> and the base64 of its UTF-8 bytes' SHA-256.</summary>
+    internal static string Hash(string text)
+        => "sha256-" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+
     private const string Html = """
 <!doctype html>
 <html lang="en">
@@ -78,12 +115,14 @@ public static class DeviceApprovalPage
     button:disabled { opacity: .6; cursor: default; }
     .msg { margin-top: 16px; font-size: .9rem; min-height: 1.2em; }
     .ok { color: #4ade80; } .err { color: #f87171; }
+    .note { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: #0f172a; color: #cbd5e1; font-size: .85rem; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Approve device sign-in</h1>
     <p class="sub">Sign in to authorize a SQLFlow client (such as the MCP server) to act with your read/operate access.</p>
+    <p id="breakglass" class="note" hidden>Password sign-in here is the administrator's break-glass account only. Everyone else signs in with Microsoft, which this page cannot do: approve the client from the product's own sign-in.</p>
     <form id="f">
       <label for="code">Device code</label>
       <input id="code" name="code" required autocomplete="off" />
@@ -101,6 +140,10 @@ public static class DeviceApprovalPage
     if (qs.get('code')) { codeEl.value = qs.get('code'); }
     const msg = document.getElementById('msg');
     const btn = document.getElementById('btn');
+    fetch('/api/v1/auth/providers')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((p) => { if (p && p.localSignIn === 'breakGlass') { document.getElementById('breakglass').hidden = false; } })
+      .catch((e) => console.warn('The sign-in options could not be read; a refused sign-in still says why.', e));
     document.getElementById('f').addEventListener('submit', async (e) => {
       e.preventDefault();
       msg.className = 'msg'; msg.textContent = 'Signing in…'; btn.disabled = true;
@@ -109,7 +152,10 @@ public static class DeviceApprovalPage
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ username: document.getElementById('user').value, password: document.getElementById('pass').value })
         });
-        if (!login.ok) { throw new Error('Sign-in failed (' + login.status + ')'); }
+        if (!login.ok) {
+          const problem = await login.json().catch(() => ({}));
+          throw new Error(problem.detail || problem.title || ('Sign-in failed (' + login.status + ')'));
+        }
         const session = await login.json();
         const approve = await fetch('/api/v1/auth/device/approve', {
           method: 'POST',

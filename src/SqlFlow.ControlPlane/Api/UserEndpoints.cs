@@ -2,14 +2,17 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Options;
 using SqlFlow.Catalog;
+using SqlFlow.ControlPlane.Configuration;
+using SqlFlow.ControlPlane.Security;
 
 namespace SqlFlow.ControlPlane.Api;
 
 /// <summary>
 /// User and role administration, mapped under the <c>admin</c> scope. Local users are created, credentialed,
-/// renamed, and removed here; SSO users appear via their first sign-in (JIT) and are governed here (profile, role,
-/// active, removal). Deactivation is the reversible removal and keeps the account attributable; delete is the
+/// renamed, given a role, and removed here; SSO users appear via their first sign-in (JIT) and are governed here
+/// (profile, active, removal), while their role is the app role Entra assigns them, applied at each sign-in. Deactivation is the reversible removal and keeps the account attributable; delete is the
 /// permanent one and takes the user's private rows (tokens, notification subscriptions and history, chat
 /// conversations) with it, while run history and activity events keep naming them. The last active admin can never
 /// be demoted, deactivated, or deleted (the store enforces it), so the catalog cannot be administered into a
@@ -76,8 +79,17 @@ public static class UserEndpoints
 
     private static async Task<Results<Created<UserDto>, ProblemHttpResult>> CreateAsync(
         CreateUserRequest request, CatalogDbContext catalog, IPasswordHasher<CatalogUser> hasher,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, IOptions<ControlPlaneOptions> options, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
+        if (options.Value.PasswordSignInIsBreakGlass)
+        {
+            await audit.CallerAsync(httpContext, AccessAuditActions.UserCreated, AccessAuditOutcomes.Failed, request?.Username,
+                "refused: password sign-in is the break-glass account's alone while Microsoft Entra ID signs people in").ConfigureAwait(false);
+            return BreakGlassOnly(
+                "This control plane signs people in with Microsoft Entra ID, so it creates no local account with a password: "
+                + "a person signs in with Microsoft and has an account from their first sign-in.");
+        }
+
         if (request is null || string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Role))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest,
@@ -99,6 +111,7 @@ public static class UserEndpoints
         var (status, id) = await UserStore.CreateLocalAsync(
             catalog, request.Username, hash, request.Role, request.Email, request.DisplayName, nowUtc, ct)
             .ConfigureAwait(false);
+        await audit.UserCreatedAsync(httpContext, status, request.Username.Trim(), request.Role.Trim()).ConfigureAwait(false);
         switch (status)
         {
             case UserCreateStatus.UnknownRole:
@@ -117,7 +130,7 @@ public static class UserEndpoints
     /// value; the sign-in name is required and, for an SSO account, immutable here (Entra owns it).</summary>
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetProfileAsync(
         Guid id, UpdateUserProfileRequest request, CatalogDbContext catalog, TimeProvider clock,
-        CancellationToken ct)
+        HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Username))
         {
@@ -129,9 +142,12 @@ public static class UserEndpoints
             return tooLong;
         }
 
+        var before = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.UpdateProfileAsync(
             catalog, id, request.Username, request.Email, request.DisplayName, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserProfileChanged, result, before?.Username ?? id.ToString("D"),
+            AccessAudit.ProfileChange(before, request.Username, request.Email, request.DisplayName)).ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
@@ -148,7 +164,7 @@ public static class UserEndpoints
     /// <summary>Deletes a user permanently, together with their private rows. Refused for the caller's own account
     /// and for the last active admin; deactivation is the reversible alternative.</summary>
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
-        Guid id, CatalogDbContext catalog, HttpContext httpContext, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (Guid.TryParse(httpContext.User.FindFirst("uid")?.Value, out var callerId) && callerId == id)
         {
@@ -157,7 +173,10 @@ public static class UserEndpoints
                 detail: "An admin cannot delete the account they are signed in as; sign in as another admin to remove it.");
         }
 
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.DeleteAsync(catalog, id, ct).ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserDeleted, result, target?.Username ?? id.ToString("D"),
+            target is null ? null : $"{target.Provider} user with role {target.Role}").ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
@@ -167,28 +186,41 @@ public static class UserEndpoints
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetRoleAsync(
-        Guid id, SetRoleRequest request, CatalogDbContext catalog, TimeProvider clock, CancellationToken ct)
+        Guid id, SetRoleRequest request, CatalogDbContext catalog, TimeProvider clock, IOptions<ControlPlaneOptions> options,
+        HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Role))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "A role is required");
         }
 
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.SetRoleAsync(catalog, id, request.Role, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserRoleChanged, result, target?.Username ?? id.ToString("D"),
+            $"from {target?.Role ?? "-"} to {request.Role.Trim()}").ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
             UserMutation.UnknownRole => UnknownRole(request.Role),
             UserMutation.LastAdmin => LastAdmin("demoted"),
+            UserMutation.NotLocal => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict,
+                title: "Role comes from Microsoft Entra ID",
+                detail: "This account signs in with Microsoft Entra ID, and its role is the app role Entra assigns it ("
+                    + string.Join(", ", options.Value.AzureAd.RoleMapping.Select(m => $"{m.Key} for {m.Value}"))
+                    + $", {options.Value.AzureAd.DefaultRole} with none), applied at each sign-in. Assign the app role on the "
+                    + "app registration's enterprise application in Entra."),
             _ => await CurrentDtoAsync(catalog, id, ct).ConfigureAwait(false),
         };
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> ActivateAsync(
-        Guid id, CatalogDbContext catalog, TimeProvider clock, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.SetActiveAsync(catalog, id, active: true, clock.GetUtcNow().UtcDateTime, ct)
+            .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserActivated, result, target?.Username ?? id.ToString("D"))
             .ConfigureAwait(false);
         return result switch
         {
@@ -198,9 +230,12 @@ public static class UserEndpoints
     }
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> DeactivateAsync(
-        Guid id, CatalogDbContext catalog, TimeProvider clock, CancellationToken ct)
+        Guid id, CatalogDbContext catalog, TimeProvider clock, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
+        var target = await UserStore.FindByIdAsync(catalog, id, ct).ConfigureAwait(false);
         var result = await UserStore.SetActiveAsync(catalog, id, active: false, clock.GetUtcNow().UtcDateTime, ct)
+            .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserDeactivated, result, target?.Username ?? id.ToString("D"))
             .ConfigureAwait(false);
         return result switch
         {
@@ -212,7 +247,7 @@ public static class UserEndpoints
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> SetPasswordAsync(
         Guid id, SetPasswordRequest request, CatalogDbContext catalog, IPasswordHasher<CatalogUser> hasher,
-        TimeProvider clock, CancellationToken ct)
+        TimeProvider clock, IOptions<ControlPlaneOptions> options, HttpContext httpContext, AccessAudit audit, CancellationToken ct)
     {
         if (request?.Password is null || request.Password.Length < MinPasswordLength)
         {
@@ -225,9 +260,19 @@ public static class UserEndpoints
             return NotFound($"No user with id '{id}'.");
         }
 
+        if (options.Value.PasswordSignInIsBreakGlass && !options.Value.IsBreakGlassAccount(user.Username))
+        {
+            await audit.CallerAsync(httpContext, AccessAuditActions.UserPasswordSet, AccessAuditOutcomes.Failed, user.Username,
+                "refused: password sign-in is the break-glass account's alone while Microsoft Entra ID signs people in").ConfigureAwait(false);
+            return BreakGlassOnly(
+                "Password sign-in on this control plane is the administrator's break-glass account only, so no other account "
+                + "is given a password; everyone else signs in with Microsoft.");
+        }
+
         var hash = hasher.HashPassword(user, request.Password);
         var result = await UserStore.SetPasswordHashAsync(catalog, id, hash, clock.GetUtcNow().UtcDateTime, ct)
             .ConfigureAwait(false);
+        await audit.CallerAsync(httpContext, AccessAuditActions.UserPasswordSet, result, user.Username).ConfigureAwait(false);
         return result switch
         {
             UserMutation.NotFound => NotFound($"No user with id '{id}'."),
@@ -279,6 +324,10 @@ public static class UserEndpoints
     private static ProblemHttpResult LastAdmin(string action)
         => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Last active admin",
             detail: $"This user is the only active admin and cannot be {action}; grant another user the admin role first.");
+
+    private static ProblemHttpResult BreakGlassOnly(string detail)
+        => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Password sign-in is break-glass only",
+            detail: detail);
 
     private static ProblemHttpResult PasswordTooShort()
         => TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Password too short",

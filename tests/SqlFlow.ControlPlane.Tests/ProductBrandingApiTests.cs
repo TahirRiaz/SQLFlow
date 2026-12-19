@@ -41,7 +41,11 @@ public sealed class ProductBrandingApiTests
 
     private static async Task<JsonElement> OpenApiInfoAsync(HttpClient client)
     {
-        using var response = await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative));
+        // The description is served to a signed-in caller alone.
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("/openapi/v1.json", UriKind.Relative));
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", await AiContextTestKit.IssueTokenAsync(client, ["read"]));
+        using var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return document.RootElement.GetProperty("info").Clone();

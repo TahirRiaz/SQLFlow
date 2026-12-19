@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Security;
 using SqlFlow.Core.Identity;
 using SqlFlow.Core.Runs;
 using Xunit;
@@ -11,8 +13,8 @@ using Xunit;
 namespace SqlFlow.ControlPlane.Tests;
 
 /// <summary>
-/// The schedule API end to end through the in-memory host: authorization (any authenticated user may manage
-/// schedules, since only user administration is scope-gated), validation (a malformed cron is a 400 before any
+/// The schedule API end to end through the in-memory host: authorization (managing schedules needs the operate
+/// scope, so a viewer's token is refused), validation (a malformed cron is a 400 before any
 /// database work), the not-found path, the full create -> list ->
 /// get -> pause -> resume -> delete lifecycle, and an end-to-end proof that the scheduler actually fires a due
 /// schedule by enqueuing a run for its pipeline. DB-backed tests seed and remove their own repo's rows.
@@ -21,11 +23,10 @@ namespace SqlFlow.ControlPlane.Tests;
 public sealed class ScheduleApiTests
 {
     [Fact]
-    public async Task CreateSchedule_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task CreateSchedule_WithAReadOnlyToken_IsRefusedForTheOperateScope()
     {
-        // Managing schedules is part of the operational product every authenticated user gets: only user
-        // administration is scope-gated. So a token WITHOUT the operate scope still passes authorization and reaches
-        // the endpoint's validation, which rejects a malformed cron with a 400 (proving it was not fenced off at 403).
+        // Managing schedules needs the operate scope: a viewer's token is refused at authorization, before the
+        // endpoint's validation would have answered the malformed cron with a 400.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
         var token = await IssueTokenAsync(client, ["read"]);
@@ -33,7 +34,10 @@ public sealed class ScheduleApiTests
         using var response = await PostAsync(client, token, "/api/v1/schedules",
             new CreateScheduleRequest(Guid.NewGuid(), ["flow"], "not a cron", null, "UTC", true));
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'operate' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -42,7 +46,7 @@ public sealed class ScheduleApiTests
         // Validation runs before the pipeline lookup, so a bad cron is a 400 against the placeholder connection.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostAsync(client, token, "/api/v1/schedules",
             new CreateScheduleRequest(Guid.NewGuid(), ["flow"], "not a cron", null, "UTC", true));
@@ -60,7 +64,7 @@ public sealed class ScheduleApiTests
 
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostAsync(client, token, "/api/v1/schedules",
             new CreateScheduleRequest(FlowIdentity.FromName("nope_" + Guid.NewGuid().ToString("N")), ["no_such"], "0 6 * * *", null, "UTC", true));
@@ -82,7 +86,7 @@ public sealed class ScheduleApiTests
         {
             await SeedActivePipeline(cs, repoId, flowName);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             // Create.
             Guid id;
@@ -138,19 +142,19 @@ public sealed class ScheduleApiTests
     }
 
     [Fact]
-    public async Task RunScheduleNow_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task RunScheduleNow_WithAReadOnlyToken_IsRefusedForTheOperateScope()
     {
-        // Firing a schedule on demand is part of the operational product every authenticated user gets: only user
-        // administration is scope-gated. A token WITHOUT the operate scope therefore clears authorization (the
-        // response is neither 401 nor 403); the schedule lookup itself happens past that boundary.
+        // Firing a schedule on demand needs the operate scope: a viewer's token is refused before the schedule lookup.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
         var token = await IssueTokenAsync(client, ["read"]);
 
         using var response = await PostAsync(client, token, $"/api/v1/schedules/{Guid.NewGuid()}/run", null);
 
-        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
-        Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'operate' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
 
     [SkippableFact]
@@ -162,7 +166,7 @@ public sealed class ScheduleApiTests
 
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate"]);
 
         using var response = await PostAsync(client, token, $"/api/v1/schedules/{Guid.NewGuid()}/run", null);
 
@@ -184,7 +188,7 @@ public sealed class ScheduleApiTests
         {
             await SeedActivePipeline(cs, repoId, flowName);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             // A schedule whose next fire is far in the future, so the automatic scheduler will not fire it during the
             // test; only the explicit run-now should enqueue a run.
@@ -245,7 +249,7 @@ public sealed class ScheduleApiTests
             await SeedBatchedPipeline(cs, repoId, alphaOne, "alpha");
             await SeedBatchedPipeline(cs, repoId, alphaTwo, "alpha");
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             Guid scheduleId;
             using (var create = await PostAsync(client, token, "/api/v1/schedules",
@@ -333,7 +337,7 @@ public sealed class ScheduleApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             // The scheduler (1s tick in tests) should fire the schedule: its LastRunId gets set and its next fire
             // advances into the future.
@@ -487,7 +491,7 @@ public sealed class ScheduleApiTests
         {
             await SeedActivePipeline(cs, repoId, flowName);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var create = await PostAsync(client, token, "/api/v1/schedules",
                 new CreateScheduleRequest(repoId, [flowName], "0 0 31 2 *", null, "UTC", true));
@@ -615,7 +619,7 @@ public sealed class ScheduleApiTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["read"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             var inline = await GetJsonAsync<ScheduleDefinitionDto>(client, token, $"/api/v1/schedules/{inlineId}/definition");
             Assert.Equal(flowName, inline.FlowName);

@@ -449,6 +449,35 @@ the rule that keeps a description out of the listings of pipelines now covers ev
 new name (`PipelineListings.ThatAreFlows`). What was built is documented in `flow-rpt`, `flow-rpt-views`,
 `concept-reports` and `guide-write-a-report`.
 
+## [2026-12-07] ingest | A diagram is drawn by the MCP server from Mermaid the model writes
+
+Added [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+from the new tool (`diagram.rs`, its view page and theme, the listing and resources in `server.rs`), a probe of merman
+0.12.2 against the other Rust renderers, and the MCP Apps extension's specification (2026-01-26). What was built is
+documented in `guide-mcp-diagrams`.
+
+## [2026-12-08] ingest | A diagram is drawn by the MCP server from Mermaid the model writes
+
+Updated [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+with why the GUI chat stores the drawing: a run in the chat names its conversation on the MCP address, the server
+stores what it draws there (`ChatEndpoints`, `ChatDiagram`), and the chat draws the `diagram` block the answer places
+(`DiagramEmbed.tsx`). It records the first version's mistake: the provider's MCP Apps support was taken for the
+person's. What was built is documented in `guide-mcp-diagrams` and `guide-chat-assistant`.
+
+## [2026-12-08] ingest | Why Shoal lays out the diagrams render_diagram draws
+
+Updated [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+with the layout comparison (Dagre, ELK and Shoal on a lineage flowchart, a state diagram and an ER diagram), why Shoal
+is the default with ELK and Dagre on request, and how a type that refuses a layout is drawn with its own (`diagram.rs`).
+
+## [2026-12-08] ingest | Why a flowchart too wide for the chat is drawn turned
+
+Updated [A diagram is drawn by the MCP server from Mermaid the model writes](decisions/diagrams-drawn-from-mermaid.md)
+with why a flowchart that would be shown as a strip in a chat column is drawn the other way round (`diagram.rs`,
+measured on four pipelines drawn both ways), why `keep_direction` exists, and why the chat's canvas zooms and pans
+(`DiagramCanvas.tsx`, `diagramView.ts`, `diagram_view.html`) with the wheel left to the chat. What was built is
+documented in `guide-mcp-diagrams`.
+
 ## [2026-12-10] ingest | A flow keeps its procedures, functions and views in .sql files beside it
 
 Added [A flow keeps its procedures, functions and views in .sql files beside it](decisions/sql-modules-kept-in-the-repository.md):
@@ -458,3 +487,37 @@ a marker, why the repository wins with a warning, when each kind deploys, why no
 runs from its commit's checkout. What was built is documented in `flow-sql-modules`. Updated
 [chaining-flows-through-the-lake](narratives/chaining-flows-through-the-lake.md): a procedure a flow keeps under
 `sqlModules:` has its lineage edges offline, without `--connect`.
+
+## [2026-12-11] ingest | A flow's requests reach only the addresses the host's network policy allows
+
+Updated [Pattern: surviving a third-party API](patterns/api-resilience.md) with why the SSRF guard now judges every
+address a host name resolves to as the connection opens (`NetworkPolicy.cs`, `HttpClientBuilder.cs`), why redirects
+are followed by the executor and checked hop by hop (`HttpExecutor.cs`), why private ranges became a deployment's list
+rather than always refused, and why `verifyTls: false` takes the deployment's switch. What was built is documented in
+`flow-api` and `concept-environment-variables`.
+
+## [2026-12-11] ingest | Running a report takes the operate scope
+
+The control plane now checks the read, operate and author scopes, so
+[reports-are-documents-run-on-demand](decisions/reports-are-documents-run-on-demand.md) says a person holding `operate`,
+not any signed-in person, runs a report without the approval step. What each policy needs is documented in
+`concept-authentication-and-identity`.
+
+## [2026-12-11] ingest | Roles, break-glass sign-in, the AI-client fence, sessions and tokens, .NET 10
+
+Sources: the questions put to the human while the threat model's fixes were planned (how an Entra user gets a role once
+roles are enforced, whether password sign-in becomes break-glass only), the human's word that removing on a schedule is a
+general operation for every developer, the commits that built each change (`fbe16db8`, `7cede2ba`, `e72e99d6`,
+`f122ccca`, `d9f4c8e8`, `8af007cb`, `ed0bc6c8`) and the code as built.
+
+Added [roles-from-entra-app-roles](decisions/roles-from-entra-app-roles.md),
+[password-sign-in-is-break-glass-with-entra](decisions/password-sign-in-is-break-glass-with-entra.md),
+[ai-clients-start-nothing-destructive](decisions/ai-clients-start-nothing-destructive.md),
+[sessions-and-tokens-follow-their-account](decisions/sessions-and-tokens-follow-their-account.md) and
+[dotnet-10](decisions/dotnet-10.md). Updated
+[the-mcp-server-is-the-assistants-one-definition](decisions/the-mcp-server-is-the-assistants-one-definition.md): the
+read, operate and author policies asked only for a signed-in principal then and check their scope since, and every MCP
+call is marked now; and [powerbi-report-specifications](decisions/powerbi-report-specifications.md): the extractor's
+native stage builds on Ubuntu 24.04, its runtime image's release. The reference page `guide-deployment` no longer says
+the images install `libssl3` on a Debian base. What was built is documented in `concept-authentication-and-identity`,
+`concept-control-plane`, `flow-schedule` and `guide-getting-started`.

@@ -36,6 +36,9 @@ sourceRefs:
   - src/SqlFlow.Acquire/Runtime/AuthResolver.cs
   - src/SqlFlow.Acquire/Runtime/RetryPolicy.cs
   - src/SqlFlow.Acquire/Runtime/UrlGuard.cs
+  - src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs
+  - src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs
+  - src/SqlFlow.Acquire/Runtime/HttpExecutor.cs
   - src/SqlFlow.Acquire/Runtime/TemplateEngine.cs
 ---
 
@@ -253,8 +256,8 @@ combination, each of which may itself paginate.
 | `rateLimitRps` | double | | Outbound token bucket, applied to every request including token and discovery calls. |
 | `concurrency` | int | | Bounds how many requests are in flight at once. |
 | `maxResponseBytes` | long | | Hard cap on one response held in memory; exceeding it fails the run naming the limit. |
-| `verifyTls` | bool | `true` | TLS certificate verification. Disable only for a broken chain you explicitly trust. |
-| `urlAllowlist` | list | | SSRF host allowlist for data requests: `*.suffix` matches the domain and any subdomain, anything else is an exact host. |
+| `verifyTls` | bool | `true` | TLS certificate verification. `false` accepts any certificate, and only on a host whose environment sets `SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS=true`; anywhere else the run is refused (see below). |
+| `urlAllowlist` | list | | SSRF host allowlist for data requests: `*.suffix` matches the domain and any subdomain, anything else is an exact host. It narrows what the network policy reaches; it never widens it. |
 | `skipStatusCodes` | list\<int\> | | Non-retryable statuses that mark one request a tolerated SKIP instead of failing the run. |
 | `retry.maxAttempts` | int | `4` | Total attempts per request; each page retries independently. |
 | `retry.baseDelayMs` | int | `500` | First backoff delay; doubles per attempt. |
@@ -264,13 +267,52 @@ combination, each of which may itself paginate.
 Retries fire on transport failures and the transient statuses 408, 425, 429, 500, 502, 503, 504; any
 other status is permanent.
 
-**Private, loopback, link-local (including `169.254.169.254`), multicast, and unique-local addresses
-are always blocked regardless of `urlAllowlist`.** Token and discovery calls keep that IP guard but
-skip the host allowlist, since they are trusted configuration rather than data endpoints.
-
 `skipStatusCodes` accepts only non-2xx codes in 100-599 (a 2xx is landed, never skipped), and the
 retry policy still runs first, so a transient 429 retries before it can be skipped. Each skip is
 logged as `acquire.skip` with the endpoint's error body and counted in `skippedRequests`.
+
+#### The network policy, redirects and TLS
+
+Every request, token and discovery calls included, reaches only the addresses the host's network policy allows
+(src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs). The policy judges an address written in a URL, and every address a host
+name resolves to as the connection opens, so a name that resolves to an internal address (a DNS rebinding, a
+split-horizon name) is refused as the address itself would be; the connection then opens to the address that was
+checked. An IPv6 address carrying an IPv4 one (`::ffff:a.b.c.d`, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4
+`2002::/16`) is judged as that IPv4 address.
+
+| Address | Reachable |
+|---|---|
+| Public | Always. |
+| Loopback (`127.0.0.0/8`, `::1`, and the names `localhost` and `*.localhost`) | Only in a process whose environment sets `SQLFLOW_ACQUIRE_ALLOW_LOOPBACK=true` (a local stub, a test). |
+| Private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`, `fec0::/10`) | Only inside a range the deployment lists in `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS`: an API behind a private endpoint, or any target of a host integrated into a private network. |
+| Link-local (`169.254.0.0/16`, where the cloud metadata services answer, and `fe80::/10`), unspecified, multicast and reserved (`224.0.0.0/3`), the Azure wireserver `168.63.129.16`, and the metadata addresses `100.100.100.200` and `fd00:ec2::254` | Never, whatever a deployment lists. |
+
+`urlAllowlist` narrows the data requests further. Token and discovery calls keep the network policy but skip the host
+allowlist, since their hosts are trusted configuration rather than data endpoints. Behind an HTTP proxy, the address
+checked as the connection opens is the proxy's, since the proxy resolves the target.
+
+Redirects are followed by the engine, not the HTTP handler: at most 5 per request, each hop checked by the same guard
+(scheme, host, allowlist and address) before it is sent, and never from `https` to `http`. 300, 301 and 302 turn a POST into
+a GET, 303 turns anything but a HEAD into one, and 307 and 308 keep the method and the body. A hop to another host than
+the request's own carries none of its headers but `Accept`, `Accept-Charset`, `Accept-Encoding`, `Accept-Language` and
+`User-Agent`, so an `Authorization` header, an API key header or a flow's own headers stay with the host they were
+meant for. A refused hop, and a connection the policy refused, fail the request at once without a retry:
+
+```text
+URL 'https://10.1.2.3/internal' targets 10.1.2.3, a private address, which a flow reaches only when the deployment lists its range under SQLFLOW_ACQUIRE_PRIVATE_NETWORKS.
+https://api.example.com/export redirected to http://api.example.com/export; a redirect from https to http is refused.
+'internal.example.com' resolves only to addresses a flow may not reach: 10.0.4.7 (a private address, ...).
+https://api.example.com/loop was redirected more than 5 times; the last redirect named https://api.example.com/loop.
+```
+
+A refusal names the URL without its query string, where an API key sent as a query parameter would be.
+
+`verifyTls: false` takes the deployment's agreement as well as the flow's: a flow document is a repository file, and one
+that turned verification off would otherwise take every host that runs it off TLS. Without
+`SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS=true` on the host, the run fails before any request is sent:
+`This flow declares reliability.verifyTls: false, and this deployment verifies every certificate. ...`. Trusting the
+issuing authority on the host is the better fix. The three settings are described with the
+[environment variables](../concepts/environment-variables.md#acquisition-network-settings).
 
 ### landing
 

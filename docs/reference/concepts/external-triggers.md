@@ -124,8 +124,9 @@ The exchange issues an HS256 token signed like every other SQLFlow token (`Token
 `ControlPlane:ExternalTriggers:TokenMinutes` (60 by default, 5 to 1440). A caller that follows a request longer exchanges
 again: a GitHub job can ask GitHub for a new token at any time during the job.
 
-Every signed-in principal may read and operate the product, so `ExternalTriggerCredentialMiddleware` refuses this
-credential (403, `Not available to an external trigger`) on every endpoint not opened to it. The ones opened are the
+The credential carries no scope, so no policy admits it but the trigger requests' (`trigger-requests`, which takes the
+`operate` scope or this credential), and `ExternalTriggerCredentialMiddleware`, before authorization, refuses it (403,
+`Not available to an external trigger`) on every endpoint not opened to it, saying why. The ones opened are the
 trigger request endpoints below, and each of them reads only the requests the trigger itself made: another trigger's
 request answers 404. The credential cannot renew itself, read the catalog or the runs, fire a schedule directly, mint a
 personal access token or reach an admin endpoint. The rate limiter gives each issued credential a window of its own, so
@@ -136,8 +137,8 @@ carries on, and stays readable with a credential issued before.
 
 ## Trigger requests
 
-`POST /api/v1/trigger-requests` makes a request. An external trigger and a person (any signed-in user, who may name any
-repository and schedule) make them the same way:
+`POST /api/v1/trigger-requests` makes a request. An external trigger and a person (one holding the `operate` scope, who
+may name any repository and schedule) make them the same way:
 
 | Field | Meaning |
 | --- | --- |
@@ -172,9 +173,14 @@ replicas never fire one schedule; a replica that stops leaves its requests to th
      trace records who asked.
    - It waits for an attempt that started after it asked to record an outcome. The attempt's lines are copied into the
      request's trace as they appear, each once, at most 500, under the step `sync:<the sync's step>`.
+   - While it waits, the request's `detail` says where the sync is: no worker has started it yet (`Waiting for a worker
+     to start the sync of '...', asked for at ...`), an attempt that began before the request is still running, or the
+     attempt that answers it started at a given time and the latest line it wrote (`The sync of '...' started at
+     2026-12-19 00:32:12 UTC; its latest step is clone: Reading the tip of ...`). It names times, not durations, so it
+     changes only when the sync moves on.
    - A failed sync fails the request with the sync's error (`failed`). A source disabled or removed while waiting fails
-     it. No answer within `SyncTimeoutMinutes` (30 by default) fails it as `timed-out`, saying when this control plane
-     runs no managed sync.
+     it. No answer within `SyncTimeoutMinutes` (30 by default) fails it as `timed-out`, naming where the sync was, as the
+     detail did while it waited, and saying when this control plane runs no managed sync.
    - With a commit asked for and a different commit synced, the request asks git whether the synced commit contains
      it (the history clone, fetched now, with the repository's own credential). It does when the branch moved on past
      the merge, and the request goes on. It does not when the commit is on another branch or was force-pushed away,

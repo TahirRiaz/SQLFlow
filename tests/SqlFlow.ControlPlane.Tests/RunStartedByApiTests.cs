@@ -62,7 +62,7 @@ public sealed class RunStartedByApiTests
             }
 
             using var client = factory.CreateClient();
-            var alice = await IssueTokenAsync(client, "alice", ["operate"]);
+            var alice = await IssueTokenAsync(client, "alice", ["read", "operate"]);
 
             ScheduleRunAccepted accepted;
             using (var run = await SendAsync(client, alice, HttpMethod.Post, $"/api/v1/schedules/{parentId}/run"))

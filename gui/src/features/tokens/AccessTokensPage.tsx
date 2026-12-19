@@ -17,7 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isApiError } from "../../api/client";
-import { tokenApi } from "../../api/endpoints";
+import { authApi, tokenApi } from "../../api/endpoints";
 import type { AccessToken, CreatedAccessToken } from "../../api/types";
 import { useAuth } from "../../auth/AuthContext";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -29,6 +29,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { RelativeTime } from "../../components/RelativeTime";
 import { StatePill } from "../../components/StatusBadge";
 import { parseUtc } from "../../lib/time";
+import { effectiveExpiry, expiryOptions } from "./tokenExpiry";
 
 /** One error-to-text mapping for every toast on this page (the API's detail wins over a generic title). */
 function errorText(error: unknown): string {
@@ -66,14 +67,6 @@ function StateBadge({ state }: { state: TokenState }) {
       : { tone: "muted" as const, Icon: PowerOff };
   return <StatePill tone={tone} label={state} icon={Icon} testId="token-state" />;
 }
-
-const EXPIRY_OPTIONS: { label: string; days: number | null }[] = [
-  { label: "No expiry", days: null },
-  { label: "30 days", days: 30 },
-  { label: "60 days", days: 60 },
-  { label: "90 days", days: 90 },
-  { label: "1 year", days: 365 },
-];
 
 /** The one-time reveal of a freshly created secret: the only moment the full token is ever shown. */
 function SecretReveal({ created, onClose }: { created: CreatedAccessToken; onClose: () => void }) {
@@ -132,7 +125,11 @@ function CreateTokenSheet({
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(ownScopes);
-  const [expiryDays, setExpiryDays] = useState<number | null>(null);
+  // The control plane says the longest a token may live, so the form offers nothing it would refuse.
+  const providersQuery = useQuery({ queryKey: ["auth", "providers"], queryFn: authApi.providers, staleTime: 60_000 });
+  const options = expiryOptions(providersQuery.data?.maxTokenDays);
+  const [pickedExpiry, setPickedExpiry] = useState<number | null | undefined>(undefined);
+  const expiryDays = effectiveExpiry(pickedExpiry, options);
 
   const create = useMutation({
     mutationFn: () => tokenApi.create({
@@ -213,13 +210,13 @@ function CreateTokenSheet({
             <Label>Expiry</Label>
             <Select
               value={expiryDays === null ? "none" : String(expiryDays)}
-              onValueChange={(value) => setExpiryDays(value === "none" ? null : Number(value))}
+              onValueChange={(value) => setPickedExpiry(value === "none" ? null : Number(value))}
             >
               <SelectTrigger size="sm" className="h-8 w-full" data-testid="create-token-expiry">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {EXPIRY_OPTIONS.map((option) => (
+                {options.map((option) => (
                   <SelectItem key={option.label} value={option.days === null ? "none" : String(option.days)}>
                     {option.label}
                   </SelectItem>

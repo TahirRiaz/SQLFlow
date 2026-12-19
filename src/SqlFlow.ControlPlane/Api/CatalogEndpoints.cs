@@ -56,8 +56,19 @@ public static class CatalogEndpoints
 
         var repos = group.MapGroup("/repos").WithTags("Repositories");
         repos.MapPost("/{id:guid}/sync", SyncRepoAsync).WithName("SyncRepository");
-        repos.MapDelete("/{id:guid}", DeleteRepoAsync).WithName("DeleteRepository");
 
+        return group;
+    }
+
+    /// <summary>
+    /// The catalog's administrative mutation, mapped under the "admin" scope: deleting a repo with everything attributed to
+    /// it, which also drops the git source registered under its name, as removing that source does.
+    /// </summary>
+    public static RouteGroupBuilder MapCatalogAdminEndpoints(this RouteGroupBuilder group)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        group.MapGroup("/repos").WithTags("Repositories")
+            .MapDelete("/{id:guid}", DeleteRepoAsync).WithName("DeleteRepository");
         return group;
     }
 
@@ -65,7 +76,7 @@ public static class CatalogEndpoints
     /// Deletes a repo and everything attributed to it: its pipelines, run history (and the runs' drill-down detail),
     /// run groups, lineage (edges, object relationships, flow dependencies), schedules, and transform columns, plus
     /// any managed git source registered under the same name (dropped so the background sync cannot recreate the
-    /// repo). Irreversible, so it is an explicit operator action rather than a side effect of a sync. Global objects
+    /// repo). Irreversible, so it is an explicit administrator action rather than a side effect of a sync. Global objects
     /// the repo only contributed to are left in place (they can be shared by other repos). Returns the counts removed,
     /// or 404 when no repo has the given id.
     /// </summary>
@@ -348,8 +359,10 @@ public static class CatalogEndpoints
     /// definition rather than showing every control for every kind. The applicable set comes from the shared
     /// <see cref="RunParameterApplicability"/> (the same per-kind rules the engine honors); for a relational
     /// ingestion the backfill window is offered only when the definition declares an incremental date column a window
-    /// can bound. A registered kind's flow adds what its document declares a run may be given
-    /// (<see cref="PipelineRunInputs"/>): its parameters with the values the document gives them, and its run settings.
+    /// can bound, and the key match's threshold of the run's own only when it runs the key match, beside the document's
+    /// threshold (read from its YAML as the engine reads it, <see cref="FlowLoadProfiles"/>). A registered kind's flow adds
+    /// what its document declares a run may be given (<see cref="PipelineRunInputs"/>): its parameters with the values the
+    /// document gives them, and its run settings.
     /// </summary>
     private static async Task<Results<Ok<FlowParametersDto>, ProblemHttpResult>> GetPipelineParametersAsync(
         Guid id, CatalogDbContext db, SqlFlow.Yaml.YamlDocumentLoader documents, CancellationToken ct)
@@ -362,7 +375,10 @@ public static class CatalogEndpoints
             return NotFound("pipeline", id);
         }
 
-        var descriptors = RunParameterApplicability.For(row.Kind, HasIncrementalDateColumn(row.DefinitionJson));
+        var matchKeysThreshold = string.Equals(row.Kind, "ing", StringComparison.OrdinalIgnoreCase)
+            ? FlowLoadProfiles.FromYaml(row.Yaml, documents).MatchKeysThresholdPercent
+            : null;
+        var descriptors = RunParameterApplicability.For(row.Kind, HasIncrementalDateColumn(row.DefinitionJson), matchKeysThreshold);
         var (inputs, problem) = PipelineRunInputs.Describe(documents, row.Kind, row.Yaml, row.RelativePath);
         return TypedResults.Ok(new FlowParametersDto(row.Kind, descriptors, inputs, problem));
     }

@@ -14,6 +14,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { RunStartedByKind, RunStatus, RunSummary } from "../../api/types";
 import { pipelineApi, runApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { activeFilterClass, FilterBar } from "../../components/FilterBar";
 import { FilterCombobox, type FilterOption } from "../../components/FilterCombobox";
 import { FlowKindBadge } from "../../components/FlowKindBadge";
@@ -241,10 +242,11 @@ const compare = (a: number | string, b: number | string) => (a < b ? -1 : a > b 
 // schedule the batches read in cascade (dependency) order, by the earliest wave any of a batch's flows runs at,
 // so a source's copy -> detail flow reads top to bottom and a stray legacy batch cannot wedge itself between two
 // live ones by an alphabetical accident. Full run history lives in the flat view and on the pipeline detail page.
-// The "Run batch" action launches the whole batch (every flow in it, in dependency order) as one run group.
+// The "Run batch" action launches the whole batch (every flow in it, in dependency order) as one run group; without
+// one (a session without the operate scope) the batch's header has no button.
 function makeScheduleGrouping(
   scheduleByPipeline: ScheduleByPipeline,
-  onRunBatch: (repoId: string | null, batch: string) => void,
+  onRunBatch: ((repoId: string | null, batch: string) => void) | null,
 ): TableGrouping<RunSummary> {
   const scheduleOf = (row: RunSummary) => scheduleByPipeline.get(row.pipelineId) ?? UNSCHEDULED;
   // A schedule+batch identity for the cascade-rank map; the NUL delimiter cannot occur in a name, so no pair of
@@ -304,19 +306,21 @@ function makeScheduleGrouping(
           <div className="flex grow flex-wrap items-baseline gap-x-3 gap-y-1" data-testid="batch-group-header">
             <span className="text-[13px] font-medium">Batch: {rows[0].batch}</span>
             <GroupStatsInline rows={rows} />
-            <Button
-              variant="outline"
-              size="xs"
-              className="ml-auto"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRunBatch(rows[0].repoId, rows[0].batch);
-              }}
-              data-testid="run-batch"
-            >
-              <Play />
-              Run batch
-            </Button>
+            {onRunBatch !== null && (
+              <Button
+                variant="outline"
+                size="xs"
+                className="ml-auto"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRunBatch(rows[0].repoId, rows[0].batch);
+                }}
+                data-testid="run-batch"
+              >
+                <Play />
+                Run batch
+              </Button>
+            )}
           </div>
         ),
       },
@@ -344,6 +348,8 @@ export default function RunsPage() {
   const [searchParams] = useSearchParams();
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [batchRun, setBatchRun] = useState<{ repoId: string | null; batch: string } | null>(null);
+  // Starting a run, of one flow or of a whole batch, takes the operate scope; a viewer reads the runs without the buttons.
+  const canOperate = useAuth().hasScope("operate");
   const [status, setStatus] = useLocalStorageState<RunStatus | null>("sqlflow.filters.runs.status", null);
   const [startedBy, setStartedBy] = useLocalStorageState<RunStartedByKind | null>("sqlflow.filters.runs.startedBy", null);
   const [kind, setKind] = useLocalStorageState("sqlflow.filters.runs.kind", "all");
@@ -425,8 +431,11 @@ export default function RunsPage() {
   }, [schedulesQuery.data]);
 
   const grouping = useMemo(
-    () => makeScheduleGrouping(scheduleByPipeline, (repoId, batchName) => setBatchRun({ repoId, batch: batchName })),
-    [scheduleByPipeline],
+    () => makeScheduleGrouping(
+      scheduleByPipeline,
+      canOperate ? (repoId, batchName) => setBatchRun({ repoId, batch: batchName }) : null,
+    ),
+    [scheduleByPipeline, canOperate],
   );
 
   // One run is shown as a row of its own, never folded inside its schedule's group.
@@ -436,12 +445,12 @@ export default function RunsPage() {
     <Page data-testid="page-runs">
       <PageHeader
         title="Runs"
-        actions={(
+        actions={canOperate ? (
           <Button size="sm" onClick={() => setTriggerOpen(true)} data-testid="open-trigger-run">
             <Play />
             Trigger run
           </Button>
-        )}
+        ) : undefined}
       />
 
       <FilterBar>

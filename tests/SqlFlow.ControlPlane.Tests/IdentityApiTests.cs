@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Configuration;
 using SqlFlow.ControlPlane.Security;
 using Xunit;
 
@@ -40,6 +41,130 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
         Assert.True(providers.Bootstrap); // the test factory configures a bootstrap secret
         Assert.False(providers.Entra.Enabled);
         Assert.Null(providers.Entra.ClientId);
+        // Without Entra every local account signs in with its password.
+        Assert.Equal(LocalSignInModes.All, providers.LocalSignIn);
+    }
+
+    [SkippableFact]
+    public async Task PasswordSignIn_IsTheBreakGlassAccountsAlone_AndNoOtherAccountIsGivenAPassword()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var prefix = $"glass-{Guid.NewGuid():N}";
+        var glass = $"{prefix}-admin";
+        var other = $"{prefix}-operator";
+        const string glassPassword = "the-break-glass-password-1";
+        const string otherPassword = "an-operator-password-123";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, glass, glassPassword, RoleNames.Admin);
+            await SeedLocalUserAsync(cs, other, otherPassword, RoleNames.Operator);
+            await using var factory = new ControlPlaneAppFactory().WithCatalog(cs)
+                .WithSetting("ControlPlane:Auth:LocalSignIn", "breakGlass")
+                .WithSetting("ControlPlane:Bootstrap:AdminUsername", glass)
+                .WithSetting("ControlPlane:Bootstrap:AdminPasswordReference", glassPassword);
+            using var client = factory.CreateClient();
+
+            var providers = await client.GetFromJsonAsync<AuthProvidersDto>(new Uri("/api/v1/auth/providers", UriKind.Relative));
+            Assert.Equal(LocalSignInModes.BreakGlass, providers!.LocalSignIn);
+
+            // Another local account is refused with the reason once its password is proved, and a wrong password says the
+            // same about where everyone signs in, whoever is named.
+            using (var refused = await client.PostAsJsonAsync(new Uri("/api/v1/auth/login", UriKind.Relative), new LoginRequest(other, otherPassword)))
+            {
+                Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+                var problem = await refused.Content.ReadAsStringAsync();
+                Assert.Contains("Sign in with Microsoft", problem, StringComparison.Ordinal);
+                Assert.Contains("break-glass account only", problem, StringComparison.Ordinal);
+            }
+
+            using (var wrong = await client.PostAsJsonAsync(new Uri("/api/v1/auth/login", UriKind.Relative), new LoginRequest(other, "not-the-password-at-all")))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+                Assert.Contains("break-glass account only", await wrong.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            // The break-glass account signs in, whatever the casing of its name.
+            var session = await WaitForLoginAsync(client, glass.ToUpperInvariant(), glassPassword);
+            Assert.Equal(RoleNames.Admin, session.Role);
+
+            // No account is created with a password, and only the break-glass account is given one.
+            using (var create = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/users",
+                new CreateUserRequest($"{prefix}-new", "a-perfectly-long-password", RoleNames.Viewer, null, null)))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, create.StatusCode);
+                Assert.Contains("Password sign-in is break-glass only", await create.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            await using var db = CatalogDatabase.Create(cs);
+            var otherId = (await UserStore.FindByUsernameAsync(db, other))!.Id;
+            var glassId = (await UserStore.FindByUsernameAsync(db, glass))!.Id;
+            using (var otherReset = await SendAsync(client, session.AccessToken, HttpMethod.Post, $"/api/v1/users/{otherId}/password",
+                new SetPasswordRequest("another-long-password-1")))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, otherReset.StatusCode);
+            }
+
+            using var glassReset = await SendAsync(client, session.AccessToken, HttpMethod.Post, $"/api/v1/users/{glassId}/password",
+                new SetPasswordRequest(glassPassword));
+            Assert.Equal(HttpStatusCode.OK, glassReset.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, prefix);
+        }
+    }
+
+    [SkippableFact]
+    public async Task PasswordSignIn_StaysEveryLocalAccountsWithEntraOn_WhenTheSettingSaysAll()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"glass-all-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Viewer);
+            var inner = new ControlPlaneAppFactory().WithCatalog(cs).WithSetting("ControlPlane:Auth:LocalSignIn", "all");
+            using var factory = EntraEnabledFactory(inner, new FakeTokenValidator(_ => null));
+            using var client = factory.CreateClient();
+
+            var providers = await client.GetFromJsonAsync<AuthProvidersDto>(new Uri("/api/v1/auth/providers", UriKind.Relative));
+            Assert.True(providers!.Entra.Enabled);
+            Assert.Equal(LocalSignInModes.All, providers.LocalSignIn);
+            Assert.Equal(RoleNames.Viewer, (await WaitForLoginAsync(client, username, password)).Role);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task PasswordSignIn_IsBreakGlassOnly_ByDefault_WhileEntraIsOn()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"glass-default-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Viewer);
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(_ => null));
+            using var client = factory.CreateClient();
+
+            var providers = await client.GetFromJsonAsync<AuthProvidersDto>(new Uri("/api/v1/auth/providers", UriKind.Relative));
+            Assert.Equal(LocalSignInModes.BreakGlass, providers!.LocalSignIn);
+            using var refused = await client.PostAsJsonAsync(new Uri("/api/v1/auth/login", UriKind.Relative), new LoginRequest(username, password));
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
     }
 
     [Fact]
@@ -273,6 +398,98 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
     }
 
     [SkippableFact]
+    public async Task Exchange_GivesTheRoleTheAppRolesMapTo_AtEverySignIn()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var objectId = Guid.NewGuid().ToString("N");
+        var username = $"sso-roles-{Guid.NewGuid():N}@example.test";
+        IReadOnlyList<string> appRoles = ["SqlFlow.Operator"];
+
+        try
+        {
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(token =>
+                token == "valid-entra-token" ? new ExternalUserProfile(objectId, username, null, null, appRoles) : null));
+            using var client = factory.CreateClient();
+
+            // The first sign-in provisions the operator the app role names.
+            var operatorSession = await ExchangeAsync(client);
+            Assert.Equal(RoleNames.Operator, operatorSession.Role);
+            Assert.Contains("operate", operatorSession.Scopes);
+            Assert.Equal(UserProviders.Entra, operatorSession.Provider);
+
+            // Entra assigns more app roles: the highest mapped one wins at the next sign-in.
+            appRoles = ["SqlFlow.Viewer", "SqlFlow.Admin"];
+            Assert.Equal(RoleNames.Admin, (await ExchangeAsync(client)).Role);
+
+            // Entra takes them all away: the user holds the default role.
+            appRoles = [];
+            var viewerSession = await ExchangeAsync(client);
+            Assert.Equal(RoleNames.Viewer, viewerSession.Role);
+            Assert.DoesNotContain("operate", viewerSession.Scopes);
+
+            await using var db = CatalogDatabase.Create(cs);
+            Assert.Equal(RoleNames.Viewer, (await db.Users.AsNoTracking().SingleAsync(u => u.ExternalObjectId == objectId)).Role);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task Renew_OfAnEntraSession_TakesTheRoleAFreshIdTokenMapsTo_AndRefusesAnotherAccountsToken()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var objectId = Guid.NewGuid().ToString("N");
+        var username = $"sso-renew-{Guid.NewGuid():N}@example.test";
+
+        try
+        {
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(token => token switch
+            {
+                "valid-entra-token" => new ExternalUserProfile(objectId, username, null, null, ["SqlFlow.Viewer"]),
+                "promoted" => new ExternalUserProfile(objectId, username, null, null, ["SqlFlow.Operator"]),
+                "someone-else" => new ExternalUserProfile(Guid.NewGuid().ToString("N"), "other@example.test", null, null, ["SqlFlow.Admin"]),
+                _ => null,
+            }));
+            using var client = factory.CreateClient();
+            var session = await ExchangeAsync(client);
+            Assert.Equal(RoleNames.Viewer, session.Role);
+
+            // Without a token the roll keeps the role the last sign-in gave.
+            using (var plain = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, plain.StatusCode);
+                Assert.Equal(RoleNames.Viewer, (await plain.Content.ReadFromJsonAsync<SessionResponse>())!.Role);
+            }
+
+            // Another account's token, or one that does not validate, refuses the roll.
+            using (var foreign = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("someone-else")))
+            {
+                Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
+            }
+
+            using (var invalid = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("garbage")))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+            }
+
+            // A fresh token of the same account: the roll takes the role Entra gives now.
+            using var promoted = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("promoted"));
+            Assert.Equal(HttpStatusCode.OK, promoted.StatusCode);
+            var renewed = await promoted.Content.ReadFromJsonAsync<SessionResponse>();
+            Assert.Equal(RoleNames.Operator, renewed!.Role);
+            Assert.Contains("operate", renewed.Scopes);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
     public async Task Renew_RollsALiveSessionOntoAFreshToken_ThatOpensTheSameSurface()
     {
         var cs = CatalogTestDb.Require();
@@ -336,6 +553,80 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
             // session would outlive the authority behind it.
             using var response = await SendAsync(client, session.AccessToken, HttpMethod.Post, "/api/v1/auth/renew", null);
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task ASession_OfAnAccountDeactivatedSinceSignIn_IsRefusedAtItsNextRequest()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"session-off-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Operator);
+            using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
+            using var client = factory.CreateClient();
+            var session = await WaitForLoginAsync(client, username, password);
+            using (var before = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+            }
+
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var user = await UserStore.FindByUsernameAsync(db, username);
+                Assert.Equal(UserMutation.Applied, await UserStore.SetActiveAsync(db, user!.Id, active: false, DateTime.UtcNow));
+            }
+
+            // Not at the session's next renewal, up to AccessTokenMinutes later: at its next request.
+            using var after = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null);
+            Assert.Equal(HttpStatusCode.Unauthorized, after.StatusCode);
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
+    public async Task ASession_OfAnAccountDemotedSinceSignIn_LosesTheScopesItsNewRoleLacks()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var username = $"session-down-{Guid.NewGuid():N}";
+        const string password = "a-long-test-password-1234";
+
+        try
+        {
+            await SeedLocalUserAsync(cs, username, password, RoleNames.Operator);
+            using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
+            using var client = factory.CreateClient();
+            var session = await WaitForLoginAsync(client, username, password);
+            using (var before = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null))
+            {
+                var identity = await before.Content.ReadFromJsonAsync<IdentityDto>();
+                Assert.Contains("operate", identity!.Scopes);
+                Assert.Equal(RoleNames.Operator, identity.Role);
+            }
+
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var user = await UserStore.FindByUsernameAsync(db, username);
+                Assert.Equal(UserMutation.Applied, await UserStore.SetRoleAsync(db, user!.Id, RoleNames.Viewer, DateTime.UtcNow));
+            }
+
+            using var after = await SendAsync(client, session.AccessToken, HttpMethod.Get, "/api/v1/me", null);
+            Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+            var demoted = await after.Content.ReadFromJsonAsync<IdentityDto>();
+            Assert.Equal(["read"], demoted!.Scopes);
+            Assert.Equal(RoleNames.Viewer, demoted.Role);
         }
         finally
         {
@@ -447,6 +738,12 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
                 new SetPasswordRequest("a-perfectly-long-password"));
             Assert.Equal(HttpStatusCode.Conflict, ssoReset.StatusCode);
 
+            // So is a role change: an SSO user's role is the app role Entra assigns them.
+            using var ssoRole = await SendAsync(client, token, HttpMethod.Post, $"/api/v1/users/{ssoId}/role",
+                new SetRoleRequest(RoleNames.Admin));
+            Assert.Equal(HttpStatusCode.Conflict, ssoRole.StatusCode);
+            Assert.Contains("Role comes from Microsoft Entra ID", await ssoRole.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
             // The list surface pages and filters.
             using var list = new HttpRequestMessage(HttpMethod.Get,
                 new Uri($"/api/v1/users?username={prefix}", UriKind.Relative));
@@ -516,8 +813,10 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
     // ---- Helpers --------------------------------------------------------------------------------------------------
 
     private static WebApplicationFactoryDerived EntraEnabledFactory(string cs, IExternalTokenValidator validator)
+        => EntraEnabledFactory(new ControlPlaneAppFactory().WithCatalog(cs), validator);
+
+    private static WebApplicationFactoryDerived EntraEnabledFactory(ControlPlaneAppFactory inner, IExternalTokenValidator validator)
     {
-        var inner = new ControlPlaneAppFactory().WithCatalog(cs);
         var host = inner.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("ControlPlane:AzureAd:Enabled", "true");
@@ -621,6 +920,16 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
         }
 
         return await client.SendAsync(request);
+    }
+
+    private static async Task<SessionResponse> ExchangeAsync(HttpClient client)
+    {
+        using var response = await client.PostAsJsonAsync(
+            new Uri("/api/v1/auth/exchange", UriKind.Relative), new ExchangeRequest("valid-entra-token"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var session = await response.Content.ReadFromJsonAsync<SessionResponse>();
+        Assert.NotNull(session);
+        return session;
     }
 
     private static async Task CleanupUsersAsync(string cs, string prefix)

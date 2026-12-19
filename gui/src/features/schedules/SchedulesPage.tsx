@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { parseUtc } from "../../lib/time";
 import { isApiError } from "../../api/client";
 import { pipelineApi, repoApi, scheduleApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { RunGroupCounts, RunStatus, Schedule } from "../../api/types";
 import { ComboBoxField } from "../../components/ComboBoxField";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -450,6 +451,9 @@ export default function SchedulesPage() {
   // behind it rather than sending an operator to the repo to find out why a schedule fires when it does.
   const [definitionTarget, setDefinitionTarget] = useState<Schedule | null>(null);
   const [valuesTarget, setValuesTarget] = useState<Schedule | null>(null);
+  // Firing, pausing, resuming, deleting and creating a schedule take the operate scope; a viewer reads the schedules and
+  // opens a fire's preview without them.
+  const canOperate = useAuth().hasScope("operate");
   // Free-text search over the schedule name, remembered like every other list filter. An estate runs hundreds of
   // schedules, so typing a fragment of the name is the only practical way to reach one.
   const [searchInput, setSearchInput] = useLocalStorageState(SEARCH_KEY, "");
@@ -734,6 +738,7 @@ export default function SchedulesPage() {
         const pausePending = pauseResume.isPending && pauseResume.variables?.id === row.id;
         return (
           <div className="flex items-center justify-end gap-0.5">
+            {canOperate && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -752,6 +757,7 @@ export default function SchedulesPage() {
               </TooltipTrigger>
               <TooltipContent>Run now (preview the waves, then start)</TooltipContent>
             </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -769,7 +775,7 @@ export default function SchedulesPage() {
               </TooltipTrigger>
               <TooltipContent>View the YAML that defines this schedule</TooltipContent>
             </Tooltip>
-            {row.paused ? (
+            {!canOperate ? null : row.paused ? (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -808,6 +814,7 @@ export default function SchedulesPage() {
                 <TooltipContent>Pause schedule</TooltipContent>
               </Tooltip>
             )}
+            {canOperate && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -826,6 +833,7 @@ export default function SchedulesPage() {
               </TooltipTrigger>
               <TooltipContent>Delete schedule</TooltipContent>
             </Tooltip>
+            )}
           </div>
         );
       },
@@ -844,10 +852,12 @@ export default function SchedulesPage() {
                 Timeline
               </RouterLink>
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="open-create-schedule">
-              <Plus />
-              Create schedule
-            </Button>
+            {canOperate && (
+              <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="open-create-schedule">
+                <Plus />
+                Create schedule
+              </Button>
+            )}
           </>
         )}
       />

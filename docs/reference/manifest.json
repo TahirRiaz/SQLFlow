@@ -588,6 +588,55 @@
       ]
     },
     {
+      "id": "concept-access-audit",
+      "corpus": "reference",
+      "path": "concepts/access-audit.md",
+      "title": "Access audit: who signed in, from where, and who changed whose access",
+      "type": "concept",
+      "summary": "Sign-ins and refusals, tokens, device approvals, user changes and configured credentials, each kept as one event admins read, removed after 400 days by default.",
+      "keywords": [
+        "access audit",
+        "audit trail",
+        "audit log",
+        "sign-in history",
+        "failed sign-in",
+        "lockout",
+        "token created",
+        "token revoked",
+        "device approved",
+        "role changed",
+        "user deleted",
+        "AccessAuditEvent",
+        "AccessAuditStore",
+        "ControlPlane:AccessAudit:RetentionDays"
+      ],
+      "related": [
+        "concept-authentication-and-identity",
+        "concept-maintenance",
+        "concept-control-plane",
+        "concept-external-triggers"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Catalog/CatalogEntities.cs",
+        "src/SqlFlow.Catalog/CatalogDbContext.cs",
+        "src/SqlFlow.Catalog/AccessAuditStore.cs",
+        "src/SqlFlow.Catalog/Migrations/20261211112616_AccessAudit.cs",
+        "src/SqlFlow.ControlPlane/Security/AccessAudit.cs",
+        "src/SqlFlow.ControlPlane/Api/AccessAuditEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/AuthEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/MeEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/UserEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ExternalTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs",
+        "src/SqlFlow.ControlPlane/Maintenance/MaintenanceRunner.cs",
+        "src/SqlFlow.ControlPlane/Maintenance/CatalogStorageContributor.cs",
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "gui/src/features/access-audit/AccessAuditPage.tsx",
+        "gui/src/features/access-audit/accessAudit.ts",
+        "gui/src/layout/nav.ts"
+      ]
+    },
+    {
       "id": "concept-architecture-and-execution",
       "corpus": "reference",
       "path": "concepts/architecture-and-execution.md",
@@ -641,7 +690,9 @@
         "device grant",
         "session renewal",
         "assistant token",
-        "delegation"
+        "delegation",
+        "mcp surface marker",
+        "destructive operation"
       ],
       "related": [
         "concept-control-plane",
@@ -656,6 +707,7 @@
         "src/SqlFlow.ControlPlane/Security/AssistantDelegation.cs",
         "src/SqlFlow.ControlPlane/Security/NodeCredential.cs",
         "src/SqlFlow.ControlPlane/Api/AssistantScope.cs",
+        "src/SqlFlow.ControlPlane/Security/DestructiveOperations.cs",
         "src/SqlFlow.ControlPlane/Security/DeviceCodeStore.cs",
         "src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs",
         "src/SqlFlow.ControlPlane/Api/MeEndpoints.cs",
@@ -665,6 +717,7 @@
         "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
         "src/SqlFlow.ControlPlane/Program.cs",
         "src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs",
+        "src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs",
         "src/SqlFlow.Catalog/UserStore.cs",
         "src/SqlFlow.Catalog/CatalogEntities.cs",
         "src/SqlFlow.ControlPlane/Security/ExternalTriggerCredential.cs",
@@ -920,6 +973,8 @@
         "src/SqlFlow.Execution/DocumentExecutor.cs",
         "src/SqlFlow.Core/Secrets/EnvSecretProvider.cs",
         "src/SqlFlow.Core/Secrets/SecretHygiene.cs",
+        "src/SqlFlow.Core/Secrets/RedactionScope.cs",
+        "src/SqlFlow.Catalog/RedactedFailure.cs",
         "src/SqlFlow.Core/Secrets/LocalEnvFile.cs",
         "src/SqlFlow.Core/Engine/FlowRunner.cs",
         "src/SqlFlow.Azure/AzureAuth.cs",
@@ -975,8 +1030,13 @@
         "src/SqlFlow.ControlPlane/Api/EnvironmentEndpoints.cs",
         "src/SqlFlow.ControlPlane/Configuration/EnvironmentsOptions.cs",
         "src/SqlFlow.ControlPlane/Program.cs",
+        "src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs",
         "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
         "src/SqlFlow.ControlPlane/Infrastructure/CatalogConnectionProvider.cs",
+        "src/SqlFlow.ControlPlane/Infrastructure/GlobalExceptionHandler.cs",
+        "src/SqlFlow.ControlPlane/Infrastructure/SecurityHeadersMiddleware.cs",
+        "src/SqlFlow.ControlPlane/Security/DeviceApprovalPage.cs",
+        "src/SqlFlow.Catalog/RedactedFailure.cs",
         "src/SqlFlow.ControlPlane/Infrastructure/FixedWindowLimiter.cs",
         "src/SqlFlow.ControlPlane/Infrastructure/RateLimitRejection.cs",
         "gui/src/api/rateLimit.ts",
@@ -1010,7 +1070,8 @@
         "src/SqlFlow.ControlPlane/Dispatch/DispatchService.cs",
         "src/SqlFlow.ControlPlane/Dispatch/NodeProtocolEndpoints.cs",
         "src/SqlFlow.ControlPlane/Dispatch/DispatchEndpoints.cs",
-        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs"
+        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs",
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs"
       ]
     },
     {
@@ -1172,7 +1233,9 @@
         ".sqlflow/env",
         "precedence",
         "sqlflow_azure_auth",
-        "secrets"
+        "secrets",
+        "sqlflow_acquire_private_networks",
+        "ssrf"
       ],
       "related": [
         "concept-connections-and-secrets",
@@ -1193,7 +1256,10 @@
         "Dockerfile.worker",
         "deploy/docker/worker-entrypoint.sh",
         "deploy/compose/docker-compose.yml",
-        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs"
+        "src/SqlFlow.SourceControl/GitHub/GitHubAppEnvironment.cs",
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs",
+        "src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs"
       ]
     },
     {
@@ -2377,6 +2443,9 @@
         "src/SqlFlow.Acquire/Runtime/AuthResolver.cs",
         "src/SqlFlow.Acquire/Runtime/RetryPolicy.cs",
         "src/SqlFlow.Acquire/Runtime/UrlGuard.cs",
+        "src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpExecutor.cs",
         "src/SqlFlow.Acquire/Runtime/TemplateEngine.cs"
       ]
     },
@@ -2739,6 +2808,56 @@
         "src/SqlFlow.SqlServer/Schema/MatchKeyGenerator.cs",
         "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
         "src/SqlFlow.SqlServer/Schema/HashKey.cs"
+      ]
+    },
+    {
+      "id": "flow-ing-match-keys-threshold",
+      "corpus": "reference",
+      "path": "flow/ing-match-keys-threshold.md",
+      "title": "The key match's threshold: a withheld action, the note it leaves on the target, a run's own threshold, and approving what it held",
+      "type": "flow-reference",
+      "summary": "A key match withheld above matchKeys.thresholdPercent: the share it weighs, the run warning, run.json's matchKeys, the note on the target, a run's own thresh...",
+      "keywords": [
+        "thresholdPercent",
+        "matchKeysThresholdPercent",
+        "matchKeysThresholdRows",
+        "match-keys-threshold",
+        "match-keys-threshold-rows",
+        "approve key match",
+        "approve withheld rows",
+        "key-match-approval",
+        "bulk removal",
+        "key match threshold",
+        "action skipped",
+        "withheld",
+        "mass delete",
+        "mass key disappearance",
+        "deleted marks incomplete",
+        "SqlFlow_MatchKeysWithheld",
+        "extended property",
+        "warningCount",
+        "run settings"
+      ],
+      "yamlPath": "matchKeys.thresholdPercent (flowType: ing)",
+      "related": [
+        "flow-ing-load",
+        "concept-upsert-and-change-detection",
+        "concept-run-inputs",
+        "concept-control-plane"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs",
+        "src/SqlFlow.SqlServer/Schema/MatchKeyGenerator.cs",
+        "src/SqlFlow.Core/Ingestion/MatchKeyOutcome.cs",
+        "src/SqlFlow.Core/Runs/RunParameters.cs",
+        "src/SqlFlow.Core/Runs/RunParameterApplicability.cs",
+        "src/SqlFlow.Catalog/FlowLoadProfiles.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/KeyMatchApprovalEndpoints.cs",
+        "src/SqlFlow.Cli/Program.cs",
+        "gui/src/features/runs/TriggerRunDialog.tsx",
+        "gui/src/features/runs/KeyMatchApprovalDialog.tsx",
+        "gui/src/features/runs/keyMatch.ts"
       ]
     },
     {
@@ -4154,6 +4273,7 @@
         "src/SqlFlow.SourceControl/GitHub/GitHubAppPrivateKey.cs",
         "src/SqlFlow.SourceControl/GitHub/GitHubAppSecretProvider.cs",
         "src/SqlFlow.Node/GitMaterializer.cs",
+        "src/SqlFlow.SourceControl/GitCredentialHosts.cs",
         "src/SqlFlow.ControlPlane/Api/RepoSourceEndpoints.cs",
         "src/SqlFlow.Execution/SqlFlowEngineServices.cs",
         "gui/src/features/repos/GitCredentialsSheet.tsx"
@@ -4275,6 +4395,50 @@
         "gui/src/features/lineage/LineageNodeCard.tsx",
         "gui/unit/lineageGraph.test.ts",
         "src/SqlFlow.ControlPlane/Api/LineageEndpoints.cs"
+      ]
+    },
+    {
+      "id": "guide-mcp-diagrams",
+      "corpus": "reference",
+      "path": "guides/mcp-diagrams.md",
+      "title": "Diagrams from the MCP server: render_diagram draws the Mermaid a model writes",
+      "type": "guide",
+      "summary": "render_diagram, the MCP tool a model draws with. It writes Mermaid, merman draws it as SVG in the GUI's palette, and the client shows the picture.",
+      "keywords": [
+        "diagram",
+        "render_diagram",
+        "mermaid",
+        "merman",
+        "svg",
+        "flowchart",
+        "sequence diagram",
+        "mcp apps",
+        "ui resource",
+        "view",
+        "picture",
+        "chart",
+        "dark theme",
+        "zoom",
+        "pan",
+        "full screen",
+        "keep_direction"
+      ],
+      "related": [
+        "guide-chat-assistant",
+        "guide-slack-assistant"
+      ],
+      "sourceRefs": [
+        "tools/sqlflow-mcp/src/diagram.rs",
+        "tools/sqlflow-mcp/src/diagram_view.html",
+        "tools/sqlflow-mcp/src/diagram_theme.json",
+        "tools/sqlflow-mcp/src/server.rs",
+        "tools/sqlflow-mcp/src/config.rs",
+        "tools/sqlflow-mcp/src/control_plane.rs",
+        "src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs",
+        "src/SqlFlow.Assistant/AssistantSettings.cs",
+        "gui/src/features/chat/DiagramEmbed.tsx",
+        "gui/src/features/chat/DiagramCanvas.tsx",
+        "gui/src/features/chat/diagramView.ts"
       ]
     },
     {
@@ -4722,6 +4886,40 @@
       ]
     },
     {
+      "id": "wiki-ai-clients-start-nothing-destructive",
+      "corpus": "wiki",
+      "path": "decisions/ai-clients-start-nothing-destructive.md",
+      "title": "An AI client starts nothing that destroys what earlier runs wrote, and a schedule still fires for it",
+      "type": "decision",
+      "summary": "Why the MCP server marks every call, why a marked call is refused a destructive run or route, and why a schedule's fire is never refused.",
+      "keywords": [
+        "ai client",
+        "prompt injection",
+        "surface marker",
+        "X-SqlFlow-Surface",
+        "destructive operation",
+        "FlowKindOperation.Destructive",
+        "run_schedule",
+        "why schedules are not fenced",
+        "rejected alternatives"
+      ],
+      "related": [
+        "wiki-the-mcp-server-is-the-assistants-one-definition",
+        "wiki-roles-from-entra-app-roles"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.Core/Runs/FlowKindOperation.cs",
+        "src/SqlFlow.ControlPlane/Security/DestructiveOperations.cs",
+        "src/SqlFlow.ControlPlane/Security/AssistantDelegation.cs",
+        "src/SqlFlow.ControlPlane/Api/AssistantScope.cs",
+        "src/SqlFlow.ControlPlane/Api/RunTriggerEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/ScheduleEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Background/ScheduleFire.cs",
+        "tools/sqlflow-mcp/src/control_plane.rs",
+        "tools/sqlflow-mcp/src/server.rs"
+      ]
+    },
+    {
       "id": "wiki-ai-contexts-are-files-an-admin-approves",
       "corpus": "wiki",
       "path": "decisions/ai-contexts-are-files-an-admin-approves.md",
@@ -4873,6 +5071,8 @@
         "src/SqlFlow.Acquire/Runtime/RetryPolicy.cs",
         "src/SqlFlow.Acquire/Runtime/RateLimiter.cs",
         "src/SqlFlow.Acquire/Runtime/UrlGuard.cs",
+        "src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs",
+        "src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs",
         "src/SqlFlow.Acquire/Runtime/HttpExecutor.cs",
         "src/SqlFlow.Acquire/Runtime/HeaderRedaction.cs"
       ]
@@ -5064,6 +5264,46 @@
       ]
     },
     {
+      "id": "wiki-diagrams-drawn-from-mermaid",
+      "corpus": "wiki",
+      "path": "decisions/diagrams-drawn-from-mermaid.md",
+      "title": "A diagram is drawn by the MCP server from Mermaid the model writes",
+      "type": "decision",
+      "summary": "Why render_diagram draws Mermaid with merman, how its SVG reaches a client (a view's content, a file, or the chat's stored diagram), and what was rejected.",
+      "keywords": [
+        "render_diagram",
+        "diagram",
+        "mermaid",
+        "merman",
+        "svg",
+        "mcp apps",
+        "structuredContent",
+        "ui resource",
+        "mermaid-rs-renderer",
+        "dark theme",
+        "chat diagram",
+        "diagram block",
+        "zoom",
+        "pan",
+        "keep_direction"
+      ],
+      "related": [
+        "wiki-the-mcp-server-is-the-assistants-one-definition"
+      ],
+      "sourceRefs": [
+        "tools/sqlflow-mcp/src/diagram.rs",
+        "tools/sqlflow-mcp/src/diagram_view.html",
+        "tools/sqlflow-mcp/src/diagram_theme.json",
+        "tools/sqlflow-mcp/src/server.rs",
+        "tools/sqlflow-mcp/Cargo.toml",
+        "Dockerfile.mcp",
+        "src/SqlFlow.ControlPlane/Api/ChatEndpoints.cs",
+        "gui/src/features/chat/DiagramEmbed.tsx",
+        "gui/src/features/chat/DiagramCanvas.tsx",
+        "gui/src/features/chat/diagramView.ts"
+      ]
+    },
+    {
       "id": "wiki-dispatch-in-control-plane",
       "corpus": "wiki",
       "path": "decisions/dispatch-in-control-plane.md",
@@ -5099,6 +5339,39 @@
         "src/SqlFlow.Node/NodeTraceFeed.cs",
         "src/SqlFlow.ControlPlane/Dispatch/NodeProtocolEndpoints.cs",
         "src/SqlFlow.ControlPlane/Dispatch/DispatchService.cs"
+      ]
+    },
+    {
+      "id": "wiki-dotnet-10",
+      "corpus": "wiki",
+      "path": "decisions/dotnet-10.md",
+      "title": "SQLFlow runs on .NET 10, the long-term support release, and keeps what .NET 9 did where the new defaults differ",
+      "type": "decision",
+      "summary": "Why SQLFlow moved to .NET 10, why the SDK rolls forward within 10.0 only, and which .NET 10 defaults it overrides to keep running as it did.",
+      "keywords": [
+        "dotnet 10",
+        "net10.0",
+        "long-term support",
+        "global.json rollForward",
+        "ef core 10",
+        "parameterized collections",
+        "openjson",
+        "2100 parameters",
+        "ipnetwork",
+        "ubuntu 24.04 images"
+      ],
+      "related": [],
+      "sourceRefs": [
+        "Directory.Build.props",
+        "Directory.Packages.props",
+        "global.json",
+        "src/SqlFlow.Catalog/CatalogDatabase.cs",
+        "src/SqlFlow.Catalog/RunQueueStore.cs",
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs",
+        "Dockerfile",
+        "Dockerfile.worker",
+        "Dockerfile.pbix-extractor"
       ]
     },
     {
@@ -5298,6 +5571,33 @@
       "sourceRefs": []
     },
     {
+      "id": "wiki-password-sign-in-is-break-glass-with-entra",
+      "corpus": "wiki",
+      "path": "decisions/password-sign-in-is-break-glass-with-entra.md",
+      "title": "While Entra signs people in, password sign-in is the break-glass account's alone",
+      "type": "decision",
+      "summary": "Why a password signs in only the initial admin while Entra single sign-on is on, why that is the default, and why a refusal comes after the password check.",
+      "keywords": [
+        "break-glass",
+        "password sign-in",
+        "local accounts",
+        "Auth:LocalSignIn",
+        "entra single sign-on",
+        "initial admin",
+        "why default on",
+        "rejected alternatives"
+      ],
+      "related": [
+        "wiki-roles-from-entra-app-roles"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "src/SqlFlow.ControlPlane/Api/AuthEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/UserEndpoints.cs",
+        "gui/src/auth/LoginPage.tsx"
+      ]
+    },
+    {
       "id": "wiki-pattern-catalog",
       "corpus": "wiki",
       "path": "maps/pattern-catalog.md",
@@ -5410,7 +5710,8 @@
       ],
       "related": [
         "wiki-powerbi-model-entity-resolution",
-        "wiki-semantic-layer-is-the-allow-list"
+        "wiki-semantic-layer-is-the-allow-list",
+        "wiki-dotnet-10"
       ],
       "sourceRefs": [
         "src/SqlFlow.Lineage/Collection/ReportSpecs.cs",
@@ -5865,6 +6166,42 @@
       ]
     },
     {
+      "id": "wiki-roles-from-entra-app-roles",
+      "corpus": "wiki",
+      "path": "decisions/roles-from-entra-app-roles.md",
+      "title": "Each role reaches what its scopes allow, and an Entra user's role is the app role Entra assigns them",
+      "type": "decision",
+      "summary": "Why every policy now checks its scope, why an Entra user's role comes from the roles claim at each sign-in, and why no mapped role means viewer.",
+      "keywords": [
+        "entra app roles",
+        "roles claim",
+        "role mapping",
+        "scopes",
+        "viewer read-only",
+        "why not edit roles in the product",
+        "operator by default",
+        "least privilege",
+        "repository sources admin",
+        "rejected alternatives"
+      ],
+      "related": [
+        "wiki-password-sign-in-is-break-glass-with-entra",
+        "wiki-sessions-and-tokens-follow-their-account",
+        "wiki-ai-clients-start-nothing-destructive"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "src/SqlFlow.ControlPlane/Api/AuthEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Api/UserEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Security/ScopeAuthorization.cs",
+        "src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs",
+        "src/SqlFlow.ControlPlane/Api/RepoSourceEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Background/BootstrapProvisioningService.cs",
+        "src/SqlFlow.Catalog/UserStore.cs",
+        "gui/src/auth/AuthContext.tsx"
+      ]
+    },
+    {
       "id": "wiki-schema-registration-flows",
       "corpus": "wiki",
       "path": "decisions/schema-registration-flows.md",
@@ -5939,6 +6276,37 @@
         "src/SqlFlow.ControlPlane/Api/SemanticExampleAdminEndpoints.cs",
         "src/SqlFlow.Catalog/Migrations/20260915192213_MoveQuestionExamplesIntoSemanticLayer.cs",
         "src/SqlFlow.Lineage/Graph/LineageGraphBuilder.cs"
+      ]
+    },
+    {
+      "id": "wiki-sessions-and-tokens-follow-their-account",
+      "corpus": "wiki",
+      "path": "decisions/sessions-and-tokens-follow-their-account.md",
+      "title": "A session acts with its account as it stands at every request, and a personal access token lives at most a year",
+      "type": "decision",
+      "summary": "Why a session token is held to its account at every request as a personal access token is, and why a token's life is bounded by a setting.",
+      "keywords": [
+        "session token",
+        "personal access token",
+        "deactivation",
+        "demotion",
+        "revocation window",
+        "MaxTokenDays",
+        "token expiry",
+        "no expiry",
+        "SessionAccountValidation"
+      ],
+      "related": [
+        "wiki-roles-from-entra-app-roles"
+      ],
+      "sourceRefs": [
+        "src/SqlFlow.ControlPlane/Security/SessionAccountValidation.cs",
+        "src/SqlFlow.ControlPlane/Security/PersonalAccessTokenHandler.cs",
+        "src/SqlFlow.ControlPlane/Hosting/ControlPlaneHost.cs",
+        "src/SqlFlow.Catalog/UserStore.cs",
+        "src/SqlFlow.ControlPlane/Api/MeEndpoints.cs",
+        "src/SqlFlow.ControlPlane/Configuration/ControlPlaneOptions.cs",
+        "gui/src/features/tokens/tokenExpiry.ts"
       ]
     },
     {
@@ -6039,7 +6407,9 @@
       "related": [
         "wiki-external-triggers-prove-and-request",
         "wiki-assistant-tool-sets-by-question",
-        "wiki-semantic-layer-is-the-allow-list"
+        "wiki-semantic-layer-is-the-allow-list",
+        "wiki-diagrams-drawn-from-mermaid",
+        "wiki-ai-clients-start-nothing-destructive"
       ],
       "sourceRefs": [
         "tools/sqlflow-mcp/src/modes.rs",

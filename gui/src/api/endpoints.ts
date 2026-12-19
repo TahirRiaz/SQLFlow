@@ -3,9 +3,10 @@
 
 import { del, get, getAnonymous, getText, post, postAnonymous, postBinary, put, streamSse, type QueryParams, type SseFrame } from "./client";
 import type {
+  KeyMatchApprovalAccepted, KeyMatchApprovalPlan, KeyMatchApprovalRequest,
   RunExplained, RunParameterValues, RunValue, ScheduleParameters,
-  AccessToken, AllSearchResult, Attention, AuthProviders,
-  ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatMessage, ChatTranscription,
+  AccessAuditEvent, AccessToken, AllSearchResult, Attention, AuthProviders,
+  ChatAskRequest, ChatCapabilities, ChatConversation, ChatConversationsPurged, ChatDiagram, ChatMessage, ChatTranscription,
   ColumnHit, ComputeTask, ComputeTaskAccepted, ComputeTaskRequest,
   DataStream, DataStreams, DispatchSnapshot, EstateEnvironments, FlowActivity, FlowFires,
   ComputeTaskSummary, CreateAccessTokenRequest, CreateNotificationSubscriptionRequest, CreateScheduleRequest, CreatedAccessToken,
@@ -53,8 +54,9 @@ export const authApi = {
     postAnonymous<TokenResponse>("/api/v1/auth/token", { secret, subject: null, scopes }),
   /** Trade the live session token for a fresh one; authenticated by the token it replaces. AuthContext drives this
    * on a timer so a working session never lapses under the user. Answers 401/403 once the session may no longer
-   * roll (past the absolute cap, account deactivated, or a credential that does not renew at all). */
-  renew: () => post<SessionResponse>("/api/v1/auth/renew"),
+   * roll (past the absolute cap, account deactivated, or a credential that does not renew at all). An Entra session
+   * passes a fresh Entra ID token of its account, so the roll takes the role its app roles map to now. */
+  renew: (idToken?: string) => post<SessionResponse>("/api/v1/auth/renew", idToken === undefined ? undefined : { idToken }),
   /** Bind a pending device sign-in to this session: the client that shows the code signs in as this person. */
   approveDevice: (userCode: string) => post<void>("/api/v1/auth/device/approve", { userCode }),
   denyDevice: (userCode: string) => post<void>("/api/v1/auth/device/deny", { userCode }),
@@ -326,6 +328,11 @@ export const runApi = {
   streamGroup: (groupId: string, onFrame: (frame: SseFrame) => void, signal: AbortSignal, onOpen?: () => void) =>
     streamSse(`/api/v1/runs/groups/${groupId}/stream`, undefined, onFrame, signal, onOpen),
   cancelGroup: (groupId: string) => post<RunTriggerAccepted>(`/api/v1/runs/groups/${groupId}/cancel`),
+  /** What approving the rows a run's key match withheld would run, or why it cannot be approved. */
+  keyMatchApproval: (runId: string) => get<KeyMatchApprovalPlan>(`/api/v1/runs/${runId}/key-match-approval`),
+  /** Queues the approval: the flow run again letting through the rows shown, then the flows that follow it. */
+  approveKeyMatch: (runId: string, request: KeyMatchApprovalRequest) =>
+    post<KeyMatchApprovalAccepted>(`/api/v1/runs/${runId}/key-match-approval`, request),
 };
 
 // ---- Activity trace (generic operation trace: repo sync, lineage, ...) ------------------------------------------
@@ -718,6 +725,26 @@ export const userApi = {
   roles: () => get<Role[]>("/api/v1/roles"),
 };
 
+// ---- Access audit (admin scope: who signed in, from where, and who changed whose access) -------------------------------
+
+export interface AccessAuditQuery extends PageQuery {
+  /** Events at or after this instant (ISO). */
+  from?: string;
+  /** Events before this instant (ISO). */
+  to?: string;
+  actor?: string;
+  subject?: string;
+  action?: string;
+  outcome?: string;
+  /** Text anywhere in the action, actor, subject, method, address, user agent or detail. */
+  q?: string;
+}
+
+export const accessAuditApi = {
+  /** One page of events, newest first. */
+  list: (query: AccessAuditQuery = {}) => get<PagedResult<AccessAuditEvent>>("/api/v1/access-audit", query as QueryParams),
+};
+
 // ---- AI contexts (admin scope: what the assistant may use, and the approval that lets it) ---------------------------
 
 export const aiContextApi = {
@@ -857,6 +884,8 @@ export const chatApi = {
   /** Deletes every conversation of the signed-in user and returns how much was removed. */
   deleteAllConversations: () => del<ChatConversationsPurged>("/api/v1/chat/conversations"),
   messages: (id: string) => get<ChatMessage[]>(`/api/v1/chat/conversations/${id}/messages`),
+  /** A diagram the assistant drew in one of the signed-in user's conversations, by the id its answer's `diagram` block names. */
+  diagram: (diagramId: string) => get<ChatDiagram>(`/api/v1/chat/diagrams/${encodeURIComponent(diagramId)}`),
   /** One question, answered as SSE: a `conversation` frame, then `tool`/`delta` frames, then `done` (or `error`). */
   ask: (request: ChatAskRequest, onFrame: (frame: SseFrame) => void, signal: AbortSignal, onOpen?: () => void) =>
     streamSse("/api/v1/chat/ask", undefined, onFrame, signal, onOpen, { method: "POST", body: request }),

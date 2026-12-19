@@ -32,7 +32,7 @@ function greetingName(subject: string): string {
  */
 export function HomeHero() {
   const brand = branding();
-  const { session } = useAuth();
+  const { session, hasScope } = useAuth();
   const navigate = useNavigate();
   const [question, setQuestion] = useState("");
   const capabilities = useQuery({ queryKey: ["chat", "capabilities"], queryFn: () => chatApi.capabilities(), staleTime: 5 * 60_000 });
@@ -99,7 +99,7 @@ export function HomeHero() {
                 An administrator enables the assistant with ControlPlane:Assistant on the control plane.
               </p>
             )}
-            {!off && capabilities.data?.runQuery === true && (
+            {!off && capabilities.data?.runQuery === true && hasScope("operate") && (
               <p className="text-xs text-white/45">Start a question with ! to ask the data itself.</p>
             )}
             {!off && (

@@ -30,6 +30,7 @@ sourceRefs:
   - src/SqlFlow.SourceControl/GitHub/GitHubAppPrivateKey.cs
   - src/SqlFlow.SourceControl/GitHub/GitHubAppSecretProvider.cs
   - src/SqlFlow.Node/GitMaterializer.cs
+  - src/SqlFlow.SourceControl/GitCredentialHosts.cs
   - src/SqlFlow.ControlPlane/Api/RepoSourceEndpoints.cs
   - src/SqlFlow.Execution/SqlFlowEngineServices.cs
   - gui/src/features/repos/GitCredentialsSheet.tsx
@@ -95,13 +96,19 @@ Set these on the control plane and on every worker (each mints its own tokens):
 | `SQLFLOW_GITHUB_APP_PRIVATE_KEY` | The private key: the `.pem` file's text (line breaks or `\n` escapes), the base64 of the file, or a reference to either such as `${keyvault:my-vault/github-app-private-key}`. |
 | `SQLFLOW_GITHUB_APP_PRIVATE_KEY_PATH` | Instead of the variable above: the absolute path of the `.pem` file (a mounted secret, or the downloaded file on a developer's machine). |
 | `SQLFLOW_GITHUB_APP_API_URL` | Only for GitHub Enterprise Server (`https://<host>/api/v3`) or GHE.com (`https://api.<name>.ghe.com`). |
+| `SQLFLOW_GIT_CREDENTIAL_HOSTS` | Only for a repository on another host than the App's GitHub that is read with a credential (Bitbucket, a second GitHub): the hosts, comma separated. A credential goes to the App's own GitHub host and to these alone. |
 
 A repository source that names no credential reference then reads its repository like this:
 
 1. With the host's App, when the remote is an `https` repository on the App's GitHub, using a token for that repository
    alone.
-2. Where the App is not installed on that repository: with `SQLFLOW_GIT_TOKEN`, when the host has one.
+2. Where the App is not installed on that repository: with `SQLFLOW_GIT_TOKEN`, when the host has one and the remote's host
+   is the App's GitHub host or one `SQLFLOW_GIT_CREDENTIAL_HOSTS` lists.
 3. Otherwise with no credential, which serves a public repository.
+
+A reference's `api=` names the GitHub its App belongs to; the App's signed token is sent only to the API of a GitHub whose
+host is the host App's or one `SQLFLOW_GIT_CREDENTIAL_HOSTS` lists, so a GitHub Enterprise reached through `api=` alone is
+listed there.
 
 A configuration that is half there (an App ID without a key, a key without an App ID, or both key variables) is
 refused with the variable to fix, never ignored.

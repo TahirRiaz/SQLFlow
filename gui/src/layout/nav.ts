@@ -14,6 +14,7 @@ import {
   FolderGit2,
   Gauge,
   HeartPulse,
+  History,
   House,
   KeyRound,
   KeySquare,
@@ -152,6 +153,8 @@ export const navGroups: NavGroup[] = [
     items: [
       { label: "Users", to: "/users", icon: Users, testId: "nav-users",
         description: "The user accounts with their role, sign-in provider and last sign-in; create local users, change roles or passwords, and deactivate or delete accounts." },
+      { label: "Access audit", to: "/access-audit", icon: History, testId: "nav-access-audit",
+        description: "Every sign-in, refused sign-in and lockout, token created or revoked, device approved and user change, newest first, with who, from which address and how it ended; search and filter it by action, outcome and time." },
       { label: "AI context", to: "/semantic-layer", icon: Sparkles, testId: "nav-semantic-layer",
         description: "What the assistant may use to answer business questions: the AI context files to approve or revoke, the tables and columns they open, saved answers and Power BI reports." },
       { label: "External triggers", to: "/external-triggers", icon: Webhook, testId: "nav-external-triggers",

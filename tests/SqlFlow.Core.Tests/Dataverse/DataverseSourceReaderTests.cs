@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Net;
+using SqlFlow.Acquire.Runtime;
 using SqlFlow.Core;
 using SqlFlow.Core.Model;
 using SqlFlow.Dataverse;
@@ -159,6 +160,25 @@ public sealed class DataverseSourceReaderTests
 
         Assert.Contains("https://attacker.example.com", ex.Message, StringComparison.Ordinal);
         Assert.All(service.Requests, request => Assert.Equal(FakeDataverse.Host, request.Url.Host));
+    }
+
+    [Fact]
+    public async Task An_environment_at_a_private_address_is_reached_only_when_the_deployment_lists_its_range()
+    {
+        var service = DataverseTesting.Accounts(2);
+        service.Fail(_ => true, HttpStatusCode.NotFound, FakeDataverse.ODataError("Resource not found for the segment."), times: 10);
+        var spec = DataverseTesting.Spec() with { Location = "https://10.20.0.5" };
+
+        var refused = await Assert.ThrowsAsync<UrlRefusedException>(() => RunAsync(DataverseTesting.Reader(service), spec));
+        Assert.Contains("a private address", refused.Message, StringComparison.Ordinal);
+        Assert.Contains(NetworkPolicy.PrivateNetworksVariable, refused.Message, StringComparison.Ordinal);
+        Assert.Empty(service.Requests);
+
+        var listed = new NetworkPolicy { PrivateNetworks = NetworkPolicy.ParseNetworks("10.20.0.0/16", NetworkPolicy.PrivateNetworksVariable) };
+        var answered = await Assert.ThrowsAnyAsync<SqlFlowException>(() => RunAsync(DataverseTesting.Reader(service, network: listed), spec));
+        Assert.IsNotType<UrlRefusedException>(answered);
+        Assert.NotEmpty(service.Requests);
+        Assert.All(service.Requests, request => Assert.Equal("10.20.0.5", request.Url.Host));
     }
 
     [Fact]

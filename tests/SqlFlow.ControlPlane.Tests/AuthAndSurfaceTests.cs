@@ -8,8 +8,8 @@ namespace SqlFlow.ControlPlane.Tests;
 
 /// <summary>
 /// The no-database surface of the control plane, exercised through the in-memory host. These run everywhere (no
-/// SQL Server needed): the catalog context binds lazily, so auth, liveness, OpenAPI, and the unauthenticated 401
-/// boundary all resolve against the placeholder connection without ever opening it.
+/// SQL Server needed): the catalog context binds lazily, so auth, liveness, OpenAPI (for a signed-in caller alone), and
+/// the unauthenticated 401 boundary all resolve against the placeholder connection without ever opening it.
 /// </summary>
 [Trait("Category", "Integration")]
 public sealed class AuthAndSurfaceTests : IClassFixture<ControlPlaneAppFactory>
@@ -40,9 +40,22 @@ public sealed class AuthAndSurfaceTests : IClassFixture<ControlPlaneAppFactory>
     }
 
     [Fact]
-    public async Task OpenApiDocument_Returns200_AndDescribesThePipelinesPath()
+    public async Task OpenApiDocument_WithoutToken_Returns401()
     {
         using var client = _factory.CreateClient();
+
+        using var response = await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.DoesNotContain("/api/v1/pipelines", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OpenApiDocument_ForASignedInCaller_Returns200_AndDescribesThePipelinesPath()
+    {
+        using var client = _factory.CreateClient();
+        var token = await IssueTokenAsync(client, ControlPlaneAppFactory.BootstrapSecret, ["read"]);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);
 
         using var response = await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative));
 

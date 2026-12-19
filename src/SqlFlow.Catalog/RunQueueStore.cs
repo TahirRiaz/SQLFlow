@@ -178,6 +178,8 @@ public static class RunQueueStore
                 SourceFilter = string.IsNullOrWhiteSpace(parameters.SourceFilter) ? null : parameters.SourceFilter.Trim(),
                 AssertionsOnly = parameters.AssertionsOnly,
                 ReprocessFromSourceMin = parameters.ReprocessFromSourceMin,
+                MatchKeysThresholdPercent = parameters.MatchKeysThresholdPercent,
+                MatchKeysThresholdRows = parameters.MatchKeysThresholdRows,
                 Operation = parameters.Operation,
                 ValuesJson = RunParameters.ValuesToJson(parameters.Values),
                 Payload = parameters.Payload,
@@ -305,6 +307,8 @@ public static class RunQueueStore
                     SourceFilter = string.IsNullOrWhiteSpace(memberParameters.SourceFilter) ? null : memberParameters.SourceFilter.Trim(),
                     AssertionsOnly = memberParameters.AssertionsOnly,
                     ReprocessFromSourceMin = memberParameters.ReprocessFromSourceMin,
+                    MatchKeysThresholdPercent = memberParameters.MatchKeysThresholdPercent,
+                    MatchKeysThresholdRows = memberParameters.MatchKeysThresholdRows,
                     Operation = memberParameters.Operation,
                     ValuesJson = RunParameters.ValuesToJson(memberParameters.Values),
                     Payload = memberParameters.Payload,
@@ -557,6 +561,8 @@ public static class RunQueueStore
                     r.SourceFilter,
                     r.AssertionsOnly,
                     r.ReprocessFromSourceMin,
+                    r.MatchKeysThresholdPercent,
+                    r.MatchKeysThresholdRows,
                     r.Operation,
                     r.ValuesJson,
                     r.Payload,
@@ -588,6 +594,8 @@ public static class RunQueueStore
                 SourceFilter = row.SourceFilter,
                 AssertionsOnly = row.AssertionsOnly,
                 ReprocessFromSourceMin = row.ReprocessFromSourceMin,
+                MatchKeysThresholdPercent = row.MatchKeysThresholdPercent,
+                MatchKeysThresholdRows = row.MatchKeysThresholdRows,
                 Operation = row.Operation,
                 Values = RunParameters.ValuesFromJson(row.ValuesJson),
                 Payload = row.Payload,
@@ -1051,6 +1059,8 @@ public static class RunQueueStore
                     SourceFilter = string.IsNullOrWhiteSpace(parameters.SourceFilter) ? null : parameters.SourceFilter.Trim(),
                     AssertionsOnly = parameters.AssertionsOnly,
                     ReprocessFromSourceMin = parameters.ReprocessFromSourceMin,
+                    MatchKeysThresholdPercent = parameters.MatchKeysThresholdPercent,
+                    MatchKeysThresholdRows = parameters.MatchKeysThresholdRows,
                     Operation = parameters.Operation,
                     ValuesJson = RunParameters.ValuesToJson(parameters.Values),
                     Payload = parameters.Payload,
@@ -1191,7 +1201,7 @@ public static class RunQueueStore
     /// millisecond; a longer one in whole seconds, where <c>DATEDIFF</c> in milliseconds would overflow and fail the
     /// write that ends it.
     /// </summary>
-    private static Expression<Func<SetPropertyCalls<CatalogRun>, SetPropertyCalls<CatalogRun>>> Ended(
+    private static Action<UpdateSettersBuilder<CatalogRun>> Ended(
         string status, string error, DateTime nowUtc)
     {
         var timedInMilliseconds = nowUtc - RunElapsed.MillisecondSpan;
@@ -1442,6 +1452,9 @@ public static class RunQueueStore
         target.IncrementalWatermark = projected.IncrementalWatermark;
         target.IncrementalWatermarkSource = projected.IncrementalWatermarkSource;
         target.DataSetConvention = projected.DataSetConvention;
+        // What its key match came to, for every kind: the built-in ingestion kind keeps no result on its row, and a withheld
+        // key match is approved from this.
+        target.MatchKeysJson = projected.MatchKeysJson;
         // Fill only, never overwrite: an enqueued run already carries what asked for it (a schedule, a person),
         // and the projection's view of an artifact is always "cli". This assigns solely on the path where the
         // completion inserts a row that was never enqueued, which IS a node-local execution.

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
@@ -86,6 +87,114 @@ public sealed class ExecutionModeApiTests
             using var detail = await client.SendAsync(detailRequest);
             var body = await detail.Content.ReadAsStringAsync();
             Assert.Contains("\"assertionsOnly\":true", body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await CleanupAsync(cs, repoId);
+        }
+    }
+
+    [SkippableFact]
+    public async Task TriggerApi_TakesAKeyMatchThresholdForOneIngestionRunThatRunsTheKeyMatch_AndRefusesItElsewhere()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var name = $"mkt-api-{Guid.NewGuid():N}";
+        var repoId = SqlFlow.Core.Identity.FlowIdentity.FromName($"repo/{name}");
+        const string Ingestion = """
+            flowType: ing
+            name: {0}
+            connections:
+              ods: ${env:ODS}
+            source:
+              server: ods
+              object: "[ods].[pre].[v_Template]"
+            target:
+              server: ods
+              object: "[ods].[arc].[Template]"
+            load:
+              keyColumns: [key]
+            {1}
+            """;
+
+        try
+        {
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var now = DateTime.UtcNow;
+                db.Repos.Add(new CatalogRepo { Id = repoId, Name = name, FirstSeenUtc = now, LastSyncUtc = now });
+                var matched = Pipeline(repoId, "flow-ing-mk", "ing", now);
+                matched.Yaml = Ingestion.Replace("{0}", "flow-ing-mk", StringComparison.Ordinal)
+                    .Replace("{1}", "  matchKeysInSourceAndTarget: true\nmatchKeys:\n  thresholdPercent: 35", StringComparison.Ordinal);
+                var plain = Pipeline(repoId, "flow-ing-plain", "ing", now);
+                plain.Yaml = Ingestion.Replace("{0}", "flow-ing-plain", StringComparison.Ordinal).Replace("{1}", string.Empty, StringComparison.Ordinal);
+                db.Pipelines.AddRange(matched, plain, Pipeline(repoId, "flow-hc", "hc", now));
+                await db.SaveChangesAsync();
+            }
+
+            using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
+            using var client = factory.CreateClient();
+            var token = await TokenAsync(client);
+
+            // The trigger form offers it, with the flow's own value, only to a flow that runs the key match.
+            using (var parameters = await GetAsync(client, token, $"/api/v1/pipelines/{CatalogIdentity.Pipeline(repoId, "flow-ing-mk")}/parameters"))
+            {
+                var offered = parameters.RootElement.GetProperty("parameters").EnumerateArray()
+                    .Single(p => p.GetProperty("key").GetString() == "matchKeysThresholdPercent");
+                Assert.Equal(("WholeNumber", "matchKeys.thresholdPercent", "35"),
+                    (offered.GetProperty("input").GetString(), offered.GetProperty("documentKey").GetString(), offered.GetProperty("documentValue").GetString()));
+            }
+
+            using (var parameters = await GetAsync(client, token, $"/api/v1/pipelines/{CatalogIdentity.Pipeline(repoId, "flow-ing-plain")}/parameters"))
+            {
+                Assert.DoesNotContain(parameters.RootElement.GetProperty("parameters").EnumerateArray(), p => p.GetProperty("key").GetString() == "matchKeysThresholdPercent");
+            }
+
+            // Where it would apply to nothing, it is refused before anything is queued: a flow without the key match, another
+            // kind, a group, a share outside 0 to 100, or one beside assertionsOnly.
+            foreach (var refused in new object[]
+            {
+                new { repoId, flowName = "flow-ing-plain", matchKeysThresholdPercent = 100 },
+                new { repoId, flowName = "flow-hc", matchKeysThresholdPercent = 100 },
+                new { repoId, flowName = "flow-ing-mk", scope = "node", matchKeysThresholdPercent = 100 },
+                new { repoId, flowName = "flow-ing-mk", matchKeysThresholdPercent = 101 },
+                new { repoId, flowName = "flow-ing-mk", matchKeysThresholdPercent = 100, assertionsOnly = true },
+            })
+            {
+                using var response = await SendAsync(client, token, refused);
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            }
+
+            // An AI client does not loosen a key match: it would mark or delete more of the target than the flow allows.
+            using (var request = new HttpRequestMessage(HttpMethod.Post, new Uri("/api/v1/runs", UriKind.Relative)))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Add(AssistantScope.HeaderName, AssistantScope.McpValue);
+                request.Content = JsonContent.Create(new { repoId, flowName = "flow-ing-mk", matchKeysThresholdPercent = 100 });
+                using var refusedToAi = await client.SendAsync(request);
+                Assert.Equal(HttpStatusCode.Forbidden, refusedToAi.StatusCode);
+                Assert.Contains("key match threshold of its own (100%, the flow's is 35%)", await refusedToAi.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                Assert.False(await db.Runs.AnyAsync(r => r.RepoId == repoId));
+            }
+
+            // A person's run of the flow is queued with it, kept on the run with who gave it, and shown on the run.
+            using var accepted = await SendAsync(client, token, new { repoId, flowName = "flow-ing-mk", pool = "mkt-unserved", matchKeysThresholdPercent = 100 });
+            Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+            var run = await accepted.Content.ReadFromJsonAsync<RunTriggerAccepted>();
+            Assert.NotNull(run);
+            await using (var db = CatalogDatabase.Create(cs))
+            {
+                var row = await db.Runs.AsNoTracking().SingleAsync(r => r.RunId == run.RunId);
+                Assert.Equal(100, row.MatchKeysThresholdPercent);
+                Assert.False(string.IsNullOrWhiteSpace(row.RequestedBy));
+            }
+
+            using var detail = await GetAsync(client, token, $"/api/v1/runs/{run.RunId}");
+            Assert.Equal(100, detail.RootElement.GetProperty("matchKeysThresholdPercent").GetInt32());
         }
         finally
         {
@@ -292,6 +401,16 @@ public sealed class ExecutionModeApiTests
         var token = await response.Content.ReadFromJsonAsync<TokenResponse>();
         Assert.NotNull(token);
         return token.AccessToken;
+    }
+
+    private static async Task<JsonDocument> GetAsync(HttpClient client, string token, string path)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(path, UriKind.Relative));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, body);
+        return JsonDocument.Parse(body);
     }
 
     private static async Task<HttpResponseMessage> SendAsync(HttpClient client, string token, object body)

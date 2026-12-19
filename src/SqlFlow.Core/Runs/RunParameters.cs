@@ -29,6 +29,11 @@ namespace SqlFlow.Core.Runs;
 /// identifiers and functions are the source's), so it serves SQL Server, MySQL, Oracle and Postgres alike, and
 /// unlike a backfill window it needs no declared date column: any column the source exposes will do, including
 /// a surrogate key (<c>AND pk &gt; 92992</c>). Relational ingestion only.</item>
+/// <item><see cref="MatchKeysThresholdPercent"/>: the share of the target an ingestion flow's key match may mark or delete
+/// on this run before it withholds its action, in place of the document's <c>matchKeys.thresholdPercent</c>. Ingestion
+/// flows that run the key match only; a run given one still withholds the action when the source's keys read none.</item>
+/// <item><see cref="MatchKeysThresholdRows"/>: the most rows that key match may mark or delete on this run, whatever their share,
+/// beside the threshold; what an approval of a withheld key match gives, so it lets through no more than the person was shown.</item>
 /// <item><see cref="Operation"/>, <see cref="Values"/>, <see cref="Payload"/>: the kind arguments of a flow of a
 /// registered kind (one a host module adds): which of the kind's operations the run performs, the flow's named
 /// parameter values (one value each, or several as a <see cref="RunValueList"/>), and a JSON object whose shape the kind
@@ -108,6 +113,19 @@ public sealed partial record RunParameters
     /// instead of stopping at staging. Relational ingestion only; a non-incremental or file/copy flow ignores it.</summary>
     public bool ReprocessFromSourceMin { get; init; }
 
+    /// <summary>The share of the target, 0 to 100, an ingestion flow's key match may mark deleted (or delete) on this run
+    /// before it withholds its action, standing in for the document's <c>matchKeys.thresholdPercent</c> on this run alone;
+    /// null keeps the document's. A run given one still withholds the action when the source's keys read none, which is
+    /// more often a broken read than a source that removed everything. Ingestion flows that run the key match only
+    /// (<c>load.matchKeysInSourceAndTarget</c>); every other run refuses it.</summary>
+    public int? MatchKeysThresholdPercent { get; init; }
+
+    /// <summary>The most rows an ingestion flow's key match may mark deleted (or delete) on this run, whatever their share, beside
+    /// the threshold (the run's own or the document's); null for no such bound. An approval of a withheld key match gives the rows
+    /// the person was shown, so the run lets through at most those, and withholds again when the source has lost more since. A run
+    /// given one also withholds the action when the source's keys read none. Ingestion flows that run the key match only.</summary>
+    public long? MatchKeysThresholdRows { get; init; }
+
     /// <summary>The operation a flow of a registered kind performs this run: one of the names the kind declares, or
     /// null for the kind's default operation (the first it declares). Built-in kinds take none.</summary>
     public string? Operation { get; init; }
@@ -135,7 +153,8 @@ public sealed partial record RunParameters
     /// <summary>True when nothing is overridden: the run behaves exactly as its definition says.</summary>
     public bool IsDefault
         => !FullLoad && BackfillFrom is null && BackfillTo is null && string.IsNullOrWhiteSpace(FilePattern)
-           && !AssertionsOnly && !ReprocessFromSourceMin && string.IsNullOrWhiteSpace(SourceFilter) && !HasKindArguments;
+           && !AssertionsOnly && !ReprocessFromSourceMin && string.IsNullOrWhiteSpace(SourceFilter) && MatchKeysThresholdPercent is null
+           && MatchKeysThresholdRows is null && !HasKindArguments;
 
     /// <summary>True when this run is an explicit file reprocess (a full load, or a backfill window). The file-fetch
     /// engines (copy, acquire, sftp) read this to DISABLE their unchanged-file skip for the run, so every selected
@@ -226,6 +245,40 @@ public sealed partial record RunParameters
                 "reprocessFromSourceMin is a distinct incremental strategy and cannot be combined with fullLoad, a " +
                 "backfill window, or assertionsOnly: a backfill's anchor carries the window, its descendants carry " +
                 "this flag, never both on one flow.");
+        }
+
+        if (MatchKeysThresholdPercent is { } threshold)
+        {
+            if (threshold is < 0 or > 100)
+            {
+                throw new SqlFlowException(
+                    $"matchKeysThresholdPercent is {threshold}; it is the share of the target the key match may mark or delete "
+                    + "on this run before it withholds its action, a whole number from 0 to 100.");
+            }
+
+            if (AssertionsOnly)
+            {
+                throw new SqlFlowException(
+                    "matchKeysThresholdPercent cannot be combined with assertionsOnly: an assertions-only run loads nothing and "
+                    + "runs no key match, so a threshold for it has nothing to apply to.");
+            }
+        }
+
+        if (MatchKeysThresholdRows is { } rows)
+        {
+            if (rows < 0)
+            {
+                throw new SqlFlowException(
+                    $"matchKeysThresholdRows is {rows}; it is the most rows the key match may mark or delete on this run before it "
+                    + "withholds its action, a whole number of 0 or more.");
+            }
+
+            if (AssertionsOnly)
+            {
+                throw new SqlFlowException(
+                    "matchKeysThresholdRows cannot be combined with assertionsOnly: an assertions-only run loads nothing and "
+                    + "runs no key match, so a bound for it has nothing to apply to.");
+            }
         }
 
         ValidateKindArguments(Operation, Values, Payload);
@@ -432,6 +485,16 @@ public sealed partial record RunParameters
         if (ReprocessFromSourceMin)
         {
             parts.Add("reprocess from source min");
+        }
+
+        if (MatchKeysThresholdPercent is { } threshold)
+        {
+            parts.Add($"key match threshold {threshold}%");
+        }
+
+        if (MatchKeysThresholdRows is { } rows)
+        {
+            parts.Add($"key match at most {rows} row(s)");
         }
 
         if (Operation is not null)

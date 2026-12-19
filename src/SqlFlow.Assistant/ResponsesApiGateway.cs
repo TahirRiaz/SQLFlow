@@ -30,12 +30,28 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
     private const string AzureApiVersion = "2025-04-01-preview";
     private static readonly string[] AzureScopes = ["https://cognitiveservices.azure.com/.default"];
 
-    /// <summary>How many times a throttled (429) or briefly-unavailable (503) request is retried before it
-    /// surfaces as an error. Each retry honors the server's Retry-After, or an exponential backoff.
-    /// Retries happen only before the first streamed byte, so a consumer never sees a rewound stream.</summary>
+    /// <summary>How many times a request that fails for a reason that passes is retried before the failure surfaces: a
+    /// throttle or a server error (<see cref="TransientStatuses"/>), or a request that got no answer at all. The same bound
+    /// applies to running a stream again when it broke before anything reached the consumer. Each retry honors the
+    /// server's Retry-After, or an exponential backoff (2, 4, 8, 16 s), so a consumer never sees a rewound stream.</summary>
     private const int MaxThrottleRetries = 4;
 
+    /// <summary>The statuses a provider answers for a failure a retry may clear: throttled (429), or a server error
+    /// (500, 502, 503, 504). Anything else (a 400, a 401, a 501) is the request's own and fails at once.</summary>
+    private static readonly HashSet<HttpStatusCode> TransientStatuses =
+    [
+        HttpStatusCode.TooManyRequests,
+        HttpStatusCode.InternalServerError,
+        HttpStatusCode.BadGateway,
+        HttpStatusCode.ServiceUnavailable,
+        HttpStatusCode.GatewayTimeout,
+    ];
+
+    /// <summary>The streamed error type (or code) a provider gives a failure of its own that a new run may clear.</summary>
+    private const string ServerError = "server_error";
+
     private readonly HttpClient _http;
+    private readonly TimeProvider _clock;
     private readonly TokenCredential? _credential;
     private readonly string? _apiKey;
     private readonly string _model;
@@ -56,12 +72,29 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
         IAzureCredentialFactory credentialFactory,
         McpServerInstructions instructions,
         ILogger<ResponsesApiGateway> logger)
+        : this(settings, credentialFactory, instructions, logger, TimeProvider.System, new HttpClientHandler())
+    {
+    }
+
+    /// <summary>The gateway over <paramref name="handler"/>, waiting out its retries by <paramref name="clock"/>: what
+    /// tests drive.</summary>
+    public ResponsesApiGateway(
+        AssistantSettings settings,
+        IAzureCredentialFactory credentialFactory,
+        McpServerInstructions instructions,
+        ILogger<ResponsesApiGateway> logger,
+        TimeProvider clock,
+        HttpMessageHandler handler)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(credentialFactory);
         ArgumentNullException.ThrowIfNull(instructions);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(clock);
+        ArgumentNullException.ThrowIfNull(handler);
         _settings = settings;
         _logger = logger;
+        _clock = clock;
         switch (settings.Provider)
         {
             case AssistantProvider.AzureFoundry:
@@ -85,7 +118,7 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
         _router = new AssistantRouter(settings, instructions);
         // Responses stream for the whole agent run, so no per-request client timeout: the run
         // ceiling is enforced with a linked CancellationTokenSource per call.
-        _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     /// <inheritdoc />
@@ -104,13 +137,133 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
 
     /// <summary>The run of <paramref name="request"/> in <paramref name="route"/>. The tools are per request, so a
     /// chained response never carries an earlier request's mode over; a run that does not complete never becomes the
-    /// link the next request chains from.</summary>
+    /// link the next request chains from. A stream that breaks before response.completed for a reason that passes (the
+    /// connection cut, the stream closed early, the provider's own <c>server_error</c>) is run again, up to
+    /// <see cref="MaxThrottleRetries"/> times, but only while nothing has reached the consumer: once a tool call or answer
+    /// text has, a second run could repeat what the first one did, so the run fails and says why.</summary>
     private async IAsyncEnumerable<AssistantEvent> RunAsync(
         AssistantRequest request,
         AssistantRoute route,
         [EnumeratorCancellation] CancellationToken token)
     {
+        var reached = false;
+        for (var rerun = 0; ; rerun++)
+        {
+            string? broken = null;
+            using (var response = await OpenAsync(request, route, token).ConfigureAwait(false))
+            {
+                var state = new StreamState();
+                using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var data = new StringBuilder();
+                while (broken is null)
+                {
+                    var step = await NextAsync(reader, data, request.ConversationKey, state, token).ConfigureAwait(false);
+                    foreach (var evt in step.Events)
+                    {
+                        reached = true;
+                        yield return evt;
+                    }
+                    if (step.Ended)
+                    {
+                        yield break;
+                    }
+                    broken = step.Broken;
+                }
+            }
 
+            if (reached)
+            {
+                throw new InvalidOperationException(
+                    $"{_providerName} stream for {request.ConversationKey} broke before response.completed ({broken}). The run was "
+                    + "not retried: a tool call or answer text had already reached the conversation, and a second run could "
+                    + "repeat what the first one did.");
+            }
+            if (rerun >= MaxThrottleRetries)
+            {
+                throw new InvalidOperationException(
+                    $"{_providerName} stream for {request.ConversationKey} broke before response.completed on each of "
+                    + $"{rerun + 1} runs; the last: {broken}.");
+            }
+            var delay = RetryDelay(null, rerun);
+            _logger.LogWarning(
+                "{Provider} stream for {Key} broke before anything reached the conversation ({Reason}); run again {Retry}/{Max} in {Delay:0.#}s",
+                _providerName, request.ConversationKey, broken, rerun + 1, MaxThrottleRetries, delay.TotalSeconds);
+            await Task.Delay(delay, _clock, token).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The next step of a stream: the events of the next server event that gives any, or how the stream ended,
+    /// complete or broken for a reason that passes. A break after response.completed costs nothing, so it ends the stream
+    /// as complete. Any other failure (a final streamed error, an event that is not JSON) is thrown.</summary>
+    private async Task<StreamStep> NextAsync(StreamReader reader, StringBuilder data, string key, StreamState state, CancellationToken ct)
+    {
+        try
+        {
+            while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+            {
+                if (line.Length == 0)
+                {
+                    if (data.Length > 0)
+                    {
+                        var events = HandleServerEvent(key, data.ToString(), state);
+                        data.Clear();
+                        if (events.Count > 0)
+                        {
+                            return StreamStep.Of(events);
+                        }
+                    }
+                    continue;
+                }
+                // Frame fields other than data (event:, id:, comments) carry nothing the payload's own
+                // "type" property does not, so only data lines are accumulated (multi-line per the SSE spec).
+                if (line.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    if (data.Length > 0)
+                    {
+                        data.Append('\n');
+                    }
+                    data.Append(line[5..].TrimStart());
+                }
+            }
+            if (data.Length > 0)
+            {
+                var events = HandleServerEvent(key, data.ToString(), state);
+                data.Clear();
+                if (events.Count > 0)
+                {
+                    return StreamStep.Of(events);
+                }
+            }
+            return state.Completed ? StreamStep.Complete : StreamStep.Break("the stream closed without a response.completed event");
+        }
+        catch (StreamBrokeException ex)
+        {
+            return state.Completed ? StreamStep.Complete : StreamStep.Break(ex.Message);
+        }
+        catch (Exception ex) when ((ex is IOException or HttpRequestException) && !ct.IsCancellationRequested)
+        {
+            return state.Completed
+                ? StreamStep.Complete
+                : StreamStep.Break($"the connection ended mid-stream: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>What one read of a stream gave: events for the consumer, the end of a complete stream, or the reason a
+    /// stream broke that a new run may clear.</summary>
+    private sealed record StreamStep(IReadOnlyList<AssistantEvent> Events, bool Ended, string? Broken)
+    {
+        public static readonly StreamStep Complete = new([], true, null);
+
+        public static StreamStep Of(IReadOnlyList<AssistantEvent> events) => new(events, false, null);
+
+        public static StreamStep Break(string reason) => new([], false, reason);
+    }
+
+    /// <summary>Opens one streamed run of <paramref name="request"/>: chained from the conversation's last response when
+    /// one is cached, else seeded with the replayed transcript.</summary>
+    private async Task<HttpResponseMessage> OpenAsync(AssistantRequest request, AssistantRoute route, CancellationToken token)
+    {
         // A cached previous-response id chains the conversation server-side: send only the new turn.
         // The 404/400 that reveals a lost link arrives before any streamed byte, so falling back to a
         // transcript rebuild never rewinds a stream the consumer already saw.
@@ -140,55 +293,12 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
                 BuildRequestBody(null, seeded, request.ImageDataUris, request.McpBearer, route),
                 previousResponseId: null, token).ConfigureAwait(false);
         }
-
-        using (response)
-        {
-            var state = new StreamState();
-            using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            var data = new StringBuilder();
-            while (await reader.ReadLineAsync(token).ConfigureAwait(false) is { } line)
-            {
-                if (line.Length == 0)
-                {
-                    if (data.Length > 0)
-                    {
-                        foreach (var evt in HandleServerEvent(request.ConversationKey, data.ToString(), state))
-                        {
-                            yield return evt;
-                        }
-                        data.Clear();
-                    }
-                    continue;
-                }
-                // Frame fields other than data (event:, id:, comments) carry nothing the payload's own
-                // "type" property does not, so only data lines are accumulated (multi-line per the SSE spec).
-                if (line.StartsWith("data:", StringComparison.Ordinal))
-                {
-                    if (data.Length > 0)
-                    {
-                        data.Append('\n');
-                    }
-                    data.Append(line[5..].TrimStart());
-                }
-            }
-            if (data.Length > 0)
-            {
-                foreach (var evt in HandleServerEvent(request.ConversationKey, data.ToString(), state))
-                {
-                    yield return evt;
-                }
-            }
-            if (!state.Completed)
-            {
-                throw new InvalidOperationException(
-                    $"{_providerName} stream for {request.ConversationKey} ended without a response.completed event.");
-            }
-        }
+        return response;
     }
 
-    /// <summary>Sends one Responses request and returns the open streaming response. Throttle retries
-    /// (429/503) and the lost-chain probe all resolve here, before the first streamed byte.</summary>
+    /// <summary>Sends one Responses request and returns the open streaming response. Retries of a failure that passes
+    /// (<see cref="TransientStatuses"/>, or a request that got no answer) and the lost-chain probe all resolve here,
+    /// before the first streamed byte.</summary>
     private async Task<HttpResponseMessage> SendAsync(string body, string? previousResponseId, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
@@ -207,7 +317,23 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
             }
 
-            var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            HttpResponseMessage response;
+            try
+            {
+                response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex) when (!ct.IsCancellationRequested)
+            {
+                // No answer arrived: the connection failed, or closed before the headers came.
+                var reason = $"no answer, {ex.HttpRequestError}: {ex.Message}";
+                if (attempt >= MaxThrottleRetries)
+                {
+                    throw new InvalidOperationException(
+                        $"{_providerName} Responses API gave no answer on each of {attempt + 1} attempts; the last: {reason}", ex);
+                }
+                await WaitToRetryAsync(reason, attempt, RetryDelay(null, attempt), ct).ConfigureAwait(false);
+                continue;
+            }
             if (response.IsSuccessStatusCode)
             {
                 return response;
@@ -216,17 +342,14 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
             using var failed = response;
             var payload = await failed.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
-            // The model throttled (429) or is briefly unavailable (503). An agent question is many
-            // token-heavy tool-call round-trips, so a burst can trip the per-minute rate limit; wait the
-            // server's Retry-After (or an exponential backoff) and retry a bounded number of times, so it
-            // recovers on its own instead of surfacing an error to the user.
-            if ((failed.StatusCode == HttpStatusCode.TooManyRequests || failed.StatusCode == HttpStatusCode.ServiceUnavailable)
-                && attempt < MaxThrottleRetries)
+            // The model throttled (429), or the provider failed on its own side (500, 502, 503, 504). An agent question
+            // is many token-heavy tool-call round-trips, so a burst can trip the per-minute rate limit, and a provider's
+            // own error usually clears in seconds; wait the server's Retry-After (or an exponential backoff) and retry a
+            // bounded number of times, so it recovers on its own instead of surfacing an error to the user.
+            if (TransientStatuses.Contains(failed.StatusCode) && attempt < MaxThrottleRetries)
             {
-                var delay = RetryDelay(failed, attempt);
-                _logger.LogWarning("{Provider} throttled ({Status}) on attempt {Attempt}/{Max}; retrying in {Delay:0.#}s",
-                    _providerName, (int)failed.StatusCode, attempt + 1, MaxThrottleRetries, delay.TotalSeconds);
-                await Task.Delay(delay, ct).ConfigureAwait(false);
+                await WaitToRetryAsync($"{(int)failed.StatusCode} {failed.ReasonPhrase}", attempt, RetryDelay(failed, attempt), ct)
+                    .ConfigureAwait(false);
                 continue;
             }
 
@@ -238,9 +361,19 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
                 throw new ResponseLinkLostException();
             }
 
+            var tries = attempt > 0 ? $" on each of {attempt + 1} attempts" : string.Empty;
             throw new InvalidOperationException(
-                $"{_providerName} Responses API returned {(int)failed.StatusCode} {failed.ReasonPhrase}: {Truncate(payload)}");
+                $"{_providerName} Responses API returned {(int)failed.StatusCode} {failed.ReasonPhrase}{tries}: {Truncate(payload)}");
         }
+    }
+
+    /// <summary>Logs a retry of a request that failed for <paramref name="reason"/> (a status, or why no answer came;
+    /// never the bearer or the request body) and waits <paramref name="delay"/> before it.</summary>
+    private async Task WaitToRetryAsync(string reason, int attempt, TimeSpan delay, CancellationToken ct)
+    {
+        _logger.LogWarning("{Provider} Responses API request failed ({Reason}); retry {Retry}/{Max} in {Delay:0.#}s",
+            _providerName, reason, attempt + 1, MaxThrottleRetries, delay.TotalSeconds);
+        await Task.Delay(delay, _clock, ct).ConfigureAwait(false);
     }
 
     /// <summary>Accumulates one streamed run's state across server events.</summary>
@@ -342,8 +475,21 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
             }
 
             case "error":
-                throw new InvalidOperationException(
-                    $"{_providerName} stream reported an error: {Truncate(root["message"]?.ToString() ?? json)}");
+            {
+                // The Responses API nests the error ({"type":"error","error":{"type","code","message"}}); an older form
+                // carries code and message on the event itself.
+                var error = root["error"] as JsonObject ?? root;
+                var type = Text(error["type"]);
+                var code = Text(error["code"]);
+                var message = Text(error["message"]) is { Length: > 0 } written
+                    ? written
+                    : $"no message, code {code ?? type ?? "none"}";
+                if (type == ServerError || code == ServerError)
+                {
+                    throw new StreamBrokeException($"the stream reported {ServerError}: {Truncate(message)}");
+                }
+                throw new InvalidOperationException($"{_providerName} stream reported an error: {Truncate(message)}");
+            }
 
             default:
                 return [];
@@ -506,22 +652,26 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
         return new Uri($"https://{account}.openai.azure.com/openai/responses?api-version={AzureApiVersion}");
     }
 
-    /// <summary>The wait before a throttle retry: the server's Retry-After header when present (a delta or an
-    /// HTTP date), otherwise an exponential backoff (2s, 4s, 8s...) capped at 30s so a retry never stalls the
-    /// conversation for long.</summary>
-    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
+    /// <summary>The wait before a retry: the server's Retry-After header when <paramref name="response"/> has one (a
+    /// delta or an HTTP date), otherwise an exponential backoff (2s, 4s, 8s...) capped at 30s so a retry never stalls
+    /// the conversation for long.</summary>
+    private TimeSpan RetryDelay(HttpResponseMessage? response, int attempt)
     {
-        var retryAfter = response.Headers.RetryAfter;
+        var retryAfter = response?.Headers.RetryAfter;
         if (retryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
         {
             return delta;
         }
-        if (retryAfter?.Date is { } date && date - DateTimeOffset.UtcNow is { } until && until > TimeSpan.Zero)
+        if (retryAfter?.Date is { } date && date - _clock.GetUtcNow() is { } until && until > TimeSpan.Zero)
         {
             return until;
         }
         return TimeSpan.FromSeconds(Math.Min(30, 2 * Math.Pow(2, attempt)));
     }
+
+    /// <summary>A node's text when it is a JSON string; null for anything else, so a provider's odd payload never throws.</summary>
+    private static string? Text(JsonNode? node)
+        => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     private static string Truncate(string value)
         => value.Length <= 600 ? value : value[..600] + "...";
@@ -531,4 +681,8 @@ public sealed class ResponsesApiGateway : IAssistantGateway, IDisposable
     /// <summary>Raised when a chained request's previous_response_id no longer exists server-side, so the
     /// caller rebuilds the conversation from the host's transcript.</summary>
     private sealed class ResponseLinkLostException : Exception;
+
+    /// <summary>Raised when the provider streams an error of its own that a new run may clear (<c>server_error</c>), so
+    /// the run is retried while nothing has reached the consumer.</summary>
+    private sealed class StreamBrokeException(string message) : Exception(message);
 }

@@ -96,7 +96,8 @@ export function StorageAreaSheet({ area, automaticCleanup, cleanupIntervalSecond
   admin: boolean;
   onClose: () => void;
   /** Opens the cleanup panel on this area. */
-  onCleanUp: (areaId: string) => void;
+  /** Opens the cleanup panel for this area; absent, the sheet offers none (a session without the operate scope). */
+  onCleanUp?: (areaId: string) => void;
 }) {
   return (
     <Sheet open={area !== null} onOpenChange={(open) => { if (!open) { onClose(); } }}>
@@ -121,7 +122,7 @@ function AreaBody({ area, automaticCleanup, cleanupIntervalSeconds, admin, onCle
   automaticCleanup: boolean;
   cleanupIntervalSeconds: number;
   admin: boolean;
-  onCleanUp: (areaId: string) => void;
+  onCleanUp?: (areaId: string) => void;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -171,7 +172,7 @@ function AreaBody({ area, automaticCleanup, cleanupIntervalSeconds, admin, onCle
         </div>
         {(managed !== null || retention !== null) && (
           <div className="flex flex-wrap items-center gap-2">
-            {retention !== null && (
+            {retention !== null && onCleanUp !== undefined && (
               <Button size="sm" className="h-7" onClick={() => onCleanUp(area.id)} disabled={running} data-testid="storage-area-cleanup">
                 <BrushCleaning className="size-3.5" />
                 Clean up

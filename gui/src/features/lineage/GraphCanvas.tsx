@@ -6,7 +6,7 @@ import {
   ReactFlow,
   useNodesState,
   useReactFlow,
-  useStoreApi,
+  useReactFlowStoreApi,
   type Viewport,
   type Edge as FlowEdge,
   type Node as FlowNode,
@@ -241,7 +241,7 @@ export function GraphCanvas({
   onSelect, onActivate, onNodeContextMenu, children,
 }: CanvasProps) {
   const flow = useReactFlow();
-  const store = useStoreApi();
+  const { viewportStore } = useReactFlowStoreApi();
   const seeded = useMemo<CardNode[]>(
     () => view.nodes.map((node) => ({
       id: node.id,
@@ -280,7 +280,7 @@ export function GraphCanvas({
       fitWhole.current(duration);
       return;
     }
-    const { width, height } = store.getState();
+    const { width, height } = viewportStore.getState();
     // The bands' names stand beside the cards (top to bottom), so the drawing reaches that much further left.
     const labelRoom = now.lanes.length > 0 && now.orientation === "down"
       ? (now.lanes.some((lane) => lane.described) ? LANE_LABEL_ROOM_DESCRIBED : LANE_LABEL_ROOM) + LANE_MARGIN
@@ -469,7 +469,10 @@ export function GraphCanvas({
           onNodeContextMenu(node.id, { x: event.clientX, y: event.clientY });
         }}
         onPaneClick={() => onSelect(null)}
-        colorMode={colorMode}
+        forceColorMode={colorMode}
+        // A selected card's edges stay where they are drawn, beneath the cards: lifted over every node, as React Flow
+        // does by default, they would cross the cards they pass.
+        elevateEdgesOnSelect={false}
         // The data view's first drawing is placed for reading once the canvas knows its size; the graph's is fitted.
         onInit={() => {
           if (placing.current.readable) {

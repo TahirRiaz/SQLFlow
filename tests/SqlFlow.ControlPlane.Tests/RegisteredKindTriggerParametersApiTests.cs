@@ -205,7 +205,7 @@ public sealed class RegisteredKindTriggerParametersApiTests
     {
         using var response = await client.PostAsJsonAsync(
             new Uri("/api/v1/auth/token", UriKind.Relative),
-            new TokenRequest(ControlPlaneAppFactory.BootstrapSecret, null, ["operate"]));
+            new TokenRequest(ControlPlaneAppFactory.BootstrapSecret, null, ["read", "operate"]));
         response.EnsureSuccessStatusCode();
         var token = await response.Content.ReadFromJsonAsync<TokenResponse>();
         Assert.NotNull(token);

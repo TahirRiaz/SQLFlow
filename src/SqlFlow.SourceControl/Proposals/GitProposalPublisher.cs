@@ -94,6 +94,7 @@ public sealed class GitProposalPublisher : IGitProposalPublisher
                 {
                     var options = new CloneOptions { Checkout = false };
                     options.FetchOptions.CredentialsProvider = CredentialsProvider(branch.Username, branch.Secret);
+                    GitRemoteAddress.RequireLocalFolder(branch.RemoteUrl);
                     Repository.Clone(branch.RemoteUrl, workdir, options);
 
                     using var repo = new Repository(workdir);
@@ -127,6 +128,7 @@ public sealed class GitProposalPublisher : IGitProposalPublisher
             var credentials = CredentialsProvider(request.Username, request.Secret);
             var cloneOptions = new CloneOptions { BranchName = request.BaseBranch };
             cloneOptions.FetchOptions.CredentialsProvider = credentials;
+            GitRemoteAddress.RequireLocalFolder(request.RemoteUrl);
             Repository.Clone(request.RemoteUrl, workdir, cloneOptions);
 
             using var repo = new Repository(workdir);

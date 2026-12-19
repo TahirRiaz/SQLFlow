@@ -18,6 +18,11 @@ internal sealed record RepoDto(
 /// <summary>A local sign-in request (<c>POST /api/v1/auth/login</c>).</summary>
 internal sealed record LoginRequest(string Username, string Password);
 
+/// <summary>Which sign-in methods a control plane offers (<c>GET /api/v1/auth/providers</c>): <see cref="LocalSignIn"/> is
+/// <c>all</c>, or <c>breakGlass</c> when password sign-in is the administrator's break-glass account alone; null from a
+/// control plane that predates it.</summary>
+internal sealed record AuthProvidersResponse(bool Local, bool Bootstrap, string? LocalSignIn);
+
 /// <summary>A signed-in session: the bearer token plus the identity facts.</summary>
 internal sealed record SessionResponse(
     string AccessToken, string TokenType, int ExpiresIn, string Subject, string Role, IReadOnlyList<string> Scopes);
@@ -49,7 +54,7 @@ internal sealed record AccessTokenDto(
     DateTime? ExpiresUtc, DateTime? LastUsedUtc, DateTime? RevokedUtc);
 
 /// <summary>Creates a personal access token (<c>POST /api/v1/me/tokens</c>); scopes are capped server-side to
-/// the caller's own, and a null expiry means the token never expires.</summary>
+/// the caller's own, and a null expiry gives the longest the control plane allows (never, where it sets no limit).</summary>
 internal sealed record CreateAccessTokenRequest(string Name, IReadOnlyList<string>? Scopes, int? ExpiresInDays);
 
 /// <summary>The one-time response to creating a token: the listing view plus the never-again-retrievable
@@ -62,7 +67,7 @@ internal sealed record RunTriggerRequest(
     bool FullLoad = false, DateTime? BackfillFrom = null, DateTime? BackfillTo = null, string? FilePattern = null,
     string? Scope = null, string? Batch = null, bool AssertionsOnly = false, string? SourceFilter = null,
     bool IncludeAll = false, string? Operation = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
-    System.Text.Json.JsonElement? Payload = null);
+    System.Text.Json.JsonElement? Payload = null, int? MatchKeysThresholdPercent = null, long? MatchKeysThresholdRows = null);
 
 /// <summary>The accepted-run acknowledgement for a single-flow trigger.</summary>
 internal sealed record RunTriggerAccepted(Guid RunId, string Status);
@@ -103,7 +108,7 @@ internal sealed record RunDetailDto(
     string? Operation = null, string? RequestedBy = null, [property: System.Text.Json.Serialization.JsonConverter(typeof(SqlFlow.Core.Runs.RunValuesJsonConverter))] IReadOnlyDictionary<string, string>? Values = null,
     System.Text.Json.JsonElement? Payload = null, Guid? FanOutRoot = null, int? FanOutSlot = null, int? FanOutCount = null,
     string? ResultJson = null, RunStartedByDto? StartedBy = null, IReadOnlyList<RunCauseDto>? Causes = null,
-    int WarningCount = 0);
+    int WarningCount = 0, int? MatchKeysThresholdPercent = null, long? MatchKeysThresholdRows = null, string? MatchKeysJson = null);
 
 /// <summary>What started a run, as the control plane words it (<c>startedBy</c> on a run, a run list row and a group).</summary>
 internal sealed record RunStartedByDto(

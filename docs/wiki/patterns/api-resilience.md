@@ -17,6 +17,8 @@ sourceRefs:
   - src/SqlFlow.Acquire/Runtime/RetryPolicy.cs
   - src/SqlFlow.Acquire/Runtime/RateLimiter.cs
   - src/SqlFlow.Acquire/Runtime/UrlGuard.cs
+  - src/SqlFlow.Acquire/Runtime/NetworkPolicy.cs
+  - src/SqlFlow.Acquire/Runtime/HttpClientBuilder.cs
   - src/SqlFlow.Acquire/Runtime/HttpExecutor.cs
   - src/SqlFlow.Acquire/Runtime/HeaderRedaction.cs
 related:
@@ -24,7 +26,7 @@ related:
   - wiki-api-fanout
   - wiki-ignored-yaml-keys
   - wiki-pattern-catalog
-updated: 2026-09-09
+updated: 2026-12-11
 ---
 
 # Pattern: surviving a third-party API
@@ -91,18 +93,35 @@ This is per-request tolerance. For a clean end-of-sequence signal, use `stopOnSt
 `urlAllowlist` restricts data-request hosts: `*.suffix` matches the bare domain and any subdomain,
 anything else is an exact host.
 
-Independently of that list, and not disableable by it, private, loopback, link-local (including the
-`169.254.169.254` cloud metadata address), multicast, and unique-local addresses are **always**
-blocked. The allowlist can narrow what is reachable; it can never widen it to include those.
+Independently of that list, and not widened by it, every request runs under the host's network
+policy. Link-local addresses (the `169.254.169.254` cloud metadata endpoint), multicast, the Azure
+wireserver and the other cloud metadata addresses are **never** reachable. Loopback is reachable only
+where the process sets `SQLFLOW_ACQUIRE_ALLOW_LOOPBACK=true`, and a private range only where the
+deployment lists it in `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS`. The allowlist can narrow what is
+reachable; it can never widen it.
 
-Token and discovery calls keep the IP guard but skip the host allowlist, because they are trusted
-configuration rather than data endpoints. So an allowlist entry is never the fix for a failing token
-request.
+**Why the policy judges resolved addresses, not only written ones.** The guard once refused only a
+URL whose host was a literal private address. A host name was let through, so any name that
+resolved to an internal address reached it: a vendor's DNS answer changed between the check and the
+connection (DNS rebinding), or a public name the flow's author controlled simply pointed at the
+metadata endpoint. The handler also followed up to five redirects on its own, unchecked, so a public
+endpoint answering `302 Location: http://169.254.169.254/...` was followed, carrying the flow's own
+headers (an API key header among them) to wherever it pointed. Now the connection callback resolves the name, drops every address the
+policy refuses, and connects to an address it checked, so the answer cannot change in between; and
+the executor follows redirects itself, checking each hop and keeping credentials to the first host.
+The private ranges became listable rather than always refused because a host integrated into a
+private network reaches its APIs through private endpoints by name, which the old guard let through
+by accident; listing the range makes that reach a deployment decision instead.
+
+Token and discovery calls keep the network policy but skip the host allowlist, because they are
+trusted configuration rather than data endpoints. So an allowlist entry is never the fix for a
+failing token request.
 
 `maxResponseBytes` caps a single response held in memory before landing, failing the run with a
 message naming the limit rather than exhausting the node. `verifyTls: false` exists for a source with
-a genuinely broken chain you have decided to trust, and should be treated as a deliberate, reviewed
-exception.
+a genuinely broken chain you have decided to trust, and takes the deployment's agreement
+(`SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS=true`) as well as the flow's: a flow document is a repository
+file, and one line in it should not take every node that runs it off TLS.
 
 ## Character encoding
 

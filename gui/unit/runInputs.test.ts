@@ -5,10 +5,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { DeclaredRunParameter, ResolvedRunValue, RunSetting } from "../src/api/types.ts";
+import type { DeclaredRunParameter, ResolvedRunValue, RunParameterDescriptor, RunSetting } from "../src/api/types.ts";
 import {
-  cleanRunValue, defaultText, formProblems, initialParameterFields, initialSettingFields, parameterOffer, parametersFor, parameterValuesToSend,
-  problemsByParameter, settingPayloadValue, settingsFor, settingsToPayload,
+  cleanRunValue, defaultText, descriptorSetting, formProblems, initialParameterFields, initialSettingFields, parameterOffer, parametersFor,
+  parameterValuesToSend, problemsByParameter, settingPayloadValue, settingsFor, settingsToPayload, wholeNumberSetting,
 } from "../src/features/runs/runInputs.ts";
 
 function parameter(overrides: Partial<DeclaredRunParameter> & { name: string }): DeclaredRunParameter {
@@ -147,5 +147,41 @@ describe("what refuses a run", () => {
     ];
     assert.deepEqual(formProblems(problems, values), ["payload maxRecords is 5000; a run reads the first 1 to 1,000 records of its scope."]);
     assert.deepEqual(formProblems([], values), []);
+  });
+});
+
+describe("a built-in kind's run setting", () => {
+  // An ingestion flow's key match threshold: a run parameter of SQLFlow's own kind that stands in for a setting of the flow's
+  // document, shown under Run settings with the flow's value beside it.
+  const threshold: RunParameterDescriptor = {
+    key: "matchKeysThresholdPercent",
+    input: "WholeNumber",
+    label: "Key match threshold, %",
+    help: "The share of the target this run's key match may mark deleted.",
+    documentKey: "matchKeys.thresholdPercent",
+    documentValue: "20",
+    minimum: 0,
+    maximum: 100,
+  };
+
+  it("is shown as a setting carrying the flow's value and where the flow writes it", () => {
+    const shown = descriptorSetting(threshold);
+    assert.equal(shown.key, "matchKeysThresholdPercent");
+    assert.equal(shown.input, "WholeNumber");
+    assert.equal(shown.documentKey, "matchKeys.thresholdPercent");
+    assert.equal(shown.documentValue, "20");
+    assert.deepEqual([shown.minimum, shown.maximum, shown.choices, shown.operations], [0, 100, [], []]);
+  });
+
+  it("gives the run a whole number within its bounds, nothing when empty, and refuses anything else", () => {
+    const shown = descriptorSetting(threshold);
+    assert.equal(wholeNumberSetting(shown, undefined), undefined);
+    assert.equal(wholeNumberSetting(shown, "  "), undefined);
+    assert.equal(wholeNumberSetting(shown, "100"), 100);
+    assert.equal(wholeNumberSetting(shown, " 0 "), 0);
+    assert.equal(wholeNumberSetting(shown, "101"), null);
+    assert.equal(wholeNumberSetting(shown, "-1"), null);
+    assert.equal(wholeNumberSetting(shown, "12.5"), null);
+    assert.equal(wholeNumberSetting(shown, "lots"), null);
   });
 });

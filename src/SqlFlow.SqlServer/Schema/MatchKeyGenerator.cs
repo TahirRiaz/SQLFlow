@@ -11,9 +11,14 @@ public sealed record MatchKeyScriptOptions
 
     public MatchKeyAction Action { get; init; } = MatchKeyAction.Tag;
 
-    /// <summary>Skip the action (and report the breach) when more than this percentage of the target would be
-    /// affected.</summary>
+    /// <summary>Skip the action (and report the breach) when more than this percentage of the rows the pass weighs would be
+    /// affected: the target's rows within <see cref="TargetFilter"/>, and in tag mode only those not marked deleted yet and
+    /// within the ignore window, so rows marked long ago never dilute the share.</summary>
     public int ActionThresholdPercent { get; init; } = 20;
+
+    /// <summary>Skip the action (and report the breach) when more than this many rows would be affected, whatever their share;
+    /// null for no bound. A run given it lets through at most what a person was shown (an approval of a withheld key match).</summary>
+    public long? ActionThresholdRows { get; init; }
 
     /// <summary>Tag mode only: tag a row only when its <see cref="DateColumn"/> is within this many months.</summary>
     public int? IgnoreDeletedRowsAfterMonths { get; init; }
@@ -35,12 +40,19 @@ public sealed record MatchKeyScriptOptions
 
     /// <summary>The row-status column (RowStatus_DW), stamped 'D' on tag and reset 'U' on resurrect; null to skip.</summary>
     public string? RowStatusColumn { get; init; }
+
+    /// <summary>Withhold the action, whatever the threshold allows, when the source key table holds no key while the target
+    /// has candidates: a run given a threshold of its own still refuses a source read that came back empty, which is more
+    /// often a broken read than a source that removed everything. Off for a run held to its document's threshold, which
+    /// keeps the document's meaning (a threshold of 100 lets a full wipe through).</summary>
+    public bool WithholdWhenSourceEmpty { get; init; }
 }
 
 /// <summary>The counters the key-match script reports as its single result row.</summary>
 public sealed record MatchKeyCounters
 {
-    /// <summary>Total rows in the target before the action.</summary>
+    /// <summary>The rows the pass weighed before the action: the target's rows within its filter, and in tag mode only those not
+    /// marked deleted yet and within the ignore window. The share of them the candidates are is what the threshold holds.</summary>
     public long TotalRows { get; init; }
 
     /// <summary>Target rows whose keys are missing from the source key set (within the filters/window).</summary>
@@ -52,8 +64,16 @@ public sealed record MatchKeyCounters
     /// <summary>Tag mode: previously tagged rows whose keys reappeared in the source, now un-tagged.</summary>
     public long ResurrectedRows { get; init; }
 
-    /// <summary>True when the candidate percentage exceeded the threshold and the action was skipped.</summary>
+    /// <summary>True when the action was skipped: the candidate percentage exceeded the threshold, or the source key table
+    /// was empty under <see cref="MatchKeyScriptOptions.WithholdWhenSourceEmpty"/>.</summary>
     public bool ThresholdBreached { get; init; }
+
+    /// <summary>True when the source key table held no key.</summary>
+    public bool SourceEmpty { get; init; }
+
+    /// <summary>True when the target carried the note an earlier key match left when it withheld its action
+    /// (<see cref="MatchKeyNote.PropertyName"/>), as the script found it.</summary>
+    public bool NoteFound { get; init; }
 }
 
 /// <summary>
@@ -66,7 +86,9 @@ public sealed record MatchKeyCounters
 /// positives), the action threshold is actually enforced and a breach is reported (legacy carried the column
 /// but hardcoded 20 and skipped silently), and a tagged row whose key REAPPEARS in the source is un-tagged
 /// (legacy never cleared DeletedDate_DW) and stamped UpdatedDate_DW, so a reader windowing on the update column
-/// meets the row again. One script, one result row of counters. Pure text generation.
+/// meets the row again. One script, one result row of counters, which also says whether the source key table was empty and
+/// whether the target carries the note an earlier key match left when it withheld its action; <see cref="WriteNote"/> and
+/// <see cref="ClearNote"/> keep that note (<see cref="MatchKeyNote"/>). Pure text generation.
 /// </summary>
 public static class MatchKeyGenerator
 {
@@ -84,6 +106,11 @@ public static class MatchKeyGenerator
         if (options.ActionThresholdPercent is < 0 or > 100)
         {
             throw new SqlFlowException($"ActionThresholdPercent must be 0 to 100, got {options.ActionThresholdPercent}.");
+        }
+
+        if (options.ActionThresholdRows is < 0)
+        {
+            throw new SqlFlowException($"ActionThresholdRows must be 0 or more, got {options.ActionThresholdRows}.");
         }
 
         if (options.Action == MatchKeyAction.Tag && string.IsNullOrWhiteSpace(options.DeletedDateColumn))
@@ -155,22 +182,85 @@ public static class MatchKeyGenerator
                 """;
         }
 
+        // A run given a threshold of its own withholds the action when the source read no key at all.
+        var emptySource = options.WithholdWhenSourceEmpty
+            ? """
+
+                IF @SourceEmpty = 1 AND @Candidates > 0
+                    SET @Breached = 1;
+                """
+            : string.Empty;
+
+        // A run given a bound on rows withholds the action when more would be marked or deleted, whatever their share.
+        var rowBound = options.ActionThresholdRows is { } rows
+            ? $"""
+
+                IF @Candidates > {rows.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                    SET @Breached = 1;
+                """
+            : string.Empty;
+
+        // The share is of the rows the pass weighs, the population its candidates are drawn from: within the target filter,
+        // and in tag mode not marked yet and within the ignore window. A table whose earlier marks were counted would let a
+        // broken read of what is left through: after 80 of 100 rows are marked, losing the other 20 is all of the live rows,
+        // not 20% of the table.
         return $"""
             SET NOCOUNT ON;
             DECLARE @Total bigint = 0, @Candidates bigint = 0, @Affected bigint = 0, @Resurrected bigint = 0, @Breached bit = 0;
-            SELECT @Total = COUNT_BIG(*) FROM {trg};
+            SELECT @Total = COUNT_BIG(*) FROM {trg} AS trg WHERE 1=1{candidatePredicates}{targetFilter};
             SELECT @Candidates = COUNT_BIG(*) FROM {trg} AS trg WHERE {missing}{candidatePredicates}{targetFilter};
+            DECLARE @SourceEmpty bit = CASE WHEN EXISTS (SELECT 1 FROM {keys}) THEN 0 ELSE 1 END;
             IF @Total > 0 AND @Candidates * 100.0 / @Total > {options.ActionThresholdPercent}
-                SET @Breached = 1;
+                SET @Breached = 1;{rowBound}{emptySource}
             IF @Breached = 0 AND @Candidates > 0
             BEGIN
                 {actionStatement}
                 SET @Affected = @@ROWCOUNT;
             END;
             {resurrect}
-            SELECT @Total AS TotalRows, @Candidates AS CandidateRows, @Affected AS AffectedRows, @Resurrected AS ResurrectedRows, @Breached AS ThresholdBreached;
+            SELECT @Total AS TotalRows, @Candidates AS CandidateRows, @Affected AS AffectedRows, @Resurrected AS ResurrectedRows, @Breached AS ThresholdBreached,
+                   @SourceEmpty AS SourceEmpty,
+                   CAST(CASE WHEN EXISTS ({NoteLookup(target)}) THEN 1 ELSE 0 END AS bit) AS NoteFound;
             """;
     }
+
+    /// <summary>
+    /// The statement that leaves <paramref name="note"/> on <paramref name="target"/> as its extended property
+    /// <see cref="MatchKeyNote.PropertyName"/>, replacing a note an earlier run left. Changing an extended property needs ALTER
+    /// on the table.
+    /// </summary>
+    public static string WriteNote(RelationalObject target, MatchKeyNote note)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(note);
+        var value = Literal(note.ToJson());
+        return $"""
+            IF EXISTS ({NoteLookup(target)})
+                EXEC sys.sp_updateextendedproperty @name = N'{MatchKeyNote.PropertyName}', @value = N'{value}',
+                     @level0type = N'SCHEMA', @level0name = N'{Literal(target.Schema)}', @level1type = N'TABLE', @level1name = N'{Literal(target.Name)}';
+            ELSE
+                EXEC sys.sp_addextendedproperty @name = N'{MatchKeyNote.PropertyName}', @value = N'{value}',
+                     @level0type = N'SCHEMA', @level0name = N'{Literal(target.Schema)}', @level1type = N'TABLE', @level1name = N'{Literal(target.Name)}';
+            """;
+    }
+
+    /// <summary>The statement that takes the note off <paramref name="target"/>, when it carries one.</summary>
+    public static string ClearNote(RelationalObject target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return $"""
+            IF EXISTS ({NoteLookup(target)})
+                EXEC sys.sp_dropextendedproperty @name = N'{MatchKeyNote.PropertyName}',
+                     @level0type = N'SCHEMA', @level0name = N'{Literal(target.Schema)}', @level1type = N'TABLE', @level1name = N'{Literal(target.Name)}';
+            """;
+    }
+
+    /// <summary>The note's extended property on the target table, as a subquery.</summary>
+    private static string NoteLookup(RelationalObject target)
+        => $"SELECT 1 FROM sys.extended_properties AS ep WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.name = N'{MatchKeyNote.PropertyName}' "
+           + $"AND ep.major_id = OBJECT_ID(N'{Literal(Qualify(target))}', N'U')";
+
+    private static string Literal(string text) => text.Replace("'", "''", StringComparison.Ordinal);
 
     // NULL-safe key equality: a NULL key matches a NULL key (the legacy string comparison treated NULLs as
     // equal), so a NULL-keyed target row is never reported missing against a NULL-keyed source row.

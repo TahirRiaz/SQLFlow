@@ -140,7 +140,8 @@ If the run fails after indexes were disabled, the engine makes a best-effort reb
 
 - `EnableStreaming = true` and `BulkCopyTimeout = 0` (no timeout).
 - `BatchSize` from `load.batchSize`, `TableLock` from `load.tableLock`.
-- A 1:1 column-name mapping for every field the source reader exposes, so target column order does not matter but names must match.
+- A mapping from every field the source reader exposes, by ordinal, to its target column as the table spells it: the column named exactly as the field, otherwise the one column whose name differs from it only in case. Target column order does not matter. The schema step matches names ignoring case ([schema evolution](../concepts/schema-evolution.md#file-flows-diff-and-generated-ddl)), so it adds no column `NewValue` to a table holding `newValue`, while SqlBulkCopy matches a destination name case-sensitively whatever the database's collation; the loader therefore reads the target's column names from `sys.columns` before the copy and loads the field `NewValue` into `newValue`.
+- Before any row is sent, the load stops with an error naming the column and the target when a field has no target column (`Source column 'Country' has no column in target [dbo].[Orders] to load into.`), when it matches several target columns that differ only in case and none exactly (a case-sensitive collation allows both), or when two fields would load into the same column. A target that shows no columns, because it is missing or its definition is hidden from the load's login, stops it too.
 - The returned row count is `SqlBulkCopy.RowsCopied64`.
 
 Two supporting pieces:

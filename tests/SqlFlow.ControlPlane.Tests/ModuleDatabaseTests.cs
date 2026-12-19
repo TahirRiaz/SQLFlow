@@ -117,7 +117,11 @@ public sealed class ModuleDatabaseTests
 
         Assert.Same(database, Assert.Single(provider.GetServices<ModuleDatabase>()));
         Assert.Same(database, provider.GetRequiredService<ModuleDatabase<ProbeContextV1>>());
-        Assert.Equal(Placeholder, context.Database.GetConnectionString());
+        // EF Core rewrites the connection string it is given, naming itself as the application when the string names none,
+        // so the context's string is the catalog's with that one key added.
+        var connection = new SqlConnectionStringBuilder(context.Database.GetConnectionString());
+        connection.Remove("Application Name");
+        Assert.Equal(new SqlConnectionStringBuilder(Placeholder).ConnectionString, connection.ConnectionString);
     }
 
     [Fact]

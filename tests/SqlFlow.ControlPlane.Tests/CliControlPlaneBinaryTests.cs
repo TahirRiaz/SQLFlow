@@ -477,11 +477,10 @@ public sealed class CliControlPlaneBinaryTests : IDisposable
     }
 
     [SkippableFact]
-    public async Task Trigger_WithReadOnlyToken_Succeeds_BecauseRunningIsNotScopeGated()
+    public async Task Trigger_WithReadOnlyToken_IsRefused_NamingTheOperateScope()
     {
-        // The privilege model has two tiers: any authenticated caller may run flows, and only user administration is
-        // scope-gated. So a token minted with just the read scope triggers a run rather than being turned away for
-        // lacking "operate".
+        // Running a flow needs the operate scope. A viewer's token (read alone) is refused with 403, and the CLI says
+        // which scope the call needed and which the credential carries, rather than queuing a run.
         var (dll, url, cs) = await RequireAsync();
         var username = "cli-cp-viewer-" + Suffix();
         const string password = "a-long-viewer-password-12";
@@ -495,9 +494,10 @@ public sealed class CliControlPlaneBinaryTests : IDisposable
                 dll, ["trigger", "--repo", repoName, "--flow", flowName, "--json"],
                 env: CliEnv(url, ("SQLFLOW_TOKEN", token)), workingDirectory: _dir);
 
-            Assert.True(result.Exit == 0, result.AllOutput);
-            using var accepted = JsonDocument.Parse(result.StdOut);
-            Assert.Equal("queued", accepted.RootElement.GetProperty("status").GetString());
+            Assert.True(result.Exit != 0, result.AllOutput);
+            Assert.Contains("403", result.StdErr, StringComparison.Ordinal);
+            Assert.Contains("'operate' scope", result.StdErr, StringComparison.Ordinal);
+            Assert.Contains("sqlflow whoami", result.StdErr, StringComparison.Ordinal);
         }
         finally
         {
@@ -657,7 +657,8 @@ public sealed class CliControlPlaneBinaryTests : IDisposable
     public async Task Repos_Register_RefusesARawSecretAsCredential()
     {
         var (dll, url, cs) = await RequireAsync();
-        var (username, password) = await SeedOperatorAsync(cs);
+        // Registering a source is an administrator's, so the refusal checked here is the raw secret's, not the scope's.
+        var (username, password) = await SeedAdminAsync(cs);
         var token = await MintPatAsync(url, username, password);
 
         try
@@ -1028,6 +1029,14 @@ public sealed class CliControlPlaneBinaryTests : IDisposable
         var username = "cli-cp-op-" + Suffix();
         const string password = "a-long-operator-password-1";
         await SeedUserAsync(cs, username, password, RoleNames.Operator, "read operate");
+        return (username, password);
+    }
+
+    private static async Task<(string Username, string Password)> SeedAdminAsync(string cs)
+    {
+        var username = "cli-cp-admin-" + Suffix();
+        const string password = "a-long-admin-password-1";
+        await SeedUserAsync(cs, username, password, RoleNames.Admin, "read operate admin author node");
         return (username, password);
     }
 

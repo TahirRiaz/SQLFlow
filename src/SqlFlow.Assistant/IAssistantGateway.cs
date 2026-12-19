@@ -60,6 +60,13 @@ public sealed class AssistantRequest
     /// </summary>
     public required string ConversationKey { get; init; }
 
+    /// <summary>
+    /// The GUI chat conversation the question is asked in; null anywhere else (the Slack bot). The MCP address names it
+    /// (<see cref="McpOptions.ConversationQueryName"/>), so a diagram <c>render_diagram</c> draws is stored there for the
+    /// chat to draw; a run that names none is not offered the tool, since nothing would show the drawing.
+    /// </summary>
+    public Guid? ChatConversationId { get; init; }
+
     /// <summary>The conversation's transcript excluding the new question, oldest first. Providers
     /// with server-side state consume it only when rebuilding; stateless providers send it on
     /// every call (capped by <see cref="AssistantSettings.MaxReplayMessages"/>).</summary>

@@ -43,10 +43,11 @@ public sealed class ChatAnswerDisclosureTests
             .WithSetting("ControlPlane:Assistant:Anthropic:Model", "claude-test-model")
             .WithServices(services => services.AddSingleton<IAssistantGateway>(gateway));
         using var client = factory.CreateClient();
-        var userId = Guid.NewGuid();
+        // A session acts with its account as the catalog holds it, so the person asking is an account there.
+        var userId = await factory.AddAccountAsync("chat-disclosure-user", RoleNames.Operator);
         var nowUtc = DateTime.UtcNow;
         var token = factory.Services.GetRequiredService<TokenIssuer>()
-            .Issue("chat-disclosure-user", ["read", "operate"], nowUtc, "Operator", userId, nowUtc).Token;
+            .Issue("chat-disclosure-user", ["read", "operate"], nowUtc, RoleNames.Operator, userId, nowUtc).Token;
         await using var db = CatalogDatabase.Create(cs);
 
         try
@@ -106,8 +107,9 @@ public sealed class ChatAnswerDisclosureTests
         await using var factory = new ControlPlaneAppFactory().WithCatalog(cs);
         using var client = factory.CreateClient();
         var nowUtc = DateTime.UtcNow;
+        var readerId = await factory.AddAccountAsync("chat-disclosure-off", RoleNames.Viewer);
         var token = factory.Services.GetRequiredService<TokenIssuer>()
-            .Issue("chat-disclosure-off", ["read"], nowUtc, "Reader", Guid.NewGuid(), nowUtc).Token;
+            .Issue("chat-disclosure-off", ["read"], nowUtc, RoleNames.Viewer, readerId, nowUtc).Token;
 
         var capabilities = await GetAsync<ChatCapabilitiesDto>(client, token, "/api/v1/chat/capabilities");
 

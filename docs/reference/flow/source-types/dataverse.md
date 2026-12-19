@@ -221,6 +221,9 @@ not used. A backfill window (`--from`/`--to`) or a file pattern does not apply t
   `maxPageMegabytes` fails the run naming `pageSize` and `maxPageMegabytes`.
 - Every request goes to the environment's own host only. A next link to any other host stops the read before the token
   is sent anywhere; a page that points back at itself, or a long run of empty pages that keep pointing on, stops it too.
+- The environment is reached only at an address the host's network policy allows, as every HTTP request a flow makes
+  is: an environment behind a private endpoint resolves to a private address, which takes its range in
+  `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS` ([acquisition network settings](../../concepts/environment-variables.md#acquisition-network-settings)).
 - The Web API takes request URLs up to 32,768 characters. A table so wide that its column list passes that is read
   without `$select` (every column comes back and the reader keeps its own); a `filter` too long even then is refused.
 - Service protection answers 429 with `Retry-After`; the reader waits at least that long (up to `maxRetryDelaySeconds`)

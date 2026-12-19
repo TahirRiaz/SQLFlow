@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using SqlFlow.Core;
+using SqlFlow.Core.Ingestion;
 using SqlFlow.Core.Secrets;
 
 namespace SqlFlow.Cli.Remote;
@@ -58,7 +59,7 @@ internal static partial class RemoteVerbs
     /// stdin), a pasted PAT (<c>--with-token</c>), or the RFC 8628 device grant for SSO users
     /// (<c>--device</c>). Password and device sign-ins yield a short-lived session JWT which is immediately
     /// used to mint a PAT (name <c>--token-name</c>, expiry <c>--expires-days</c>, default 90, or
-    /// <c>--no-expiry</c>); the PAT is what gets stored, never the password and never the expiring JWT, so the
+    /// <c>--no-expiry</c>, the longest the control plane allows); the PAT is what gets stored, never the password and never the expiring JWT, so the
     /// stored credential is always revocable server-side. <c>--no-store</c> prints the minted secret once
     /// instead of writing the file (the CI bootstrap path). <c>--scopes "read operate"</c> narrows the token
     /// below the account's own scopes.
@@ -110,7 +111,23 @@ internal static partial class RemoteVerbs
                     return 1;
                 }
 
-                var session = await client.LoginAsync(username.Trim(), password, ct).ConfigureAwait(false);
+                SessionResponse session;
+                try
+                {
+                    session = await client.LoginAsync(username.Trim(), password, ct).ConfigureAwait(false);
+                }
+                catch (SqlFlowException ex)
+                {
+                    if (!await PasswordSignInIsBreakGlassAsync(client, ct).ConfigureAwait(false))
+                    {
+                        throw;
+                    }
+
+                    Console.Error.WriteLine($"ERROR  {SecretHygiene.RedactedMessage(ex)}");
+                    Console.Error.WriteLine("       Password sign-in on this control plane is the administrator's break-glass account only. Everyone else signs in with Microsoft: run 'sqlflow login' without --username and approve in the browser, or with --device on a machine without one.");
+                    return 1;
+                }
+
                 client.BearerToken = session.AccessToken;
                 subject = session.Subject;
                 grantedScopes = string.Join(' ', session.Scopes);
@@ -139,6 +156,23 @@ internal static partial class RemoteVerbs
             Console.WriteLine($"     {url} is the current control plane.");
             return 0;
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether the control plane keeps password sign-in for its break-glass account alone, read after a password
+    /// sign-in failed so the refusal can say where everyone else signs in. False when its sign-in methods cannot be read
+    /// (the caller then reports the sign-in's own failure) or it predates the setting.</summary>
+    private static async Task<bool> PasswordSignInIsBreakGlassAsync(ControlPlaneClient client, CancellationToken ct)
+    {
+        try
+        {
+            var providers = await client.GetAuthProvidersAsync(ct).ConfigureAwait(false);
+            return string.Equals(providers.LocalSignIn, "breakGlass", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is SqlFlowException or HttpRequestException)
+        {
+            Console.Error.WriteLine($"NOTE  the control plane's sign-in methods could not be read ({SecretHygiene.RedactedMessage(ex)}).");
+            return false;
+        }
     }
 
     /// <summary>'sqlflow logout --url &lt;u&gt;': revokes the stored token server-side (when its id is known)
@@ -306,7 +340,9 @@ internal static partial class RemoteVerbs
                 IncludeAll: args.Contains("--include-all"),
                 Operation: parameters.Operation,
                 Values: parameters.Values.Count > 0 ? parameters.Values : null,
-                Payload: parameters.Payload is null ? null : JsonDocument.Parse(parameters.Payload).RootElement.Clone());
+                Payload: parameters.Payload is null ? null : JsonDocument.Parse(parameters.Payload).RootElement.Clone(),
+                MatchKeysThresholdPercent: parameters.MatchKeysThresholdPercent,
+                MatchKeysThresholdRows: parameters.MatchKeysThresholdRows);
             var outcome = await client.TriggerRunAsync(request, ct).ConfigureAwait(false);
 
             if (outcome.Run is { } run)
@@ -1165,6 +1201,21 @@ internal static partial class RemoteVerbs
             Console.WriteLine("  backfill:    reprocess from source min (reads MIN from source instead of MAX from target)");
         }
 
+        if (run.MatchKeysThresholdPercent is { } threshold)
+        {
+            Console.WriteLine($"  key match:   the run's own threshold, {threshold}% (in place of the flow's matchKeys.thresholdPercent){(run.RequestedBy is null ? string.Empty : $", given by {run.RequestedBy}")}");
+        }
+
+        if (run.MatchKeysThresholdRows is { } rows)
+        {
+            Console.WriteLine($"  key match:   at most {rows} row(s) marked or deleted, whatever their share{(run.RequestedBy is null ? string.Empty : $", given by {run.RequestedBy}")}");
+        }
+
+        if (KeyMatchLine(run.MatchKeysJson) is { } keyMatch)
+        {
+            Console.WriteLine($"  key match:   {keyMatch}");
+        }
+
         if (run.IncrementalMode is not null)
         {
             Console.WriteLine($"  incremental: {run.IncrementalMode}{(run.IncrementalWatermark is null ? string.Empty : $", watermark {run.IncrementalWatermark} ({run.IncrementalWatermarkSource})")}{(run.IncrementalFilter is null ? string.Empty : $", filter {run.IncrementalFilter}")}");
@@ -1185,6 +1236,46 @@ internal static partial class RemoteVerbs
             Console.WriteLine($"  failed at:   statement {run.FailedStatementOrdinal} ({run.FailedStatementStep})");
             Console.WriteLine(Indent(run.FailedStatementSql, "      "));
         }
+    }
+
+    /// <summary>
+    /// What a run's key match came to, in a line (sqlflow/docs/reference/flow/ing-match-keys-threshold.md): the rows it found gone
+    /// of the rows it weighed and what it did with them, or that it held them and why; null for a run that ran none.
+    /// </summary>
+    internal static string? KeyMatchLine(string? matchKeysJson)
+    {
+        MatchKeyOutcome? outcome;
+        try
+        {
+            outcome = MatchKeyOutcome.FromJson(matchKeysJson);
+        }
+        catch (SqlFlowException ex)
+        {
+            return ex.Message;
+        }
+
+        if (outcome is null)
+        {
+            return null;
+        }
+
+        if (outcome.Withheld == MatchKeyWithheldReasons.EmptySource)
+        {
+            return "the source's key read landed no key, so it marked nothing (withheld: empty-source)";
+        }
+
+        var found = string.Create(CultureInfo.InvariantCulture,
+            $"{outcome.CandidateRows} of {outcome.TotalRows} row(s) ({outcome.CandidatePercent:0.#}%) gone from the source");
+        if (outcome.Withheld is null)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{found}, {outcome.AffectedRows} {(outcome.Action == "delete" ? "deleted" : "marked deleted")}");
+        }
+
+        var limit = outcome.ThresholdRows is { } rows && outcome.CandidateRows > rows
+            ? string.Create(CultureInfo.InvariantCulture, $"the {rows} row(s) the run allowed")
+            : string.Create(CultureInfo.InvariantCulture, $"its {outcome.ThresholdPercent}% threshold");
+        return $"{found}, held for approval, above {limit}: approve them on the run's page (Approve)";
     }
 
     private static void PrintTraceEntry(RunTraceEntryDto entry)

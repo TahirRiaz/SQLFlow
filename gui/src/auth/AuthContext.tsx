@@ -5,11 +5,13 @@ import type { EntraProviderInfo } from "../api/types";
 import { EntraAccessError, noteEntraAccessFailure, setEntraAccess, takeEntraAccessAnswer } from "./entraAccess";
 import type { EntraSignInState } from "./entraSignIn";
 import { saveLoginPrefs } from "./loginPrefs";
+import { holdsScope } from "./scopes";
 import {
   acquireEntraAccess,
   finishEntraAccessSignIn,
   finishEntraSignIn,
   forgetEntraAccounts,
+  refreshEntraIdToken,
   startEntraAccessSignIn,
   startEntraSignIn,
 } from "./msal";
@@ -22,6 +24,9 @@ export interface Session {
   role: string | null;
   scopes: string[];
   expiresAtMs: number;
+  /** Where the account signs in (`local` or `entra`); null for the bootstrap session and a session stored before the
+   * control plane said. An Entra session renews with a fresh Entra ID token, so a role change in Entra lands at the roll. */
+  provider: string | null;
   /** Which storage backer holds this session, and so whether it outlives the tab. Derived from where it was found
    * on restore rather than trusted from the stored payload. */
   remember: boolean;
@@ -102,13 +107,32 @@ function restoreSession(): Session | null {
 
       // Both flags are derived, never read back from the payload: which store held it is what "remember" means, and
       // only a user-backed session (one with a role behind it) is one the server will roll.
-      return { ...parsed, remember, renewable: parsed.role !== null };
+      return { ...parsed, provider: parsed.provider ?? null, remember, renewable: parsed.role !== null };
     } catch {
       store.removeItem(STORAGE_KEY);
     }
   }
 
   return null;
+}
+
+/**
+ * A fresh Entra ID token for the person an Entra session belongs to, so its roll takes the role their app roles map to
+ * now; undefined when Microsoft gives none silently (no Microsoft sign-in left in the browser, sign-in off), and the roll
+ * then keeps the role the last sign-in gave. The reason is logged, since the session itself goes on.
+ */
+async function freshEntraIdToken(subject: string): Promise<string | undefined> {
+  try {
+    const { entra } = await authApi.providers();
+    if (!entra.enabled) {
+      return undefined;
+    }
+
+    return await refreshEntraIdToken(entra, subject);
+  } catch (error) {
+    console.warn("The session renews without a fresh Microsoft identity token, so it keeps the role its last sign-in gave.", error);
+    return undefined;
+  }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -256,7 +280,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       inFlight = true;
       try {
-        const response = await authApi.renew();
+        const response = await authApi.renew(session.provider === "entra" ? await freshEntraIdToken(session.subject) : undefined);
         if (cancelled) {
           return;
         }
@@ -269,6 +293,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role: response.role,
           scopes: response.scopes,
           expiresAtMs: Date.now() + response.expiresIn * 1000,
+          provider: response.provider ?? null,
         }, session.remember, true);
       } catch (error) {
         if (cancelled) {
@@ -340,6 +365,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: response.role,
       scopes: response.scopes,
       expiresAtMs: Date.now() + response.expiresIn * 1000,
+      provider: response.provider ?? null,
     }, remember, true);
   }, [beginSession]);
 
@@ -352,15 +378,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: response.role,
       scopes: response.scopes,
       expiresAtMs: Date.now() + response.expiresIn * 1000,
+      provider: response.provider ?? "entra",
     }, signIn.state.remember, true);
     return signIn.state.returnTo;
   }, [beginSession]);
 
   const loginBootstrap = useCallback(async (secret: string) => {
-    // The bootstrap secret is the root credential: request everything it grants. A break-glass session is never
-    // persisted across a browser restart, so it always uses the ephemeral (sessionStorage) backer, and it never
-    // rolls: it is meant to lapse and be re-presented deliberately.
-    const scopes = ["read", "operate", "admin"];
+    // The bootstrap secret is the root credential: request every person's scope it grants (the node scope is fleet
+    // traffic, not a person's). A break-glass session is never persisted across a browser restart, so it always uses
+    // the ephemeral (sessionStorage) backer, and it never rolls: it is meant to lapse and be re-presented deliberately.
+    const scopes = ["read", "operate", "author", "admin"];
     const response = await authApi.bootstrapToken(secret, scopes);
     beginSession({
       token: response.accessToken,
@@ -368,6 +395,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: null,
       scopes,
       expiresAtMs: Date.now() + response.expiresIn * 1000,
+      provider: null,
     }, false, false);
   }, [beginSession]);
 
@@ -376,17 +404,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(() => ({
     session,
     sessionEndedReason,
-    // The privilege model has two tiers, mirroring the control plane's authorization policies: any authenticated
-    // user gets the whole operational product, and only user administration (the "admin" scope) is fenced off. So
-    // read/operate/author are granted to any live session, and only "admin" consults the token's scopes. This keeps
-    // the UI from hiding a feature the API would in fact allow.
-    hasScope: (scope: string) => {
-      if (session === null) {
-        return false;
-      }
-
-      return scope === "admin" ? session.scopes.includes("admin") : true;
-    },
+    // The session's own scopes, as the control plane's policies read them from its token: a viewer reads, an operator
+    // also runs and authors, and an admin also administers. An action the session's role does not carry is left out
+    // rather than offered and then refused.
+    hasScope: (scope: string) => holdsScope(session?.scopes, scope),
     loginLocal,
     // Starting a sign-in touches no session: the page leaves, and completeLoginEntra begins the session on its return.
     loginEntra: startEntraSignIn,
@@ -435,15 +456,15 @@ export function HostedAuthProvider({ identity, token, onSignOut, children }: {
         scopes: identity.scopes,
         // The host keeps the credential alive and says when it ends, so the session here never lapses by the clock.
         expiresAtMs: Number.MAX_SAFE_INTEGER,
+        provider: null,
         remember: false,
         renewable: false,
       };
     return {
       session,
       sessionEndedReason: null,
-      // The same two tiers as a browser's session: any signed-in person has the operational product, and only the
-      // admin surface reads the scopes.
-      hasScope: (scope: string) => session !== null && (scope !== "admin" || session.scopes.includes("admin")),
+      // The scopes the host says the person holds, read as a browser's session reads its own.
+      hasScope: (scope: string) => holdsScope(session?.scopes, scope),
       loginLocal: hostSignsIn,
       loginEntra: hostSignsIn,
       completeLoginEntra: hostSignsIn,

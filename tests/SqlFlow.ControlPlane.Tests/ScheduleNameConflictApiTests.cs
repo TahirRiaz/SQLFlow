@@ -69,7 +69,7 @@ public sealed class ScheduleNameConflictApiTests
             using var client = factory.CreateClient();
             using var tokenResponse = await client.PostAsJsonAsync(
                 new Uri("/api/v1/auth/token", UriKind.Relative),
-                new TokenRequest(ControlPlaneAppFactory.BootstrapSecret, null, ["operate"]));
+                new TokenRequest(ControlPlaneAppFactory.BootstrapSecret, null, ["read", "operate"]));
             tokenResponse.EnsureSuccessStatusCode();
             var token = (await tokenResponse.Content.ReadFromJsonAsync<TokenResponse>())!.AccessToken;
 

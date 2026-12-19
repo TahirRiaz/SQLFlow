@@ -55,7 +55,7 @@ related:
   - wiki-semantic-layer-is-the-allow-list
   - wiki-ai-contexts-are-files-an-admin-approves
   - wiki-dispatch-in-control-plane
-updated: 2026-11-17
+updated: 2026-12-11
 ---
 
 # A report is a flow type that is never run: a document of read-only queries a person runs on demand
@@ -135,7 +135,7 @@ A run names a report and a query and gives values. It carries no statement, and 
 task refuses the operation. The statement is read from the report's synced text, with the reader that accepted it at
 sync, so what the page shows as the statement and what runs are one text.
 
-This is what lets any signed-in person run a report without the approval step a question's query has. That step exists
+This is what lets any person holding the `operate` scope run a report without the approval step a question's query has. That step exists
 because the statement is composed at the time of asking, so a person has to see it before it runs
 ([ad-hoc business queries](../../reference/concepts/data-operations.md#ad-hoc-business-queries)). A report's statement
 was seen when it was merged.

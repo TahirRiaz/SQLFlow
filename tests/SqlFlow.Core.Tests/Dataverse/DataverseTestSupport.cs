@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging.Abstractions;
+using SqlFlow.Acquire.Runtime;
 using SqlFlow.Core.Dataverse;
 using SqlFlow.Core.Model;
 using SqlFlow.Core.Secrets;
@@ -77,7 +78,7 @@ internal sealed class ScriptedTokens : IDataverseTokenProvider
 /// <summary>Builds readers, specs and rows against a <see cref="FakeDataverse"/>.</summary>
 internal static class DataverseTesting
 {
-    public static DataverseSourceReader Reader(FakeDataverse service, InstantClock? clock = null, ScriptedTokens? tokens = null)
+    public static DataverseSourceReader Reader(FakeDataverse service, InstantClock? clock = null, ScriptedTokens? tokens = null, NetworkPolicy? network = null)
     {
         var scripted = tokens ?? new ScriptedTokens();
         return new DataverseSourceReader(
@@ -86,7 +87,8 @@ internal static class DataverseTesting
             service,
             _ => scripted,
             clock ?? new InstantClock(),
-            NullLogger.Instance);
+            NullLogger.Instance,
+            network ?? new NetworkPolicy());
     }
 
     public static SourceSpec Spec(params (string Key, string? Value)[] options)

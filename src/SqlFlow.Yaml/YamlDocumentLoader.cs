@@ -475,6 +475,26 @@ public sealed class YamlDocumentLoader
         => string.IsNullOrWhiteSpace(flowType) ? null : _kinds.GetValueOrDefault(flowType.Trim());
 
     /// <summary>
+    /// The operation a run of a <paramref name="flowKind"/> flow performs when it is given <paramref name="operation"/>:
+    /// the one the kind declares under that name, or, when none is named, the kind's default (the first it declares).
+    /// Null for a built-in or unknown kind, a kind that declares no operations, and a name the kind does not declare
+    /// (which <see cref="ValidateRunParameters"/> refuses). Every boundary that asks what a run will do (a run's
+    /// explanation, a schedule's preview of its members, the control plane's refusal of a destructive operation to an AI
+    /// client) asks here, so the default is resolved one way.
+    /// </summary>
+    public Core.Runs.FlowKindOperation? PerformedOperation(string? flowKind, string? operation)
+    {
+        if (FindKind(flowKind) is not { Operations.Count: > 0 } kind)
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(operation)
+            ? kind.Operations[0]
+            : kind.Operations.FirstOrDefault(o => string.Equals(o.Name, operation.Trim(), StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Why a document of kind <paramref name="flowKind"/> is never run, or null for a kind that runs. Two kinds never
     /// do: a lineage description (<c>lin</c>), which is read for lineage only, and a report (<c>rpt</c>), whose queries
     /// a person runs from its page. A boundary that would queue a run without checking its parameters (the anchor of a

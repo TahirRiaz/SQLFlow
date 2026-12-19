@@ -69,6 +69,42 @@ public sealed class StorageAreaRulesTests
     }
 
     [Fact]
+    public void TheAccessAudit_IsKept_UntilTheRetentionItsConfigurationSets()
+    {
+        static StorageArea Audit(ControlPlaneOptions options)
+            => new CatalogStorageContributor(options).Areas.Single(a => a.Id == CatalogStorageContributor.AccessAuditArea);
+
+        var options = new ControlPlaneOptions();
+        Assert.Equal(AccessAuditOptions.DefaultRetentionDays, options.AccessAudit.RetentionDays);
+        var kept = Audit(options);
+        Assert.Equal(StorageVerdict.Keep, kept.Verdict);
+        Assert.Null(kept.Retention);
+        Assert.Equal("After 400 days", kept.Brief);
+        Assert.Contains("ControlPlane:AccessAudit:RetentionDays is 400", kept.Lifecycle, StringComparison.Ordinal);
+        Assert.False(kept.Grows);
+
+        options.AccessAudit.RetentionDays = 0;
+        Assert.Equal("Never removed", Audit(options).Brief);
+        Assert.True(Audit(options).Grows);
+
+        options.AccessAudit.RetentionDays = 90;
+        options.Maintenance.Enabled = false;
+        Assert.Contains("ControlPlane:Maintenance:Enabled is off", Audit(options).Lifecycle, StringComparison.Ordinal);
+        Assert.True(Audit(options).Grows);
+
+        foreach (var days in new[] { 0, 1, AccessAuditOptions.MaxRetentionDays })
+        {
+            new AccessAuditOptions { RetentionDays = days }.Validate();
+        }
+
+        foreach (var days in new[] { -1, AccessAuditOptions.MaxRetentionDays + 1 })
+        {
+            var refused = Assert.Throws<InvalidOperationException>(() => new AccessAuditOptions { RetentionDays = days }.Validate());
+            Assert.Contains("ControlPlane:AccessAudit:RetentionDays", refused.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void Check_NamesEveryBrokenRule()
     {
         var problems = StorageAreaRules.Check(

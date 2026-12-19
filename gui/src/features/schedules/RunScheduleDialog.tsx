@@ -32,6 +32,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { isApiError } from "../../api/client";
 import { runApi, scheduleApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
+import { scopeNeeded } from "../../auth/scopes";
 import type { RunStatus, RunSummary, Schedule, SchedulePlanMember } from "../../api/types";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -135,6 +137,8 @@ export function RunScheduleDialog({ schedule, onClose }: RunScheduleDialogProps)
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { track } = useRunDock();
+  // The board is a preview anyone may read; starting the fire and cancelling it take the operate scope.
+  const canOperate = useAuth().hasScope("operate");
 
   const [groupId, setGroupId] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
@@ -705,21 +709,25 @@ export function RunScheduleDialog({ schedule, onClose }: RunScheduleDialogProps)
         <SheetFooter className="flex-row items-center gap-2 border-t">
           {phase === "preview" ? (
             <>
-              <span className="mr-auto text-xs text-muted-foreground">
-                {nothingToRun ? "Nothing to run." : "Review the waves, then start."}
+              <span className="mr-auto text-xs text-muted-foreground" data-testid="run-schedule-footer-note">
+                {nothingToRun
+                  ? "Nothing to run."
+                  : canOperate ? "Review the waves, then start." : scopeNeeded("Starting a fire", "operate")}
               </span>
               <Button variant="ghost" size="sm" onClick={onClose} disabled={closeDisabled}>
-                Cancel
+                {canOperate ? "Cancel" : "Close"}
               </Button>
-              <Button
-                size="sm"
-                onClick={() => run.mutate()}
-                disabled={!canStart}
-                data-testid="run-schedule-start"
-              >
-                {run.isPending ? <Loader2 className="animate-spin" /> : <Play />}
-                Start
-              </Button>
+              {canOperate && (
+                <Button
+                  size="sm"
+                  onClick={() => run.mutate()}
+                  disabled={!canStart}
+                  data-testid="run-schedule-start"
+                >
+                  {run.isPending ? <Loader2 className="animate-spin" /> : <Play />}
+                  Start
+                </Button>
+              )}
             </>
           ) : (
             <>
@@ -738,7 +746,7 @@ export function RunScheduleDialog({ schedule, onClose }: RunScheduleDialogProps)
                 </TooltipTrigger>
                 <TooltipContent>Open the full run group view</TooltipContent>
               </Tooltip>
-              {!ended && (
+              {canOperate && !ended && (
                 <Button
                   variant="outline"
                   size="sm"

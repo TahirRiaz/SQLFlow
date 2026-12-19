@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isApiError } from "../../api/client";
 import { repoApi, repoSourceApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { Repo, RepoSource } from "../../api/types";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -88,6 +89,11 @@ export default function ReposPage() {
   const [deleteRow, setDeleteRow] = useState<MergedRow | null>(null);
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [confirmSync, setConfirmSync] = useState<RepoSource | null>(null);
+  // Registering, editing and deleting a source is an admin's (it decides which remote the estate reads, with which
+  // credential); syncing a registered one is an operator's. A viewer reads the list without those buttons.
+  const { hasScope } = useAuth();
+  const canOperate = hasScope("operate");
+  const canAdmin = hasScope("admin");
 
   const reposQuery = useQuery({
     queryKey: ["repos", "list", FETCH_CAP],
@@ -256,7 +262,7 @@ export default function ReposPage() {
         <span className="inline-flex items-center justify-end gap-1">
           {/* Edit a git source in place, or (for a manual repo with no source) attach one so it becomes managed. A source
               the configuration names is changed there, so it offers neither an edit nor a delete. */}
-          {!row.source?.configuredBy && (
+          {canAdmin && !row.source?.configuredBy && (
           <Button
             variant="ghost"
             size="xs"
@@ -274,7 +280,7 @@ export default function ReposPage() {
             Edit
           </Button>
           )}
-          {row.source !== undefined && (
+          {canOperate && row.source !== undefined && (
             <Button
               variant="ghost"
               size="xs"
@@ -298,7 +304,7 @@ export default function ReposPage() {
               {row.source.syncPending || (syncNow.isPending && syncNow.variables === row.source.id) ? "Syncing" : "Sync now"}
             </Button>
           )}
-          {!row.source?.configuredBy && (
+          {canAdmin && !row.source?.configuredBy && (
           <Button
             variant="ghost"
             size="xs"
@@ -329,9 +335,11 @@ export default function ReposPage() {
               <KeyRound />
               Git credentials
             </Button>
-            <Button size="sm" onClick={() => setRegisterOpen(true)} data-testid="open-register-source">
-              Register source
-            </Button>
+            {canAdmin && (
+              <Button size="sm" onClick={() => setRegisterOpen(true)} data-testid="open-register-source">
+                Register source
+              </Button>
+            )}
           </>
         )}
       />
@@ -352,7 +360,7 @@ export default function ReposPage() {
           }
         }}
         rowClickable={(row) => row.repo !== undefined}
-        emptyMessage="No repos yet. Register a git source to sync one in."
+        emptyMessage={canAdmin ? "No repos yet. Register a git source to sync one in." : "No repos yet. An admin registers a git source to sync one in."}
         skeletonRows={4}
         data-testid="repos-table"
       />

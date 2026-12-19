@@ -948,7 +948,31 @@ public static class CatalogProjection
             IncrementalWatermark = incremental is { } i3 ? NullIfBlank(Str(i3, "watermark")) : null,
             IncrementalWatermarkSource = incremental is { } i4 ? NullIfBlank(Str(i4, "watermarkSource")) : null,
             DataSetConvention = result is { } r7 ? NullIfBlank(Str(r7, "dataSetConvention")) : null,
+            MatchKeysJson = result is { } r8 ? MatchKeysJson(r8) : null,
         };
+    }
+
+    /// <summary>The longest key match outcome, in characters of compact JSON, a run row keeps (<see cref="CatalogRun.MatchKeysJson"/>).
+    /// The engine's outcome is a dozen numbers and words, a few hundred characters.</summary>
+    public const int MaxMatchKeysJsonChars = 2000;
+
+    /// <summary>The result's <c>matchKeys</c> object as compact JSON, or null when the result holds none (or a value that is not
+    /// an object) or one over <see cref="MaxMatchKeysJsonChars"/>. Never truncated: a cut document is not JSON.</summary>
+    private static string? MatchKeysJson(JsonElement result)
+    {
+        if (Prop(result, "matchKeys") is not { ValueKind: JsonValueKind.Object } outcome)
+        {
+            return null;
+        }
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            outcome.WriteTo(writer);
+        }
+
+        var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        return text.Length <= MaxMatchKeysJsonChars ? text : null;
     }
 
     /// <summary>The largest result object, in characters of compact JSON, recorded on a run row; a larger one stays in

@@ -6,6 +6,7 @@ import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { isApiError } from "../../api/client";
 import { repoSourceApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { GitHubAppCheck } from "../../api/types";
 import { CorrelationError } from "../../components/CorrelationError";
 import { StatePill } from "../../components/StatusBadge";
@@ -31,6 +32,8 @@ function Row({ label, value }: { label: string; value: string | null | undefined
 export function GitCredentialsSheet({ onClose }: { onClose: () => void }) {
   const status = useQuery({ queryKey: ["repo-credentials"], queryFn: repoSourceApi.credentials });
   const check = useMutation<GitHubAppCheck>({ mutationFn: repoSourceApi.checkGitHubApp });
+  // Asking GitHub with the App's key is an admin's, as registering a source is; anyone signed in reads what is configured.
+  const canAdmin = useAuth().hasScope("admin");
 
   const app = status.data?.gitHubApp;
   const token = status.data?.hostToken;
@@ -102,7 +105,7 @@ export function GitCredentialsSheet({ onClose }: { onClose: () => void }) {
                     </Alert>
                   )}
 
-                  {app?.configured && (
+                  {canAdmin && app?.configured && (
                     <div className="flex flex-col gap-2">
                       <div>
                         <Button

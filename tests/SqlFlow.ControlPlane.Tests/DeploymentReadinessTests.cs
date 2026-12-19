@@ -38,9 +38,19 @@ public sealed class DeploymentReadinessTests
     public void ProxyOptions_ValidCidrs_Pass(string cidr)
     {
         new ProxyOptions { Enabled = true, KnownNetworks = [cidr] }.Validate();
-        var (prefix, length) = ProxyOptions.ParseNetwork(cidr);
-        Assert.NotNull(prefix);
-        Assert.True(length >= 0);
+        Assert.Equal(System.Net.IPNetwork.Parse(cidr), ProxyOptions.ParseNetwork(cidr));
+    }
+
+    [Theory]
+    [InlineData("10.1.2.3/8", "10.0.0.0/8")]
+    [InlineData("192.168.1.77/24", "192.168.1.0/24")]
+    [InlineData("10.0.0.1/0", "0.0.0.0/0")]
+    [InlineData("fd00::1/8", "fd00::/8")]
+    [InlineData("2001:db8::1:2/112", "2001:db8::1:0/112")]
+    public void ProxyOptions_ACidrWithHostBits_NamesTheNetworkTheyAreIn(string cidr, string network)
+    {
+        new ProxyOptions { Enabled = true, KnownNetworks = [cidr] }.Validate();
+        Assert.Equal(System.Net.IPNetwork.Parse(network), ProxyOptions.ParseNetwork(cidr));
     }
 
     [Theory]

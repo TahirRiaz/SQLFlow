@@ -39,7 +39,7 @@ public static class CliBinary
             {
                 foreach (var config in new[] { "Release", "Debug" })
                 {
-                    var candidate = Path.Combine(projectBin, config, "net9.0", "sqlflow.dll");
+                    var candidate = Path.Combine(projectBin, config, "net10.0", "sqlflow.dll");
                     if (File.Exists(candidate))
                     {
                         return candidate;
@@ -218,14 +218,18 @@ public sealed class CliProcess : IAsyncDisposable
         return Process.ExitCode;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (!Process.HasExited)
         {
             Process.Kill(entireProcessTree: true);
+
+            // A kill only asks: until the process has exited it can still hold files under the test's folder, which the
+            // test deletes next, and a busy machine leaves that window open long enough to fail the delete.
+            using var exited = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await Process.WaitForExitAsync(exited.Token).ConfigureAwait(false);
         }
 
         Process.Dispose();
-        return ValueTask.CompletedTask;
     }
 }

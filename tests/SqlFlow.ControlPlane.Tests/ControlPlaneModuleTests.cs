@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using SqlFlow.ControlPlane.Api;
 using SqlFlow.ControlPlane.Hosting;
+using SqlFlow.ControlPlane.Security;
 using Xunit;
 
 namespace SqlFlow.ControlPlane.Tests;
@@ -65,6 +67,28 @@ public sealed class ControlPlaneModuleTests
         using var allowed = await client.SendAsync(Authorized(HttpMethod.Get, "/api/v1/probe/admin", adminToken));
 
         Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/api/v1/probe/operate", "operate")]
+    [InlineData("/api/v1/probe/author", "author")]
+    public async Task AModuleEndpointOnTheOperateOrAuthorGroup_RefusesAViewer_AndAdmitsAnOperator(string path, string scope)
+    {
+        await using var factory = new ControlPlaneAppFactory()
+            .WithSetting("Probe:Greeting", "hello")
+            .WithModules(new ProbeModule());
+        using var client = factory.CreateClient();
+        var viewer = await IssueTokenAsync(client, "read");
+        var operatorToken = await IssueTokenAsync(client, "read", "operate", "author");
+
+        using var refused = await client.SendAsync(Authorized(HttpMethod.Post, path, viewer));
+        using var allowed = await client.SendAsync(Authorized(HttpMethod.Post, path, operatorToken));
+
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        using var problem = JsonDocument.Parse(await refused.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains($"'{scope}' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
     }
 
@@ -306,6 +330,8 @@ public sealed class ControlPlaneModuleTests
             endpoints.Read.MapGet("/probe/greeting", (IOptions<ProbeOptions> options) =>
                 TypedResults.Ok(new ProbeGreeting(options.Value.Greeting!, endpoints.ModuleName)));
             endpoints.Admin.MapGet("/probe/admin", () => TypedResults.Ok());
+            endpoints.Operate.MapPost("/probe/operate", () => TypedResults.Ok());
+            endpoints.Author.MapPost("/probe/author", () => TypedResults.Ok());
         }
     }
 

@@ -46,7 +46,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '10.0.x'
 
       # The Power BI collector tests shell out to this binary and skip without it, so it is built
       # here too: skipping would quietly drop that coverage rather than failing.

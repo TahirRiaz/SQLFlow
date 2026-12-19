@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { TreeNode, TreeRoot, type TreeState } from "@/components/Tree";
 import { cn } from "@/lib/utils";
 import type { PipelineSummary, RepoTreeEntry } from "../../api/types";
+import { useAuth } from "../../auth/AuthContext";
 import { FlowKindBadge } from "../../components/FlowKindBadge";
 import { ActiveBadge } from "../../components/StatusBadge";
 import { formatBytes } from "../../lib/time";
@@ -181,6 +182,8 @@ export function ProjectGroup({
   // re-seeded.
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Running the project's batch takes the operate scope; a viewer browses the project without the button.
+  const canOperate = useAuth().hasScope("operate");
 
   const inactive = rows.filter((r) => !r.active).length;
   // The project's batch flow (if any): the wave-ordered "run the whole project" entry point.
@@ -236,7 +239,7 @@ export function ProjectGroup({
               </Badge>
             )}
           </CollapsibleTrigger>
-          {batch !== undefined && (
+          {canOperate && batch !== undefined && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
@@ -27,7 +28,8 @@ public interface IExternalTokenValidator
 /// which tenant to validate against; that tenant must be in the configured allow-list, or the token is rejected
 /// before any metadata is even fetched. Validation then pins the app registration (audience = client id), the
 /// signature (that tenant's JWKS, refreshed on key rollover), the tenant's own issuer, and the lifetime.
-/// The profile is keyed on the immutable <c>oid</c> claim so a UPN rename never creates a duplicate user.
+/// The profile is keyed on the immutable <c>oid</c> claim so a UPN rename never creates a duplicate user, and carries the
+/// app roles the token's <c>roles</c> claim names, which decide the user's role (<see cref="AzureAdOptions.RoleMapping"/>).
 /// </summary>
 public sealed class EntraTokenValidator : IExternalTokenValidator
 {
@@ -140,7 +142,8 @@ public sealed class EntraTokenValidator : IExternalTokenValidator
             objectId,
             username,
             StringClaim(claims, "name"),
-            StringClaim(claims, "email") ?? (username.Contains('@', StringComparison.Ordinal) ? username : null));
+            StringClaim(claims, "email") ?? (username.Contains('@', StringComparison.Ordinal) ? username : null),
+            StringsClaim(claims, "roles"));
     }
 
     private async Task<TokenValidationResult?> ValidateOnceAsync(
@@ -177,4 +180,36 @@ public sealed class EntraTokenValidator : IExternalTokenValidator
 
     private static string? StringClaim(IDictionary<string, object> claims, string name)
         => claims.TryGetValue(name, out var value) && value is string s && !string.IsNullOrWhiteSpace(s) ? s : null;
+
+    /// <summary>The non-blank strings a multi-valued claim carries: one value arrives as a string, several as a list, and
+    /// an array the handler kept as JSON as a JSON array. None when the claim is absent.</summary>
+    internal static IReadOnlyList<string> StringsClaim(IDictionary<string, object> claims, string name)
+    {
+        if (!claims.TryGetValue(name, out var value))
+        {
+            return [];
+        }
+
+        IEnumerable<string?> values = value switch
+        {
+            string single => [single],
+            JsonElement { ValueKind: JsonValueKind.Array } array => array.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.String)
+                .Select(e => e.GetString()),
+            JsonElement { ValueKind: JsonValueKind.String } element => [element.GetString()],
+            IEnumerable<object> items => items.Select(item => item switch
+            {
+                string s => s,
+                JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+                _ => null,
+            }),
+            _ => [],
+        };
+
+        return values
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
 }

@@ -103,6 +103,17 @@ public sealed class ExternalTriggerApiTests
             Assert.Equal(HttpStatusCode.Unauthorized, old.StatusCode);
         }
 
+        // Each exchange is in the access audit: the three that worked under the trigger's name, the refused one by its prefix.
+        var opsName = name + "-ops";
+        var oldPrefix = stored.KeyPrefix!;
+        var exchanges = await estate.WithCatalogAsync(db => db.AccessAuditEvents.AsNoTracking()
+            .Where(e => e.Action == AccessAuditActions.TriggerExchanged && (e.Subject == opsName || (e.Detail != null && e.Detail.Contains(oldPrefix))))
+            .ToListAsync());
+        Assert.Equal(2, exchanges.Count(e => e.Outcome == AccessAuditOutcomes.Succeeded && e.Actor == "trigger:" + opsName));
+        Assert.Single(exchanges, e => e.Outcome == AccessAuditOutcomes.Failed && e.Subject == null);
+        var exchangeIds = exchanges.Select(e => e.Id).ToList();
+        await estate.WithCatalogAsync(db => db.AccessAuditEvents.Where(e => exchangeIds.Contains(e.Id)).ExecuteDeleteAsync());
+
         using (var rotateGitHub = await TriggerEstate.Send(client, admin, HttpMethod.Post, $"/api/v1/external-triggers/{listed.Single(t => t.Name == name).Id:D}/key", new RotateTriggerKeyRequest()))
         {
             Assert.Equal(HttpStatusCode.Conflict, rotateGitHub.StatusCode);
@@ -237,16 +248,32 @@ public sealed class ExternalTriggerApiTests
             Assert.Contains(ExternalTriggerCredential.DeniedTitle, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         }
 
-        // An admin endpoint refuses it by its policy first: a trigger's credential carries no scope at all.
+        // An admin endpoint refuses it with the same answer: the fence runs before the policies, which would refuse a
+        // credential carrying no scope at all.
         using (var adminOnly = await TriggerEstate.Send(client, token, HttpMethod.Get, "/api/v1/external-triggers"))
         {
             Assert.Equal(HttpStatusCode.Forbidden, adminOnly.StatusCode);
+            Assert.Contains(ExternalTriggerCredential.DeniedTitle, await adminOnly.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         }
 
-        // Its own surface answers, as a trigger: a credential of a trigger that no longer exists makes no request.
+        // Its own surface answers, as a trigger: the policy there admits it without a scope, it lists the requests it
+        // made (none), and a credential of a trigger that no longer exists makes no request.
+        using (var listed = await TriggerEstate.Send(client, token, HttpMethod.Get, "/api/v1/trigger-requests"))
+        {
+            Assert.Equal(HttpStatusCode.OK, listed.StatusCode);
+        }
+
         using var create = await TriggerEstate.Send(client, token, HttpMethod.Post, "/api/v1/trigger-requests", new CreateTriggerRequest());
         Assert.Equal(HttpStatusCode.Forbidden, create.StatusCode);
         Assert.Contains("disabled or removed", await create.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        // A person makes trigger requests with the operate scope: a viewer's token is refused, naming it.
+        var viewer = issuer.Issue("viewer", ["read"], DateTime.UtcNow).Token;
+        using var refused = await TriggerEstate.Send(client, viewer, HttpMethod.Post, "/api/v1/trigger-requests", new CreateTriggerRequest(Repo: "any"));
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        var answer = await refused.Content.ReadAsStringAsync();
+        Assert.Contains(ScopeDeniedResultHandler.DeniedTitle, answer, StringComparison.Ordinal);
+        Assert.Contains("'operate' scope", answer, StringComparison.Ordinal);
     }
 
     [SkippableFact]

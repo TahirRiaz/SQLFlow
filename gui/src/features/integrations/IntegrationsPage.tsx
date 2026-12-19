@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Skeleton } from "@/components/ui/skeleton";
 import { get, post, isApiError } from "../../api/client";
 import { pipelineApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { CodeView } from "../../components/CodeView";
 import { CorrelationError } from "../../components/CorrelationError";
 import { DataTable, type Column } from "../../components/DataTable";
@@ -136,7 +137,8 @@ function useIntegrationYaml(id: string | null) {
 }
 
 /** Read-only view of the integration's YAML document exactly as the catalog stores it (secrets redacted). */
-function CodeSheet({ integration, onClose, onDebug }: { integration: Integration; onClose: () => void; onDebug: (yaml: string) => void }) {
+/** The YAML of one integration; `onDebug` absent, it offers no debugger (a session without the operate scope). */
+function CodeSheet({ integration, onClose, onDebug }: { integration: Integration; onClose: () => void; onDebug?: (yaml: string) => void }) {
   const yaml = useIntegrationYaml(integration.id);
 
   return (
@@ -167,12 +169,14 @@ function CodeSheet({ integration, onClose, onDebug }: { integration: Integration
           {yaml.data !== undefined && (
             <>
               <CodeView value={yaml.data} language="yaml" height={480} data-testid="integration-code-view" />
-              <div className="flex justify-end">
-                <Button size="sm" onClick={() => onDebug(yaml.data)}>
-                  <Bug />
-                  Open in debugger
-                </Button>
-              </div>
+              {onDebug !== undefined && (
+                <div className="flex justify-end">
+                  <Button size="sm" onClick={() => onDebug(yaml.data)}>
+                    <Bug />
+                    Open in debugger
+                  </Button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -478,6 +482,9 @@ function DebugExistingButton({ integration, onOpen }: { integration: Integration
 export default function IntegrationsPage() {
   const [debuggerYaml, setDebuggerYaml] = useState<string | null>(null);
   const [codeFor, setCodeFor] = useState<Integration | null>(null);
+  // The debugger runs a request against the integration's source from a node, which takes the operate scope; a viewer
+  // lists the integrations and reads their YAML.
+  const canOperate = useAuth().hasScope("operate");
 
   const flows = useQuery({ queryKey: ["integrations", "list"], queryFn: integrationApi.list });
 
@@ -504,12 +511,12 @@ export default function IntegrationsPage() {
               <Code />
               View code
             </Button>
-            <DebugExistingButton integration={f} onOpen={(yaml) => setDebuggerYaml(yaml)} />
+            {canOperate && <DebugExistingButton integration={f} onOpen={(yaml) => setDebuggerYaml(yaml)} />}
           </div>
         ),
       },
     ],
-    [],
+    [canOperate],
   );
 
   const rows = flows.data ?? [];
@@ -531,10 +538,12 @@ export default function IntegrationsPage() {
               <RefreshCw className={flows.isRefetching ? "animate-spin" : undefined} />
               Refresh
             </Button>
-            <Button size="sm" onClick={() => setDebuggerYaml(STARTER_YAML)}>
-              <Bug />
-              New / Debug
-            </Button>
+            {canOperate && (
+              <Button size="sm" onClick={() => setDebuggerYaml(STARTER_YAML)}>
+                <Bug />
+                New / Debug
+              </Button>
+            )}
           </>
         )}
       />
@@ -552,13 +561,15 @@ export default function IntegrationsPage() {
         <EmptyState
           icon={<Cable />}
           title="No integrations yet"
-          description="Add a flowType: acq document to your repo (see samples/acquire), or click New / Debug to try one against a public API."
-          action={(
+          description={canOperate
+            ? "Add a flowType: acq document to your repo (see samples/acquire), or click New / Debug to try one against a public API."
+            : "Add a flowType: acq document to your repo (see samples/acquire)."}
+          action={canOperate ? (
             <Button size="sm" onClick={() => setDebuggerYaml(STARTER_YAML)}>
               <Bug />
               New / Debug
             </Button>
-          )}
+          ) : undefined}
           data-testid="integrations-empty"
         />
       ) : (
@@ -574,10 +585,12 @@ export default function IntegrationsPage() {
         <CodeSheet
           integration={codeFor}
           onClose={() => setCodeFor(null)}
-          onDebug={(yaml) => {
-            setCodeFor(null);
-            setDebuggerYaml(yaml);
-          }}
+          onDebug={canOperate
+            ? (yaml) => {
+              setCodeFor(null);
+              setDebuggerYaml(yaml);
+            }
+            : undefined}
         />
       )}
       {debuggerYaml !== null && <DebuggerSheet initialYaml={debuggerYaml} onClose={() => setDebuggerYaml(null)} />}

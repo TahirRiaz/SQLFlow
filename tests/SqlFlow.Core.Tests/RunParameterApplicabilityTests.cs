@@ -83,4 +83,33 @@ public sealed class RunParameterApplicabilityTests
             }
         }
     }
+
+    [Fact]
+    public void Ingestion_OffersTheKeyMatchThreshold_OnlyWhenItRunsTheKeyMatch_WithTheFlowsValue()
+    {
+        Assert.DoesNotContain(RunParameterApplicability.For("ing", hasIncrementalDateColumn: false), p => p.Key == "matchKeysThresholdPercent");
+
+        var threshold = Assert.Single(
+            RunParameterApplicability.For("ing", hasIncrementalDateColumn: false, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdPercent");
+        Assert.Equal(RunParameterInput.WholeNumber, threshold.Input);
+        Assert.Equal(("matchKeys.thresholdPercent", "20", 0L, 100L), (threshold.DocumentKey, threshold.DocumentValue, threshold.Minimum, threshold.Maximum));
+
+        foreach (var kind in new[] { "cpy", "file", "exp", "api", "sftp" })
+        {
+            Assert.DoesNotContain(RunParameterApplicability.For(kind, hasIncrementalDateColumn: true, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdPercent");
+        }
+    }
+
+    [Fact]
+    public void Ingestion_OffersABoundOnTheRowsItsKeyMatchMarks_BesideTheThreshold_OnlyWhenItRunsTheKeyMatch()
+    {
+        Assert.DoesNotContain(RunParameterApplicability.For("ing", hasIncrementalDateColumn: false), p => p.Key == "matchKeysThresholdRows");
+
+        var offered = RunParameterApplicability.For("ing", hasIncrementalDateColumn: false, matchKeysThresholdPercent: 20).Select(p => p.Key).ToList();
+        Assert.Equal(offered.IndexOf("matchKeysThresholdPercent") + 1, offered.IndexOf("matchKeysThresholdRows"));
+        var rows = Assert.Single(
+            RunParameterApplicability.For("ing", hasIncrementalDateColumn: false, matchKeysThresholdPercent: 20), p => p.Key == "matchKeysThresholdRows");
+        Assert.Equal(RunParameterInput.WholeNumber, rows.Input);
+        Assert.Equal(("Key match, rows at most", (string?)null, (string?)null, 0L, (long?)null), (rows.Label, rows.DocumentKey, rows.DocumentValue, rows.Minimum, rows.Maximum));
+    }
 }

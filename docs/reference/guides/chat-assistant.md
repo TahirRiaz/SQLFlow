@@ -162,7 +162,11 @@ GUI /chat -> control plane POST /api/v1/chat/ask (SSE stream)
           -> control plane /api/v1 (fenced to the read surface the tools need)
 ```
 
-Conversations persist in the catalog (`ChatConversation` / `ChatMessage`): the transcript is the durable record, provider-side conversation state is only a cache of it, so a control-plane restart or a re-opened browser loses nothing. Deleting a conversation deletes its messages; conversations are strictly per-user.
+Conversations persist in the catalog (`ChatConversation` / `ChatMessage`, and `ChatDiagram` for the diagrams drawn in them): the transcript is the durable record, provider-side conversation state is only a cache of it, so a control-plane restart or a re-opened browser loses nothing. Deleting a conversation deletes its messages and diagrams; conversations are strictly per-user.
+
+## When the provider fails
+
+A Foundry or OpenAI failure that passes does not fail the question (`ResponsesApiGateway`). Before the answer starts, a throttle or a server error (429, 500, 502, 503 or 504) and a request that got no answer are sent again, up to four times, after the provider's `Retry-After` or a backoff of 2, 4, 8 and 16 seconds; any other status (a 400, 401 or 501) fails at once. A stream that breaks before `response.completed` (the connection cut, the stream closed early, or the provider's own `server_error`) is run again on the same terms, but only while nothing has reached the chat: once a tool call or answer text has, a second run could repeat what the first one did, so the question fails with the provider's error and says it was not retried. Any other error the stream reports (an `invalid_request_error`) is final and is shown by its message alone. Each retry is logged as a warning with the status or reason, the attempt and the wait, never the bearer or the request body.
 
 ## Links in answers
 
@@ -218,6 +222,21 @@ Confirming (`POST /api/v1/powerai/questions/confirm`) and auto-running a trusted
 Every finished `sql`-fenced block in the thread carries a Run (play) button in its own toolbar row, beside the format/copy buttons `CodeView` already draws. Clicking it runs the query through the *same* two-step DataOps path (`docs/reference/concepts/data-operations.md`, "Running a query from the chat GUI") `prepare_query`/`run_query` use over MCP: prepare mints a token, run redeems it. The SQL is already fully visible in the block, so the click itself is the person's approval; there is no second confirmation dialog, matching how a confirmed example needs no re-approval before `auto_run_trusted_match`.
 
 The click names no datasource: the control plane works it out from the tables the query reads (`DatasourceInference`, the same resolver retrieval, confirmation and auto-run use). Only when it cannot tell, because none of the tables is on a datasource the estate declares or they exist on several, does prepare answer 422 and a picker (filtered to datasources the estate can actually reach) appear with that explanation. The result renders as a fitting chart, never a fixed one: a single row of one to four numbers becomes stat tiles, one category column against one measure becomes a bar chart, a date column against up to four measures becomes a line chart (splitting into small multiples rather than sharing an axis when those measures' scales are far apart, since a shared axis would flatten the smaller one to the floor), and any other shape falls back to a table. A Chart/Table toggle is always available next to a rendered chart. `gui/src/features/chat/SqlRunPanel.tsx` owns the run state; `QueryResultView.tsx` is the classifier and renderer.
+
+## Diagrams
+
+Ask for a diagram ("draw how this flow's files reach the warehouse") and the answer shows it inline. The model writes
+the diagram in Mermaid and calls the MCP server's `render_diagram` ([diagrams from the MCP server](mcp-diagrams.md)),
+which draws it as SVG. The provider runs the tool, so the chat never sees its answer: each run names its conversation on
+the MCP address (`conversation=<id>`), the server stores the drawing there (`POST
+/api/v1/chat/conversations/{id}/diagrams`, opened to the run's delegated token), and the tool hands the model a fenced
+`diagram` block holding the stored id. The answer places that block where the picture belongs, and `DiagramEmbed.tsx`
+draws it by reading the stored drawing (`GET /api/v1/chat/diagrams/{id}`, the conversation's owner only) as an image,
+with **Download SVG** beside its title. The drawing is fitted to the answer's width, and zooms (Ctrl and the wheel, or a
+pinch), pans (drag) and opens full screen from the control in its corner ([zoom and pan](mcp-diagrams.md#zoom-and-pan));
+a flowchart too wide for the chat is drawn top down ([fitted to the chat](mcp-diagrams.md#fitted-to-the-chat)). The
+model never handles the SVG. A diagram goes with its conversation. The Slack
+bot's runs name no conversation, so it is not offered the tool and answers in words.
 
 ## Business questions and modes (`!`, `!exit`)
 

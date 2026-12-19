@@ -56,6 +56,7 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
     [InlineData("POST", "/api/v1/auth/device/approve")]
     [InlineData("GET", "/api/v1/chat/conversations")]
     [InlineData("POST", "/api/v1/chat/ask")]
+    [InlineData("GET", "/api/v1/chat/diagrams/" + SomeGuid)]
     [InlineData("GET", "/api/v1/me/notifications/subscriptions")]
     [InlineData("POST", "/api/v1/runs")]
     [InlineData("POST", "/api/v1/runs/" + SomeGuid + "/cancel")]
@@ -84,6 +85,7 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
     [InlineData("POST", "/api/v1/dataops/queries/" + SomeGuid + "/run")]
     [InlineData("POST", "/api/v1/powerai/questions/confirm")]
     [InlineData("POST", "/api/v1/powerai/questions/1/auto-run")]
+    [InlineData("POST", "/api/v1/chat/conversations/" + SomeGuid + "/diagrams")]
     public async Task DelegatedToken_PassesTheFence_OnTheSurfaceTheAssistantToolsUse(string method, string path)
     {
         // Past the fence the endpoint does its own work (and against the placeholder catalog may fail, or refuse
@@ -166,7 +168,7 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
 
     private string DelegatedToken()
         => Issuer().IssueAssistantDelegation(
-            Caller("chat-user", Guid.NewGuid(), "Operator", "read operate"), TimeSpan.FromMinutes(4), DateTime.UtcNow)
+            Caller("chat-user", Guid.NewGuid(), "Operator", "read operate author"), TimeSpan.FromMinutes(4), DateTime.UtcNow)
             .Token;
 
     private static ClaimsPrincipal Caller(string subject, Guid userId, string role, string scope)
@@ -207,10 +209,10 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
     [InlineData("POST", "/api/v1/me/tokens")]
     public async Task AnyCredential_OnACallMarkedAsTheAssistants_IsRefused_WhereARunIsNot(string method, string path)
     {
-        // The Slack bot runs on a personal access token, which the read, operate and author policies admit wherever a
-        // signed-in principal is; the MCP server marks its calls, and the mark holds them to an assistant run's surface.
+        // The Slack bot runs on a personal access token, whose owner's scopes (an operator's here) admit it to the
+        // operate and author routes; the MCP server marks its calls, and the mark holds them to an assistant run's surface.
         using var client = _factory.CreateClient();
-        var token = Issuer().Issue("slack-bot-owner", ["read", "operate"], DateTime.UtcNow, "Operator", Guid.NewGuid(), DateTime.UtcNow).Token;
+        var token = Issuer().Issue("slack-bot-owner", ["read", "operate", "author"], DateTime.UtcNow, "Operator", Guid.NewGuid(), DateTime.UtcNow).Token;
 
         using var marked = await SendAsync(client, token, method, path, assistant: true);
         using var unmarked = await SendAsync(client, token, method, path);
@@ -233,6 +235,33 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
 
         Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.DoesNotContain(AssistantDelegationMiddleware.DeniedTitle, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/v1/runs/" + SomeGuid + "/cancel")]
+    [InlineData("POST", "/api/v1/schedules/" + SomeGuid + "/run")]
+    [InlineData("GET", "/api/v1/me/tokens")]
+    public async Task AnyCredential_OnACallAnMcpServerMarkedAsItsOwn_IsNotHeldToTheAssistantsSurface(string method, string path)
+    {
+        // A person's own assistant keeps what the person's token allows: only a destructive operation is refused to it
+        // (DestructiveOperationApiTests), so the mcp marker passes the fence an assistant run is held to.
+        using var client = _factory.CreateClient();
+        var token = Issuer().Issue("editor-user", ["read", "operate"], DateTime.UtcNow, "Operator", Guid.NewGuid(), DateTime.UtcNow).Token;
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), new Uri(path, UriKind.Relative));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Add(AssistantScope.HeaderName, AssistantScope.McpValue);
+        if (method == "POST")
+        {
+            request.Content = JsonContent.Create(new { });
+        }
+
+        using var response = await client.SendAsync(request);
+
+        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(AssistantDelegationMiddleware.DeniedTitle, body, StringComparison.Ordinal);
+        Assert.DoesNotContain(DestructiveOperations.RefusedTitle, body, StringComparison.Ordinal);
     }
 
     private static async Task<HttpResponseMessage> SendAsync(

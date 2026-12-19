@@ -105,7 +105,7 @@ public sealed class PersonalAccessTokenHandler : AuthenticationHandler<Authentic
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Logger.LogWarning(ex, "Updating last-used time for access token {TokenId} failed; authentication stands.", auth.TokenId);
+            Logger.LogWarning("Updating last-used time for access token {TokenId} failed; authentication stands: {Failure}", auth.TokenId, RedactedFailure.Describe(ex));
         }
     }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CircleAlert, HeartPulse, Info, ListChecks, Loader2, RotateCcw, Terminal } from "lucide-react";
+import { CircleAlert, HeartPulse, Info, ListChecks, Loader2, RotateCcw, ShieldCheck, Terminal, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { isApiError } from "../../api/client";
 import { pipelineApi, runApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import { CodeView } from "../../components/CodeView";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CorrelationError } from "../../components/CorrelationError";
@@ -38,6 +39,8 @@ import { kindContribution } from "../../modules/registry";
 import { runTraceId, runTraceSpec } from "./runTrace";
 import { RunTypeChangesCard } from "./TypeChanges";
 import { TriggerRunDialog } from "./TriggerRunDialog";
+import { KeyMatchApprovalDialog } from "./KeyMatchApprovalDialog";
+import { approvable, runMatchKeys, withheldCount, withheldReason } from "./keyMatch";
 import { hasCensus } from "../../lib/lsp/sqlflowLsp";
 
 /** A compact UTC stamp for a backfill window bound (the API sends UTC timestamps). */
@@ -236,6 +239,11 @@ function RunDetailContent({ runId }: { runId: string }) {
   // load, backfill window, file pattern), so the run can be repeated as-is or adjusted before launching. The sheet
   // renders exactly the parameters this flow's kind honors and navigates to the new run on submit.
   const [rerunOpen, setRerunOpen] = useState(false);
+  // Approving what the run's key match withheld: the dialog says what approving runs, and queues it as one run group.
+  const [approvingKeyMatch, setApprovingKeyMatch] = useState(false);
+  // Cancelling, re-running and the on-demand runs take the operate scope; a viewer follows the run without them.
+  const { hasScope } = useAuth();
+  const canOperate = hasScope("operate");
 
   // The on-demand execution the Assertions and Health tabs offer: a fresh single-flow run of this run's
   // pipeline against the current code. With assertionsOnly the engine evaluates the flow's declared assertions
@@ -304,6 +312,9 @@ function RunDetailContent({ runId }: { runId: string }) {
   // statement). Once a running run's cancel is in flight, the button is disabled and a "cancelling" badge shows,
   // until polling reflects the terminal "cancelled" status.
   const cancellable = run.status === "queued" || run.status === "running";
+  // What the run's key match held, when it withheld its action: the run keeps what its key match came to. Null for any other run.
+  const runKeyMatch = run.flowKind === "ing" ? runMatchKeys(run.matchKeysJson) : null;
+  const withheld = runKeyMatch !== null && runKeyMatch.withheld ? runKeyMatch : null;
   const cancelling = run.status === "running" && run.cancelRequestedUtc !== null;
   // What a GUI module adds for this run's kind: header actions, chips and counts, a card above the tabs, and tabs of its
   // own in place of the built-in ones that say nothing about its runs.
@@ -358,25 +369,24 @@ function RunDetailContent({ runId }: { runId: string }) {
               Trace
             </Button>
             {kindRun?.headerActions?.(run)}
-            {cancellable
-              ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => setConfirmOpen(true)}
-                  disabled={cancelling || cancel.isPending}
-                  data-testid="cancel-run"
-                >
-                  {cancelling ? "Cancelling..." : "Cancel run"}
-                </Button>
-              )
-              : (run.repoId !== null && (
-                <Button variant="outline" size="sm" onClick={() => setRerunOpen(true)} data-testid="rerun-run">
-                  <RotateCcw />
-                  Re-run
-                </Button>
-              ))}
+            {canOperate && cancellable && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => setConfirmOpen(true)}
+                disabled={cancelling || cancel.isPending}
+                data-testid="cancel-run"
+              >
+                {cancelling ? "Cancelling..." : "Cancel run"}
+              </Button>
+            )}
+            {canOperate && !cancellable && run.repoId !== null && (
+              <Button variant="outline" size="sm" onClick={() => setRerunOpen(true)} data-testid="rerun-run">
+                <RotateCcw />
+                Re-run
+              </Button>
+            )}
           </>
         )}
         meta={(
@@ -480,6 +490,55 @@ function RunDetailContent({ runId }: { runId: string }) {
               {run.filePattern && <Badge variant="secondary" className="font-mono">files '{run.filePattern}'</Badge>}
               {run.sourceFilter && (
                 <Badge variant="secondary" className="font-mono">source filter '{run.sourceFilter}'</Badge>
+              )}
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {((run.matchKeysThresholdPercent !== null && run.matchKeysThresholdPercent !== undefined)
+        || (run.matchKeysThresholdRows !== null && run.matchKeysThresholdRows !== undefined)) && (
+        <Alert data-testid="run-match-keys-threshold">
+          <Info />
+          <AlertDescription>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">Key match:</span>
+              {run.matchKeysThresholdPercent !== null && run.matchKeysThresholdPercent !== undefined && (
+                <Badge variant="secondary" className="font-mono">{`threshold ${run.matchKeysThresholdPercent}%`}</Badge>
+              )}
+              {run.matchKeysThresholdRows !== null && run.matchKeysThresholdRows !== undefined && (
+                <Badge variant="secondary" className="font-mono" data-testid="run-match-keys-rows">
+                  {`at most ${run.matchKeysThresholdRows.toLocaleString("en-US")} rows`}
+                </Badge>
+              )}
+              <span>
+                {`the run's own, in place of the flow's matchKeys.thresholdPercent${run.requestedBy ? `, given by ${run.requestedBy}` : ""}.`}
+              </span>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {withheld !== null && (
+        <Alert data-testid="run-key-match-withheld" className="border-warning/50">
+          <TriangleAlert className="text-warning" />
+          <AlertDescription>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-medium text-foreground">
+                {`The key match held ${withheldCount(withheld.candidateRows, withheld.totalRows)}: their keys left the source.`}
+              </span>
+              <span>{withheldReason(withheld)}</span>
+              {canOperate && approvable(withheld) && run.repoId !== null && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  className="ml-auto border-warning/60"
+                  onClick={() => setApprovingKeyMatch(true)}
+                  data-testid="run-key-match-approve"
+                >
+                  <ShieldCheck />
+                  Approve
+                </Button>
               )}
             </div>
           </AlertDescription>
@@ -592,7 +651,7 @@ function RunDetailContent({ runId }: { runId: string }) {
           />
         </TabsContent>
         <TabsContent value="assertions" className="flex flex-col gap-2">
-          {run.flowKind === "ing" && run.repoId !== null && (
+          {canOperate && run.flowKind === "ing" && run.repoId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] text-muted-foreground">
                 Run the flow's declared assertions on demand, including mode: manual ones; nothing is loaded.
@@ -622,7 +681,7 @@ function RunDetailContent({ runId }: { runId: string }) {
           />
         </TabsContent>
         <TabsContent value="health-metrics" className="flex flex-col gap-2">
-          {run.flowKind === "hc" && run.repoId !== null && (
+          {canOperate && run.flowKind === "hc" && run.repoId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] text-muted-foreground">
                 Run this health check on demand; manual-mode (mode: manual) checks execute only from here or a direct trigger.
@@ -640,7 +699,7 @@ function RunDetailContent({ runId }: { runId: string }) {
               </Button>
             </div>
           )}
-          {run.flowKind === "ing" && embeddedCheck !== null && run.repoId !== null && (
+          {canOperate && run.flowKind === "ing" && embeddedCheck !== null && run.repoId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[13px] text-muted-foreground">
                 This flow embeds health check '{embeddedCheck}'; it runs on demand and records its metrics on its own runs.
@@ -733,6 +792,19 @@ function RunDetailContent({ runId }: { runId: string }) {
             filePattern: run.filePattern,
             sourceFilter: run.sourceFilter,
             assertionsOnly: run.assertionsOnly,
+            matchKeysThresholdPercent: run.matchKeysThresholdPercent ?? null,
+            matchKeysThresholdRows: run.matchKeysThresholdRows ?? null,
+          }}
+        />
+      )}
+      {withheld !== null && (
+        <KeyMatchApprovalDialog
+          runId={run.runId}
+          open={approvingKeyMatch}
+          onClose={() => setApprovingKeyMatch(false)}
+          onApproved={(accepted, plan) => {
+            toast.success(`Approval queued: ${plan.flowName} runs again${plan.followers.length > 0 ? `, then ${plan.followers.map((f) => f.flowName).join(", ")}` : ""}.`);
+            navigate(`/runs/groups/${accepted.groupId}`);
           }}
         />
       )}

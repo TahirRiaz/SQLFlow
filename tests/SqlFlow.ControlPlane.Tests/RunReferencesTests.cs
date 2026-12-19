@@ -95,7 +95,7 @@ public sealed class RunReferencesTests
         {
             await SeedAsync(cs, repoId, flow);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostAsync(client, token, "/api/v1/runs", new RunTriggerRequest(repoId, flow));
 
@@ -128,7 +128,7 @@ public sealed class RunReferencesTests
         {
             await SeedAsync(cs, repoId, flow);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostAsync(client, token, "/api/v1/runs", new RunTriggerRequest(repoId, flow));
 
@@ -156,7 +156,7 @@ public sealed class RunReferencesTests
         {
             await SeedAsync(cs, repoId, flow);
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate"]);
 
             using var response = await PostAsync(client, token, "/api/v1/runs", new RunTriggerRequest(repoId, flow));
 

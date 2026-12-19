@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SqlFlow.Catalog;
+using SqlFlow.Core.Ingestion;
 using SqlFlow.Core.Lineage;
 using Xunit;
 
@@ -470,5 +471,30 @@ public sealed class CatalogProjectionTests
         };
         var o = CatalogProjection.MapObject(node, new DateTime(2026, 6, 17, 0, 0, 0, DateTimeKind.Utc));
         Assert.Equal("CREATE VIEW dbo.vw AS SELECT 1 AS x", o.Definition);
+    }
+
+    [Fact]
+    public void RunFromJson_KeepsTheKeyMatch_HoweverLargeTheResult()
+    {
+        var runId = Guid.NewGuid();
+        var trace = string.Join(',', Enumerable.Range(1, 300).Select(i => $$"""{"ordinal":{{i}},"sql":"{{new string('x', 150)}}"}"""));
+        using var artifact = JsonDocument.Parse($$$"""
+            {"schemaVersion":1,"flowKind":"ing","flowName":"orders-02-ing","runId":"{{{runId}}}","success":true,"writtenUtc":"2026-12-16T10:00:00Z",
+             "result":{"rowsStaged":3,"matchKeys":{"action":"tag","thresholdPercent":20,"flowThresholdPercent":20,"sourceKeys":3,"totalRows":24,
+             "candidateRows":21,"affectedRows":0,"resurrectedRows":0,"withheld":"threshold"},"sqlTrace":[{{{trace}}}]}}
+            """);
+
+        // The result is far over what a row keeps of one; the key match is kept all the same, and read back whole.
+        Assert.Null(CatalogProjection.RunResultJson(artifact.RootElement));
+        var run = CatalogProjection.RunFromJson(artifact.RootElement, Repo);
+        Assert.NotNull(run);
+        var outcome = MatchKeyOutcome.FromJson(run!.MatchKeysJson);
+        Assert.Equal((21L, 24L, MatchKeyWithheldReasons.Threshold), (outcome!.CandidateRows, outcome.TotalRows, outcome.Withheld));
+
+        // A run that ran no key match keeps none; neither does one whose matchKeys is not an object.
+        using var none = JsonDocument.Parse($$$"""{"schemaVersion":1,"flowKind":"ing","flowName":"orders-02-ing","runId":"{{{runId}}}","success":true,"result":{"rowsStaged":3}}""");
+        Assert.Null(CatalogProjection.RunFromJson(none.RootElement, Repo)!.MatchKeysJson);
+        using var odd = JsonDocument.Parse($$$"""{"schemaVersion":1,"flowKind":"ing","flowName":"orders-02-ing","runId":"{{{runId}}}","success":true,"result":{"matchKeys":"tag"}}""");
+        Assert.Null(CatalogProjection.RunFromJson(odd.RootElement, Repo)!.MatchKeysJson);
     }
 }

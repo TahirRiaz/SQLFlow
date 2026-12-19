@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isApiError } from "../../api/client";
 import { pipelineApi, runApi, scheduleApi } from "../../api/endpoints";
+import { useAuth } from "../../auth/AuthContext";
 import type { PipelineColumn, PipelineFile, RunSummary, Schedule } from "../../api/types";
 import { CodeView } from "../../components/CodeView";
 import { ConnectionRef } from "../../components/ConnectionRef";
@@ -424,6 +425,9 @@ const scheduleColumns: Column<Schedule>[] = [
 export default function PipelineDetailPage() {
   const { pipelineId = "" } = useParams();
   const navigate = useNavigate();
+  const { hasScope } = useAuth();
+  // Starting a run of any sort takes the operate scope; a viewer reads the pipeline without the buttons that start one.
+  const canOperate = hasScope("operate");
   const [triggerOpen, setTriggerOpen] = useState(false);
   // The open tab lives in the URL (?tab=), so a link can land on a tab and the workbench tab reopens where it was left.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -627,7 +631,7 @@ export default function PipelineDetailPage() {
                 </RouterLink>
               </Button>
             )}
-            {detail.kind === "ing" && (
+            {canOperate && detail.kind === "ing" && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span>
@@ -649,7 +653,7 @@ export default function PipelineDetailPage() {
                 </TooltipContent>
               </Tooltip>
             )}
-            {detail.kind === "hc" && (
+            {canOperate && detail.kind === "hc" && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span>
@@ -671,7 +675,7 @@ export default function PipelineDetailPage() {
                 </TooltipContent>
               </Tooltip>
             )}
-            {embeddedCheck !== null && (
+            {canOperate && embeddedCheck !== null && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span>
@@ -696,7 +700,7 @@ export default function PipelineDetailPage() {
             )}
             {/* A lineage description is a step another system runs, and a report's queries run from its own page:
                 there is nothing here to trigger. A report's page is one click away instead. */}
-            {!documentOnly && (
+            {canOperate && !documentOnly && (
               <Button size="sm" onClick={() => setTriggerOpen(true)} data-testid="open-trigger-run">
                 <Play />
                 Trigger run

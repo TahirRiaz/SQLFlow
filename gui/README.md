@@ -39,6 +39,17 @@ The API base URL resolves in this order:
 The control plane must allow this origin in `ControlPlane:Cors:AllowedOrigins`
 (for development: `["http://localhost:5173"]`).
 
+The container image (`Dockerfile`) writes `config.json` at start from `SQLFLOW_API_BASE_URL`, and with it the
+security headers every response carries (`nginx.conf`): HSTS, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, and a Content-Security-Policy
+(`docker/40-runtime-config.sh`). The policy allows the page's own scripts and the inline scripts the build hashed
+(`docker/csp-script-hashes.mjs`), WebAssembly and `blob:` workers, inline styles (Monaco writes its own), `data:` and
+`blob:` images and fonts, and connections to the control plane's origin and the Entra authority, which it also allows
+in a frame for MSAL's silent renewal. Set `SQLFLOW_ENTRA_AUTHORITY` where people sign in at an authority other than
+`https://login.microsoftonline.com`, and `SQLFLOW_GUI_DESIGN_ORIGINS` (space separated) to the origins a module's
+design loads its stylesheets, fonts and marks from. A value that is not an http or https address stops the container,
+naming the variable.
+
 ## Development
 
 ```bash

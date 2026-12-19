@@ -79,7 +79,7 @@ docker compose up -d --scale worker=3   # more compute, nothing else changes
 ```
 
 - GUI: `http://localhost:8081` (sign in with the bootstrap admin from `.env`)
-- Control plane API: `http://localhost:5000` (OpenAPI at `/openapi/v1.json`)
+- Control plane API: `http://localhost:5000` (OpenAPI at `/openapi/v1.json`, with a bearer token)
 - SQL Server: published on host port `14333` for host-side tooling only
 
 On first start, bootstrap provisioning creates the catalog database, applies EF migrations, seeds the built-in roles, and creates the initial admin from `.env`. Bootstrap is idempotent: restarts converge to the same state and never reset an existing admin's password.
@@ -110,7 +110,7 @@ The 32-byte minimums for the signing key and bootstrap secret are enforced at st
 
 ## The worker image
 
-`Dockerfile.worker` publishes `src/SqlFlow.Cli.Host/SqlFlow.Cli.Host.csproj` (framework-dependent, inside the Linux SDK image so the linux-x64 native assets for LibGit2Sharp and the DuckDB reader ship under `runtimes/linux-x64`) and installs `libssl3` on the Debian runtime image because LibGit2Sharp's bundled native git needs OpenSSL for HTTPS remotes.
+`Dockerfile.worker` publishes `src/SqlFlow.Cli.Host/SqlFlow.Cli.Host.csproj` (framework-dependent, inside the Linux SDK image so the linux-x64 native assets for LibGit2Sharp and the DuckDB reader ship under `runtimes/linux-x64`) and runs on the .NET 10 runtime image (Ubuntu 24.04). That image carries OpenSSL for .NET itself, which LibGit2Sharp's bundled native git also needs for HTTPS remotes, so nothing more is installed.
 
 The entrypoint, `deploy/docker/worker-entrypoint.sh`, composes the `sqlflow worker` invocation from the environment. The control plane URL and the node token are the CLI's own environment defaults (`SQLFLOW_URL`, `SQLFLOW_TOKEN`), so neither appears on the command line or in `ps` output. A worker needs no catalog connection at all: the run's definition, its snapshotted YAML, its lineage context and its live trace travel over the node protocol, so the only things a node reaches are the control plane, the data its flows touch, and (for a pinned run without a snapshot) the git remote. Configuration is environment-only, matching the worker's "credentials live on the node" model:
 
@@ -123,6 +123,8 @@ The entrypoint, `deploy/docker/worker-entrypoint.sh`, composes the `sqlflow work
 | `SQLFLOW_WORKER_DRAIN_SECONDS` | no | `--drain-seconds` | How long a stopping node finishes the runs it already holds; the CLI default is 540. Must stay below the platform's termination grace period (see below). |
 | `SQLFLOW_GIT_TOKEN` | no | (read by git materialization) | Token for private git remotes. |
 | `SQLFLOW_GITHUB_APP_ID`, `SQLFLOW_GITHUB_APP_PRIVATE_KEY` or `SQLFLOW_GITHUB_APP_PRIVATE_KEY_PATH` | no | (read by git materialization) | A GitHub App, tried before the token for a GitHub remote ([GitHub App guide](github-app.md)). |
+| `SQLFLOW_ACQUIRE_PRIVATE_NETWORKS` | no | (read by every HTTP request a flow makes) | The private ranges (CIDR, comma separated) an api flow, a translation flow's delivery or a `dataverse` source may reach, for a node inside a private network whose APIs resolve to private addresses. Empty reaches public addresses only; link-local and cloud metadata addresses stay unreachable whatever it lists. Give the control plane the same value: it runs the GUI's debug runs ([acquisition network settings](../concepts/environment-variables.md#acquisition-network-settings)). |
+| `SQLFLOW_ACQUIRE_ALLOW_LOOPBACK`, `SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS` | no | (the same) | `true` lets a flow reach a loopback address, or run with `reliability.verifyTls: false`. Off by default; neither belongs on a production node. |
 | every `${env:...}` reference the flows use | per estate | secret resolver | Source and target connection strings resolve on the node, never in the control plane. |
 
 The underlying CLI command is `sqlflow worker --url <control-plane> [--token <ref>] [--poll-seconds N] [--pool a,b] [--drain-seconds N]` (see `src/SqlFlow.Cli/Program.cs`). Placement is the control plane dispatcher's, so any number of concurrent workers is safe.
@@ -321,7 +323,7 @@ az acr login -n <registry>
 docker push <registry>.azurecr.io/sqlflow-control-plane:latest
 ```
 
-The image installs `libssl3` for LibGit2Sharp's SHA-pinned git materialization.
+The image runs on the .NET 10 ASP.NET Core runtime image (Ubuntu 24.04), which carries the OpenSSL that LibGit2Sharp's SHA-pinned git materialization needs for HTTPS remotes.
 
 ### 2. Deploy the control plane as a Container App
 
@@ -352,7 +354,7 @@ Outputs:
 After deploy:
 
 - Run the catalog migration once against the catalog connection: `sqlflow db migrate --db "<connection>"` (the `db` subcommands are `migrate|sync|status`; see `src/SqlFlow.Cli/Program.cs`).
-- Register git repos as managed sources via `POST /api/v1/repos/sources` (body: `name`, `remoteUrl`, optional `branch` defaulting to `main`, optional `syncIntervalSeconds` defaulting to 300, optional `enabled` defaulting to true) so the catalog stays synced from git. A credential to pull a private remote is never accepted on this endpoint; the control plane resolves it from its own environment.
+- Register git repos as managed sources via `POST /api/v1/repos/sources`, with the `admin` scope (body: `name`, `remoteUrl`, optional `branch` defaulting to `main`, optional `syncIntervalSeconds` defaulting to 300, optional `enabled` defaulting to true) so the catalog stays synced from git. A credential to pull a private remote is never accepted on this endpoint; the control plane resolves it from its own environment.
 
 ### 3. Import the ADF pipeline
 

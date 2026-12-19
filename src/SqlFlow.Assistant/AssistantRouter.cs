@@ -30,18 +30,28 @@ public sealed class AssistantRouter
         _tools = [.. settings.Mcp.AllowedTools.Where(tool => !string.IsNullOrWhiteSpace(tool)).Distinct(StringComparer.Ordinal)];
     }
 
-    /// <summary>The route of <paramref name="request"/>, in the mode its conversation's commands set.</summary>
+    /// <summary>The route of <paramref name="request"/>, in the mode its conversation's commands set, its MCP address
+    /// naming the GUI chat conversation it is asked in, if it is.</summary>
     public Task<AssistantRoute> ForAsync(AssistantRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return InAsync(AssistantQuestions.ModeOf(request.Question, request.PriorTurns), request.McpBearer, ct);
+        return InAsync(
+            AssistantQuestions.ModeOf(request.Question, request.PriorTurns), request.McpBearer, request.ChatConversationId, ct);
     }
 
-    /// <summary>The route of a run in <paramref name="mode"/>, read with <paramref name="bearer"/>.</summary>
-    public async Task<AssistantRoute> InAsync(AssistantMode mode, string bearer, CancellationToken ct)
+    /// <summary>The route of a run in <paramref name="mode"/>, read with <paramref name="bearer"/>, in no GUI chat
+    /// conversation.</summary>
+    public Task<AssistantRoute> InAsync(AssistantMode mode, string bearer, CancellationToken ct)
+        => InAsync(mode, bearer, null, ct);
+
+    /// <summary>The route of a run in <paramref name="mode"/>, read with <paramref name="bearer"/>, in the GUI chat
+    /// conversation <paramref name="chatConversation"/> names, if any.</summary>
+    public async Task<AssistantRoute> InAsync(
+        AssistantMode mode, string bearer, Guid? chatConversation, CancellationToken ct)
     {
         var server = await _instructions.GetAsync(mode, bearer, ct).ConfigureAwait(false);
         return new AssistantRoute(
-            mode, _tools, AssistantInstructions.Compose(server, _settings), _settings.Mcp.AssistantServerUri(mode));
+            mode, _tools, AssistantInstructions.Compose(server, _settings),
+            _settings.Mcp.AssistantServerUri(mode, chatConversation));
     }
 }

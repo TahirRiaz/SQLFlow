@@ -16,7 +16,8 @@ public enum UserMutation
     LastAdmin,
 
     /// <summary>Refused because the operation only applies to local users (for example a password reset on an
-    /// SSO-provisioned user, whose credential lives in Entra, not here).</summary>
+    /// SSO-provisioned user, whose credential lives in Entra, not here, or a role change on one, whose role is the app
+    /// role Entra assigns them).</summary>
     NotLocal,
 
     /// <summary>Refused because the requested sign-in name already belongs to a different account.</summary>
@@ -37,7 +38,11 @@ public enum ExternalSignInStatus
     /// <summary>The user existed and their profile/last-login were refreshed.</summary>
     SignedIn,
 
-    /// <summary>First sign-in: the user was provisioned just-in-time with the default role.</summary>
+    /// <summary>The user existed, their profile/last-login were refreshed, and the role their Entra app roles resolve to
+    /// differs from the one they held, so they now hold it.</summary>
+    RoleChanged,
+
+    /// <summary>First sign-in: the user was provisioned just-in-time with the role their app roles resolve to.</summary>
     Provisioned,
 
     /// <summary>The user exists but is deactivated; sign-in is refused.</summary>
@@ -47,7 +52,8 @@ public enum ExternalSignInStatus
     /// conflict is surfaced instead of silently linking two identities.</summary>
     UsernameConflict,
 
-    /// <summary>The configured default role for JIT provisioning does not exist (bootstrap has not seeded roles).</summary>
+    /// <summary>The role the sign-in resolves to (a mapped app role's, or the configured default) does not exist
+    /// (bootstrap has not seeded roles).</summary>
     DefaultRoleMissing,
 }
 
@@ -56,7 +62,12 @@ public enum ExternalSignInStatus
 /// <param name="Username">The sign-in name (<c>preferred_username</c>, normally the UPN/email).</param>
 /// <param name="DisplayName">The human name (<c>name</c> claim), when present.</param>
 /// <param name="Email">The email claim, when present.</param>
-public sealed record ExternalUserProfile(string ObjectId, string Username, string? DisplayName, string? Email);
+/// <param name="AppRoles">The app role values Entra assigns the user (<c>roles</c> claim); none when it carries none.</param>
+public sealed record ExternalUserProfile(
+    string ObjectId, string Username, string? DisplayName, string? Email, IReadOnlyList<string>? AppRoles = null);
+
+/// <summary>An active account as a session acts for it: its role and the scopes the role grants now.</summary>
+public sealed record ActiveAccount(Guid Id, string Username, string Role, IReadOnlyList<string> RoleScopes);
 
 /// <summary>
 /// Persistence for control-plane users and roles. Stateless like the other catalog stores; password hashing and
@@ -85,6 +96,28 @@ public static class UserStore
         ArgumentNullException.ThrowIfNull(catalog);
         return await catalog.Users.AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == id, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The account a user-backed session acts for, as it stands now: its name, its role and the scopes that role grants,
+    /// or null when the account is removed, deactivated or holds a role that does not exist. Every request a session
+    /// token makes is held to it, as a personal access token's are (<see cref="AccessTokenStore.FindActiveByHashAsync"/>).
+    /// </summary>
+    public static async Task<ActiveAccount?> FindActiveAccountAsync(
+        CatalogDbContext catalog, Guid id, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        var row = await (
+            from u in catalog.Users.AsNoTracking()
+            where u.Id == id && u.Active
+            join r in catalog.Roles.AsNoTracking() on u.Role equals r.Name
+            select new { u.Username, u.Role, r.Scopes }).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+
+        return row is null
+            ? null
+            : new ActiveAccount(
+                id, row.Username, row.Role,
+                row.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 
     /// <summary>The role row (its scope grants), or null when the role does not exist.</summary>
@@ -218,17 +251,20 @@ public static class UserStore
     /// Signs in an external (Entra) identity, provisioning it just-in-time on first sight. Matching is by the
     /// immutable object id, so a UPN rename updates the row instead of duplicating it; when the renamed UPN is
     /// already owned by a different account the old sign-in name is kept (never silently merge identities) and the
-    /// sign-in still succeeds. A deactivated user is refused.
+    /// sign-in still succeeds. A deactivated user is refused. <paramref name="role"/> is the role the identity's app roles
+    /// resolve to, which the user holds from this sign-in on, whatever they held before: Entra decides an Entra user's
+    /// role.
     /// </summary>
     public static Task<(ExternalSignInStatus Status, CatalogUser? User)> EnsureExternalAsync(
-        CatalogDbContext catalog, ExternalUserProfile profile, string defaultRole, DateTime nowUtc,
+        CatalogDbContext catalog, ExternalUserProfile profile, string role, DateTime nowUtc,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(profile.ObjectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(profile.Username);
-        ArgumentException.ThrowIfNullOrWhiteSpace(defaultRole);
+        ArgumentException.ThrowIfNullOrWhiteSpace(role);
+        var resolvedRole = role.Trim();
 
         var objectId = profile.ObjectId.Trim();
         var username = profile.Username.Trim();
@@ -255,14 +291,22 @@ public static class UserStore
                     }
                 }
 
+                var roleChanged = !string.Equals(existing.Role, resolvedRole, StringComparison.Ordinal);
+                if (roleChanged && !await catalog.Roles.AnyAsync(r => r.Name == resolvedRole, ct).ConfigureAwait(false))
+                {
+                    catalog.ChangeTracker.Clear(); // persist nothing for a refused sign-in
+                    return (ExternalSignInStatus.DefaultRoleMissing, null);
+                }
+
                 existing.DisplayName = NormalizeOptional(profile.DisplayName) ?? existing.DisplayName;
                 existing.Email = NormalizeOptional(profile.Email) ?? existing.Email;
+                existing.Role = resolvedRole;
                 existing.LastLoginUtc = nowUtc;
                 existing.UpdatedUtc = nowUtc;
-                return (ExternalSignInStatus.SignedIn, existing);
+                return (roleChanged ? ExternalSignInStatus.RoleChanged : ExternalSignInStatus.SignedIn, existing);
             }
 
-            var roleExists = await catalog.Roles.AnyAsync(r => r.Name == defaultRole, ct).ConfigureAwait(false);
+            var roleExists = await catalog.Roles.AnyAsync(r => r.Name == resolvedRole, ct).ConfigureAwait(false);
             if (!roleExists)
             {
                 return (ExternalSignInStatus.DefaultRoleMissing, null);
@@ -281,7 +325,7 @@ public static class UserStore
                 Email = NormalizeOptional(profile.Email),
                 DisplayName = NormalizeOptional(profile.DisplayName),
                 PasswordHash = null,
-                Role = defaultRole,
+                Role = resolvedRole,
                 Provider = UserProviders.Entra,
                 ExternalObjectId = objectId,
                 Active = true,
@@ -418,6 +462,8 @@ public static class UserStore
             var conversationIds = catalog.ChatConversations.Where(c => c.UserId == id).Select(c => c.Id);
             await catalog.ChatMessages.Where(m => conversationIds.Contains(m.ConversationId))
                 .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+            await catalog.ChatDiagrams.Where(d => conversationIds.Contains(d.ConversationId))
+                .ExecuteDeleteAsync(ct).ConfigureAwait(false);
             await catalog.ChatConversations.Where(c => c.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
             await catalog.NotificationDeliveries.Where(d => d.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
             await catalog.NotificationSubscriptions.Where(s => s.UserId == id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
@@ -427,8 +473,10 @@ public static class UserStore
         }, ct);
     }
 
-    /// <summary>Changes a user's role. Demoting the last active admin is refused so the catalog can never lose all
-    /// administrative access.</summary>
+    /// <summary>Changes a local user's role. Demoting the last active admin is refused so the catalog can never lose all
+    /// administrative access, and an Entra user's role is refused (<see cref="UserMutation.NotLocal"/>): it is the app role
+    /// Entra assigns them, applied at their sign-in (<see cref="EnsureExternalAsync"/>,
+    /// <see cref="ApplyExternalRoleAsync"/>).</summary>
     public static Task<UserMutation> SetRoleAsync(
         CatalogDbContext catalog, Guid id, string role, DateTime nowUtc, CancellationToken ct = default)
     {
@@ -442,6 +490,12 @@ public static class UserStore
             if (user is null)
             {
                 return UserMutation.NotFound;
+            }
+
+            if (user.Provider == UserProviders.Entra)
+            {
+                catalog.ChangeTracker.Clear();
+                return UserMutation.NotLocal;
             }
 
             var roleExists = await catalog.Roles.AnyAsync(r => r.Name == normalizedRole, ct).ConfigureAwait(false);
@@ -463,6 +517,48 @@ public static class UserStore
             }
 
             user.Role = normalizedRole;
+            user.UpdatedUtc = nowUtc;
+            return UserMutation.Applied;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Gives an Entra user the role a fresh proof of their identity resolves to, at a session's renewal: the user named by
+    /// <paramref name="id"/> must be the Entra account <paramref name="objectId"/> names. <see cref="UserMutation.NotFound"/>
+    /// when it is not (or is no Entra account), <see cref="UserMutation.UnknownRole"/> when the role does not exist.
+    /// Nothing else about the account changes: a renewal is not a sign-in.
+    /// </summary>
+    public static Task<UserMutation> ApplyExternalRoleAsync(
+        CatalogDbContext catalog, Guid id, string objectId, string role, DateTime nowUtc, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(role);
+        var resolvedRole = role.Trim();
+        var oid = objectId.Trim();
+
+        return CatalogTransaction.InSerializableAsync(catalog, async () =>
+        {
+            var user = await catalog.Users.AsTracking()
+                .FirstOrDefaultAsync(u => u.Id == id && u.Provider == UserProviders.Entra && u.ExternalObjectId == oid, ct)
+                .ConfigureAwait(false);
+            if (user is null)
+            {
+                return UserMutation.NotFound;
+            }
+
+            if (string.Equals(user.Role, resolvedRole, StringComparison.Ordinal))
+            {
+                return UserMutation.Applied;
+            }
+
+            if (!await catalog.Roles.AnyAsync(r => r.Name == resolvedRole, ct).ConfigureAwait(false))
+            {
+                catalog.ChangeTracker.Clear();
+                return UserMutation.UnknownRole;
+            }
+
+            user.Role = resolvedRole;
             user.UpdatedUtc = nowUtc;
             return UserMutation.Applied;
         }, ct);

@@ -87,7 +87,7 @@ function RunDockChip({ groupId }: { groupId: string }) {
     : stats.active
       ? { text: "text-info", bar: "bg-info", border: "border-info/40" }
       : { text: "text-success", bar: "bg-success", border: "border-success/40" };
-  const modeLabel = group.mode === "node" ? "flow + descendants" : "batch";
+  const modeLabel = group.mode === "node" ? "flow + descendants" : group.mode === "approval" ? "approval" : "batch";
 
   return (
     <div

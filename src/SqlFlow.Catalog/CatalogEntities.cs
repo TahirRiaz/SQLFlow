@@ -276,6 +276,18 @@ public class CatalogRun
     /// auditable from the history.</summary>
     public bool ReprocessFromSourceMin { get; set; }
 
+    /// <summary>Per-run substitution: the share of the target, 0 to 100, an ingestion flow's key match was allowed to mark or
+    /// delete on this run in place of the document's <c>matchKeys.thresholdPercent</c>
+    /// (<c>RunParameters.MatchKeysThresholdPercent</c>); null for a run held to the document's. Kept on the run with
+    /// <see cref="RequestedBy"/>, so who loosened (or tightened) a key match, and to what, is read from the history.</summary>
+    public int? MatchKeysThresholdPercent { get; set; }
+
+    /// <summary>Per-run substitution: the most rows an ingestion flow's key match was allowed to mark or delete on this run,
+    /// whatever their share (<c>RunParameters.MatchKeysThresholdRows</c>); null for a run given no such bound. An approval of a
+    /// withheld key match sets it to the rows the person was shown, beside <see cref="MatchKeysThresholdPercent"/> 100, and
+    /// <see cref="RequestedBy"/> names who approved.</summary>
+    public long? MatchKeysThresholdRows { get; set; }
+
     /// <summary>The run group this run belongs to when it was enqueued as one member of a multi-flow execution
     /// (a Node run: a flow and its descendants; or a Batch run: a whole data source), or null for a standalone
     /// single-flow run. Members of a group share this id and are ordered by <see cref="GroupWave"/>: the queue
@@ -424,6 +436,13 @@ public class CatalogRun
     /// file set)</c> or <c>last-modified</c>), projected from <c>result.dataSetConvention</c>. Null for a flow that
     /// emits no <c>DataSet_DW</c> (relational ingestion, sp/hc flows).</summary>
     public string? DataSetConvention { get; set; }
+
+    /// <summary>What the run's key match (deleted-row detection) came to, as compact JSON of the artifact's
+    /// <c>result.matchKeys</c>: the rows it weighed, found gone and marked, or withheld and why. Projected for a run of any
+    /// kind whose result holds one, the built-in ingestion kind above all, whose whole result the row does not keep: a
+    /// withheld key match is approved from it, and the run's page says it from it. Null when the run ran no key match or
+    /// ended before it, and for an outcome over <see cref="CatalogProjection.MaxMatchKeysJsonChars"/>.</summary>
+    public string? MatchKeysJson { get; set; }
 }
 
 /// <summary>
@@ -469,6 +488,11 @@ public static class RunGroupModes
     /// <summary>The member runs a running run spread part of its work across (<see cref="CatalogRun.FanOutRoot"/>),
     /// executing beside it.</summary>
     public const string FanOut = "fan-out";
+
+    /// <summary>An approval of what a key match withheld: the ingestion flow run again letting through the rows a person was
+    /// shown, then the flows a host module runs after it (a flow that reads its marks), in wave order. Once only: it is
+    /// not re-run, since what it approved was a count a person saw.</summary>
+    public const string Approval = "approval";
 }
 
 /// <summary>
@@ -2715,6 +2739,156 @@ public class CatalogAccessToken
     public string? ConfiguredBy { get; set; }
 }
 
+/// <summary>
+/// One identity or access event: a sign-in (succeeded, refused or locked out), a token created or revoked, a device
+/// approved or denied, a user created, changed or removed, a node credential the configuration set, or an external
+/// trigger's exchange. The access audit is append-only and kept apart from the activity traces, which hold only a
+/// subject's last few attempts: every event stays until the access audit's retention removes it, so the question "who
+/// signed in, from where, and who changed whose access" is answerable for the whole retention. A row never holds a secret:
+/// <see cref="Detail"/> is redacted before it is stored.
+/// </summary>
+public class CatalogAccessAuditEvent
+{
+    /// <summary>The append-only identity, the clustered key: events are written in the order they happen.</summary>
+    public long Id { get; set; }
+
+    /// <summary>When the event happened (UTC).</summary>
+    public DateTime OccurredUtc { get; set; }
+
+    /// <summary>What happened, as a short stable code (<see cref="AccessAuditActions"/>), such as <c>signin.failed</c>.</summary>
+    public string Action { get; set; } = string.Empty;
+
+    /// <summary>How it ended: <see cref="AccessAuditOutcomes.Succeeded"/> or <see cref="AccessAuditOutcomes.Failed"/>.</summary>
+    public string Outcome { get; set; } = string.Empty;
+
+    /// <summary>Who did it: the caller's subject, the username a sign-in attempted, <c>trigger:&lt;name&gt;</c> for an
+    /// external trigger, or <c>configuration</c> for what the control plane's configuration set. Null when nobody could be
+    /// named (an identity token that did not validate).</summary>
+    public string? Actor { get; set; }
+
+    /// <summary>What it acted on: the account a sign-in or a user change concerns, a personal access token's id, a node
+    /// credential's display prefix, or a trigger's name. Null when the event concerns nothing nameable.</summary>
+    public string? Subject { get; set; }
+
+    /// <summary>How the actor proved who they are (<see cref="AccessAuditMethods"/>): a password, Entra ID, the bootstrap
+    /// secret, a device grant, a personal access token, a session, a trigger's proof, or the configuration.</summary>
+    public string? Method { get; set; }
+
+    /// <summary>The address the request came from (as forwarded by a trusted proxy); null for an event with no request.</summary>
+    public string? ClientIp { get; set; }
+
+    /// <summary>The request's user agent, cut to the column's width; null for an event with no request.</summary>
+    public string? UserAgent { get; set; }
+
+    /// <summary>A short, redacted description: the scopes granted, the role before and after, why a sign-in was refused.</summary>
+    public string? Detail { get; set; }
+}
+
+/// <summary>The codes <see cref="CatalogAccessAuditEvent.Action"/> takes. Stable: a stored row and a filter name them.</summary>
+public static class AccessAuditActions
+{
+    /// <summary>A sign-in that issued a session or token (password, Entra ID, the bootstrap secret, a device grant).</summary>
+    public const string SignInSucceeded = "signin.succeeded";
+
+    /// <summary>A sign-in refused: a wrong password, an unknown or deactivated account, a token that did not validate.</summary>
+    public const string SignInFailed = "signin.failed";
+
+    /// <summary>A sign-in refused unheard because the account and address had failed too often.</summary>
+    public const string SignInLocked = "signin.locked";
+
+    /// <summary>A personal access token minted.</summary>
+    public const string TokenCreated = "token.created";
+
+    /// <summary>A personal access token, or a node credential the configuration no longer sets, revoked.</summary>
+    public const string TokenRevoked = "token.revoked";
+
+    /// <summary>A device's sign-in approved from a browser session.</summary>
+    public const string DeviceApproved = "device.approved";
+
+    /// <summary>A device's sign-in denied from a browser session.</summary>
+    public const string DeviceDenied = "device.denied";
+
+    /// <summary>A user created by an admin, or provisioned at a first single sign-on.</summary>
+    public const string UserCreated = "user.created";
+
+    /// <summary>A user deleted.</summary>
+    public const string UserDeleted = "user.deleted";
+
+    /// <summary>A user's role changed.</summary>
+    public const string UserRoleChanged = "user.role-changed";
+
+    /// <summary>A user activated.</summary>
+    public const string UserActivated = "user.activated";
+
+    /// <summary>A user deactivated.</summary>
+    public const string UserDeactivated = "user.deactivated";
+
+    /// <summary>A local user's password set by an admin.</summary>
+    public const string UserPasswordSet = "user.password-set";
+
+    /// <summary>A user's sign-in name, display name or email changed.</summary>
+    public const string UserProfileChanged = "user.profile-changed";
+
+    /// <summary>The node credential the configuration names issued, taken back into service or rotated.</summary>
+    public const string NodeCredentialProvisioned = "node-credential.provisioned";
+
+    /// <summary>An external trigger's proof exchanged for its credential.</summary>
+    public const string TriggerExchanged = "trigger.exchanged";
+
+    /// <summary>Every code, in the order a filter lists them.</summary>
+    public static readonly IReadOnlyList<string> All =
+    [
+        SignInSucceeded, SignInFailed, SignInLocked, TokenCreated, TokenRevoked, DeviceApproved, DeviceDenied, UserCreated,
+        UserDeleted, UserRoleChanged, UserActivated, UserDeactivated, UserPasswordSet, UserProfileChanged,
+        NodeCredentialProvisioned, TriggerExchanged,
+    ];
+}
+
+/// <summary>The values <see cref="CatalogAccessAuditEvent.Outcome"/> takes.</summary>
+public static class AccessAuditOutcomes
+{
+    /// <summary>The action took effect.</summary>
+    public const string Succeeded = "succeeded";
+
+    /// <summary>The action was refused or did not take effect; the event's detail says why.</summary>
+    public const string Failed = "failed";
+}
+
+/// <summary>The <see cref="CatalogAccessAuditEvent.Actor"/> of what no person did.</summary>
+public static class AccessAuditActors
+{
+    /// <summary>The control plane's configuration, applied as it starts (a node credential it sets, say).</summary>
+    public const string Configuration = "configuration";
+}
+
+/// <summary>The values <see cref="CatalogAccessAuditEvent.Method"/> takes: how the actor proved who they are.</summary>
+public static class AccessAuditMethods
+{
+    /// <summary>A local user's password.</summary>
+    public const string Password = "password";
+
+    /// <summary>A Microsoft Entra ID token exchanged for a session.</summary>
+    public const string Entra = "entra";
+
+    /// <summary>The break-glass bootstrap secret, or a token minted with it.</summary>
+    public const string Bootstrap = "bootstrap";
+
+    /// <summary>A device grant a person approved.</summary>
+    public const string Device = "device";
+
+    /// <summary>A personal access token.</summary>
+    public const string PersonalAccessToken = "pat";
+
+    /// <summary>A session token a sign-in issued (password, Entra ID or a device grant).</summary>
+    public const string Session = "session";
+
+    /// <summary>An external trigger's proof (a GitHub job's token, or its key) or the credential it was exchanged for.</summary>
+    public const string Trigger = "trigger";
+
+    /// <summary>The control plane's configuration, applied as it starts.</summary>
+    public const string Configuration = "configuration";
+}
+
 /// <summary>How an <see cref="CatalogExternalTrigger"/> proves who it is, stored as a short lowercase string.</summary>
 public static class ExternalTriggerKinds
 {
@@ -3653,6 +3827,45 @@ public class CatalogChatConversation
 
     /// <summary>When the conversation last gained a message; what the conversation list orders by.</summary>
     public DateTime UpdatedUtc { get; set; }
+}
+
+/// <summary>
+/// A diagram the assistant drew in a chat conversation: the SVG the MCP server's <c>render_diagram</c> drew from the
+/// Mermaid the model wrote. The model's provider runs the tool, so the chat never sees the tool's answer; the server
+/// stores the drawing here instead, and the answer places it with a <c>diagram</c> fenced block holding
+/// <see cref="DiagramId"/>, which the chat draws from this row. It goes with its conversation.
+/// </summary>
+public class CatalogChatDiagram
+{
+    /// <summary>The longest title kept: the one line shown above the diagram.</summary>
+    public const int MaxTitleLength = 200;
+
+    /// <summary>The longest diagram type kept (<c>flowchart</c>, <c>sequence</c>, ...).</summary>
+    public const int MaxKindLength = 64;
+
+    /// <summary>The largest SVG stored, in characters: far beyond a drawn diagram (a large one is tens of kilobytes),
+    /// small enough that a runaway caller cannot park megabytes per answer.</summary>
+    public const int MaxSvgLength = 4 * 1024 * 1024;
+
+    /// <summary>The clustered, monotonically increasing key (SQL Server IDENTITY).</summary>
+    public long Id { get; set; }
+
+    /// <summary>The id an answer names the diagram by, in its <c>diagram</c> block.</summary>
+    public Guid DiagramId { get; set; }
+
+    /// <summary>The conversation it was drawn in (<see cref="CatalogChatConversation.Id"/>, a soft link).</summary>
+    public Guid ConversationId { get; set; }
+
+    /// <summary>The title the model gave it; null when it gave none.</summary>
+    public string? Title { get; set; }
+
+    /// <summary>The diagram's type, as the renderer names it.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The drawn SVG.</summary>
+    public string Svg { get; set; } = string.Empty;
+
+    public DateTime CreatedUtc { get; set; }
 }
 
 /// <summary>The two author roles a <see cref="CatalogChatMessage"/> can carry, stored as short lowercase strings.</summary>

@@ -146,6 +146,7 @@ public sealed class TriggerRequestProcessor
         await CopySyncLinesAsync(request, source, answered, trace, ct).ConfigureAwait(false);
         if (!answered)
         {
+            var progress = await SyncProgressAsync(request, source, requestedUtc, ct).ConfigureAwait(false);
             var timeout = TimeSpan.FromMinutes(_options.ExternalTriggers.SyncTimeoutMinutes);
             if (Now() - requestedUtc > timeout)
             {
@@ -154,12 +155,17 @@ public sealed class TriggerRequestProcessor
                     : " This control plane does not run the managed sync (ControlPlane:ManagedSync:Enabled is false), so another one must.";
                 await FailSyncAsync(request, schedules, trace, TriggerSyncOutcomes.TimedOut,
                     $"No sync of '{request.RepoName}' answered the request within {_options.ExternalTriggers.SyncTimeoutMinutes} minutes "
-                    + $"(ControlPlane:ExternalTriggers:SyncTimeoutMinutes).{hint}", ct).ConfigureAwait(false);
+                    + $"(ControlPlane:ExternalTriggers:SyncTimeoutMinutes). {progress}{hint}", ct).ConfigureAwait(false);
+                return;
             }
 
+            // While it waits, the request says where its sync is, so a sync that stalls shows where in the request itself.
+            request.Detail = progress;
             return;
         }
 
+        // The sync answered: what it did is in the trace, and what follows sets the request's detail.
+        request.Detail = null;
         if (source.LastError is { } error)
         {
             request.SyncError = error;
@@ -179,6 +185,9 @@ public sealed class TriggerRequestProcessor
                 await trace.InfoAsync("sync", $"The sync moved '{request.RepoName}' to {Short(synced)}, which another request asked for and which {Short(expected)} contains; asking again for {Short(expected)}.", ct).ConfigureAwait(false);
                 request.SyncRequestedUtc = null;
                 request.SyncedCommit = null;
+
+                // The attempt that answers the next ask is a new one: its lines are copied, and its progress read, as it runs.
+                request.SyncActivityId = null;
                 return;
             }
 
@@ -268,6 +277,7 @@ public sealed class TriggerRequestProcessor
         _syncSignal.Wake();
 
         request.SyncRequestedUtc = nowUtc;
+        request.Detail = await SyncProgressAsync(request, source, nowUtc, ct).ConfigureAwait(false);
         await trace.InfoAsync("sync", $"Asked for a sync of '{request.RepoName}' (branch {source.Branch})"
             + (request.ExpectedCommit is { } commit ? $", expecting {Short(commit)}" : string.Empty)
             + (source.AutoSync
@@ -367,6 +377,42 @@ public sealed class TriggerRequestProcessor
             }
         }
     }
+
+    /// <summary>
+    /// Where the request's sync stands while the request waits for it, as the sentence its detail carries: no attempt has
+    /// started since the request asked; an attempt that began before the request is still running, and the request waits
+    /// for the next; or the attempt that answers it is running, since when, and the latest line it wrote (the last one
+    /// copied into the request's trace). It names times, not durations, so it changes only when the sync moves on, and a
+    /// request waiting on a sync that stalls says where it stalled.
+    /// </summary>
+    private async Task<string> SyncProgressAsync(
+        CatalogTriggerRequest request, CatalogRepoSource source, DateTime requestedUtc, CancellationToken ct)
+    {
+        var running = RepoSourceStore.IsSyncRunning(source);
+        if (request.SyncActivityId is null)
+        {
+            return !running
+                ? $"Waiting for a worker to start the sync of '{request.RepoName}', asked for at {Stamp(requestedUtc)}."
+                : source.SyncStartedUtc < requestedUtc
+                    ? $"A sync of '{request.RepoName}' that started at {Stamp(source.SyncStartedUtc)}, before the request, is still running; the request waits for the next one, asked for at {Stamp(requestedUtc)}."
+                    : $"The sync of '{request.RepoName}' started at {Stamp(source.SyncStartedUtc)}.";
+        }
+
+        var subject = request.Id.ToString("D");
+        var latest = await _catalog.ActivityEvents.AsNoTracking()
+            .Where(e => e.Kind == ActivityKinds.TriggerRequest && e.SubjectKey == subject && e.Step!.StartsWith(SyncLineStep))
+            .OrderByDescending(e => e.Id)
+            .Select(e => new { e.Step, e.Message })
+            .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        var started = $"The sync of '{request.RepoName}' started at {Stamp(source.SyncStartedUtc)}";
+        return latest is null
+            ? started + " and has written nothing yet."
+            : Bound($"{started}; its latest step is {latest.Step![SyncLineStep.Length..]}: {latest.Message}", 2000);
+    }
+
+    /// <summary>A UTC time as a request's detail names it: <c>2026-12-19 00:32:12 UTC</c>.</summary>
+    private static string Stamp(DateTime? utc)
+        => utc is { } at ? at.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC" : "an unknown time";
 
     // ---- Fire -----------------------------------------------------------------------------------------------------------
 

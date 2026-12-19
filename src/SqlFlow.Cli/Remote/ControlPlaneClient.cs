@@ -109,6 +109,10 @@ internal sealed class ControlPlaneClient : IDisposable
     public Task<SessionResponse> LoginAsync(string username, string password, CancellationToken ct)
         => PostAsync<SessionResponse>("/api/v1/auth/login", new LoginRequest(username, password), ct);
 
+    /// <summary>Which sign-in methods the control plane offers; anonymous.</summary>
+    public Task<AuthProvidersResponse> GetAuthProvidersAsync(CancellationToken ct)
+        => GetAsync<AuthProvidersResponse>("/api/v1/auth/providers", ct);
+
     /// <summary>Rolls the live session this client carries onto a fresh token, keeping its absolute limit.</summary>
     public Task<SessionResponse> RenewSessionAsync(CancellationToken ct)
         => PostAsync<SessionResponse>("/api/v1/auth/renew", new { }, ct);
@@ -850,7 +854,7 @@ internal sealed class ControlPlaneClient : IDisposable
         }
         else if (status == HttpStatusCode.Forbidden)
         {
-            message.Append(" (the credential lacks the required scope; only user administration is restricted, and it needs 'admin')");
+            message.Append(" (the credential lacks a scope this needs: reading needs 'read', running and changing things 'operate', proposing pull requests 'author', administration 'admin'; an account's role grants them, so check yours with 'sqlflow whoami')");
         }
 
         if (!string.IsNullOrWhiteSpace(correlationId))

@@ -257,11 +257,15 @@ public sealed class CopyEngine
             ct.ThrowIfCancellationRequested();
             var bytes = await source.ReadAsync(step.Source, item.AbsolutePath, ct).ConfigureAwait(false);
             using var archive = new ZipArchive(new MemoryStream(bytes, writable: false), ZipArchiveMode.Read);
+            // A hostile archive (a zip bomb) is stopped by the bytes it actually expands to, counted as they are
+            // decompressed, so it fails the run before it exhausts the node or fills the target (ArchiveLimits).
+            ArchiveLimits.CheckEntryCount(archive, item.Name);
             // Extract each archive under a folder named for the archive (minus its extension) when preserving
             // structure, so two archives' entries never collide; flat by entry name otherwise.
             var prefix = flow.Options.PreserveStructure
                 ? Path.GetFileNameWithoutExtension(item.Name) + "/"
                 : string.Empty;
+            long extracted = 0;
             foreach (var entry in archive.Entries)
             {
                 ct.ThrowIfCancellationRequested();
@@ -270,13 +274,11 @@ public sealed class CopyEngine
                     continue; // directory entry
                 }
 
-                await using var entryStream = entry.Open();
-                using var entryBuffer = new MemoryStream();
-                await entryStream.CopyToAsync(entryBuffer, ct).ConfigureAwait(false);
+                var payload = await ArchiveLimits.ReadEntryAsync(entry, item.Name, extracted, ct).ConfigureAwait(false);
+                extracted += payload.Length;
                 // The entry's name is the archive's to choose; every target endpoint refuses a path that leaves the
                 // target, so an entry named '../x' fails the run rather than writing beside the target.
                 var relative = prefix + (flow.Options.PreserveStructure ? entry.FullName : entry.Name);
-                var payload = entryBuffer.ToArray();
                 var hash = ContentHash.Md5(payload);
                 if (flow.Options.Overwrite && await TargetMatchesAsync(target, step.Target, targetIndex, relative, hash, ct).ConfigureAwait(false))
                 {

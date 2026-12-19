@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using LibGit2Sharp;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
+using SqlFlow.ControlPlane.Security;
 using SqlFlow.Core.Identity;
 using Xunit;
 
@@ -19,27 +21,59 @@ namespace SqlFlow.ControlPlane.Tests;
 public sealed class RepoSourceTests
 {
     [Fact]
-    public async Task RegisterRepoSource_WithAnyAuthenticatedToken_IsAuthorized()
+    public async Task RegisterRepoSource_WithAnOperatorsScopes_IsRefusedForTheAdminScope()
     {
-        // Managing repo sources is part of the operational product every authenticated user gets: only user
-        // administration is scope-gated. A token WITHOUT the operate scope therefore passes authorization and reaches
-        // the endpoint's validation, which rejects a blank remote URL with a 400 (proving it was not fenced at 403).
+        // Registering a repo source decides which code reaches the catalog, so it needs the admin scope: an operator's
+        // token (read operate author) is refused at authorization, before the endpoint's validation would have answered
+        // the blank remote URL with a 400.
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["read"]);
+        var token = await IssueTokenAsync(client, ["read", "operate", "author"]);
 
         using var response = await PostAsync(client, token, "/api/v1/repos/sources",
             new RegisterRepoSourceRequest("repo", "   ", "main", 300, true));
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'admin' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("POST", "/api/v1/repos/discover")]
+    [InlineData("POST", "/api/v1/repos/check")]
+    [InlineData("POST", "/api/v1/repos/credentials/github-app/check")]
+    [InlineData("DELETE", "/api/v1/repos/sources/" + SomeGuid)]
+    [InlineData("DELETE", "/api/v1/repos/" + SomeGuid)]
+    public async Task RoutesThatRegisterRemoveOrReachARemoteTheRequestNames_AreRefusedToAnOperator(string method, string path)
+    {
+        await using var factory = new ControlPlaneAppFactory();
+        using var client = factory.CreateClient();
+        var token = await IssueTokenAsync(client, ["read", "operate", "author"]);
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), new Uri(path, UriKind.Relative));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (method == "POST")
+        {
+            request.Content = JsonContent.Create(new { remoteUrl = "https://example/repo.git" });
+        }
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(ScopeDeniedResultHandler.DeniedTitle, problem.RootElement.GetProperty("title").GetString());
+        Assert.Contains("'admin' scope", problem.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    private const string SomeGuid = "5e1d3c2b-0000-4000-8000-000000000001";
 
     [Fact]
     public async Task RegisterRepoSource_WithBlankRemoteUrl_Returns400_BeforeTouchingTheDatabase()
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
 
         using var response = await PostAsync(client, token, "/api/v1/repos/sources",
             new RegisterRepoSourceRequest("repo", "   ", "main", 300, true));
@@ -68,7 +102,7 @@ public sealed class RepoSourceTests
             var branch = SeedGitRepoWithFlow(gitDir, flowName);
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
 
             // Register the local repo as a tracked source. A long interval means it syncs once during the test.
             using (var register = await PostAsync(client, token, "/api/v1/repos/sources",
@@ -277,8 +311,10 @@ public sealed class RepoSourceTests
             var branch = SeedGitRepoWithFlow(gitDir, flowName);
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
-            using (var register = await PostAsync(client, token, "/api/v1/repos/sources",
+            // An administrator registers the source; an operator, whose role cannot register one, syncs it.
+            var admin = await IssueTokenAsync(client, ["read", "operate", "admin"]);
+            var token = await IssueTokenAsync(client, ["read", "operate", "author"]);
+            using (var register = await PostAsync(client, admin, "/api/v1/repos/sources",
                 new RegisterRepoSourceRequest(repoName, gitDir, branch, 3600, true)))
             {
                 Assert.Equal(HttpStatusCode.Created, register.StatusCode);
@@ -350,7 +386,7 @@ public sealed class RepoSourceTests
             var branch = SeedGitRepoWithFlow(gitDir, flowName);
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
             using (var register = await PostAsync(client, token, "/api/v1/repos/sources",
                 new RegisterRepoSourceRequest(repoName, gitDir, branch, 3600, true)))
             {
@@ -423,7 +459,7 @@ public sealed class RepoSourceTests
             }
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate", "author"]);
             using var response = await PostAsync(client, token, $"/api/v1/repos/sources/{id}/sync", new { });
 
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
@@ -462,7 +498,7 @@ public sealed class RepoSourceTests
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
 
         using var response = await PostAsync(client, token, "/api/v1/repos/sources",
             new RegisterRepoSourceRequest("repo", remoteUrl, "main", 300, true, LocalPath: localPath));
@@ -475,7 +511,7 @@ public sealed class RepoSourceTests
     {
         await using var factory = new ControlPlaneAppFactory();
         using var client = factory.CreateClient();
-        var token = await IssueTokenAsync(client, ["operate"]);
+        var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
         var missing = Path.Combine(Path.GetTempPath(), "sqlflow_missing_" + Guid.NewGuid().ToString("N"));
 
         using var response = await PostAsync(client, token, "/api/v1/repos/sources",
@@ -507,7 +543,7 @@ public sealed class RepoSourceTests
             File.WriteAllText(Path.Combine(dir, "flows", "draft.flow.yaml"), FlowYaml(uncommittedFlow));
 
             using var client = factory.CreateClient();
-            var token = await IssueTokenAsync(client, ["operate"]);
+            var token = await IssueTokenAsync(client, ["read", "operate", "admin"]);
 
             using (var register = await PostAsync(client, token, "/api/v1/repos/sources",
                 new RegisterRepoSourceRequest(repoName, null, "main", 3600, true, LocalPath: dir)))

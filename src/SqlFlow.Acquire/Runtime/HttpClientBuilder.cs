@@ -1,24 +1,52 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using SqlFlow.Core;
 using SqlFlow.Core.Acquire;
 
 namespace SqlFlow.Acquire.Runtime;
 
-/// <summary>Builds the per-flow <see cref="HttpClient"/>: the configured timeout, TLS verification toggle, a bounded
-/// redirect policy, and a stable user agent. One client per run (its handler carries the flow's TLS/timeout).</summary>
+/// <summary>
+/// Builds the per-flow <see cref="HttpClient"/>: the configured timeout, TLS verification, keep-alive and a stable user
+/// agent, with no redirects of its own (<see cref="HttpExecutor"/> follows them, checking each hop). Every connection opens
+/// only to an address the <see cref="NetworkPolicy"/> reaches, whatever name led to it. One client per run (its handler
+/// carries the flow's TLS/timeout).
+/// </summary>
 public static class HttpClientBuilder
 {
     private static readonly string UserAgent = $"SqlFlow-Acquire/{Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0"}";
 
-    public static HttpClient Build(AcquireReliability reliability)
+    /// <summary>The process switch that lets a flow turn TLS verification off (<c>true</c>).</summary>
+    public const string AllowInsecureTlsVariable = "SQLFLOW_ACQUIRE_ALLOW_INSECURE_TLS";
+
+    /// <summary>Whether a flow may turn TLS verification off in this process (the switch above, read at each build).</summary>
+    public static bool InsecureTlsAllowed
+        => Environment.GetEnvironmentVariable(AllowInsecureTlsVariable) is { } value && value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+
+    /// <param name="reliability">The flow's timeout and TLS settings.</param>
+    /// <param name="network">The addresses every connection the client opens may reach.</param>
+    public static HttpClient Build(AcquireReliability reliability, NetworkPolicy network)
     {
         ArgumentNullException.ThrowIfNull(reliability);
+        ArgumentNullException.ThrowIfNull(network);
+
+        // A flow asking for an unverified certificate is not enough on its own: a flow document is a repository file, and
+        // one that turned verification off would otherwise take every host that ran it off TLS without the deployment
+        // agreeing. The deployment agrees by setting the switch; without it the run is refused here, before anything is
+        // sent over a connection nobody checked.
+        if (!reliability.VerifyTls && !InsecureTlsAllowed)
+        {
+            throw new SqlFlowException(
+                "This flow declares reliability.verifyTls: false, and this deployment verifies every certificate. "
+                + $"A deployment that has to reach a target with a self-signed or enterprise-internal certificate sets {AllowInsecureTlsVariable}=true "
+                + "on the hosts that run the flow; the better fix is to trust the issuing authority on those hosts instead.");
+        }
 
         var handler = new SocketsHttpHandler
         {
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 5,
+            // Redirects are followed by HttpExecutor, which checks every hop against the URL guard and keeps credentials to
+            // the host they were meant for; the handler's own redirects would do neither.
+            AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             ConnectTimeout = TimeSpan.FromSeconds(Math.Min(reliability.TimeoutSeconds, 30)),
@@ -31,15 +59,16 @@ public static class HttpClientBuilder
             KeepAlivePingTimeout = TimeSpan.FromSeconds(15),
             KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
             // HTTP/1.1 keep-alive: most REST endpoints negotiate 1.1, where the HTTP/2 pings above do not
-            // apply, so enable TCP-level keepalive probes on every connected socket for the same purpose.
-            ConnectCallback = KeepAliveConnectAsync,
+            // apply, so enable TCP-level keepalive probes on every connected socket for the same purpose. The same
+            // callback admits only the addresses the network policy reaches.
+            ConnectCallback = (context, ct) => KeepAliveConnectAsync(context, network, ct),
         };
 
         if (!reliability.VerifyTls)
         {
-            // Deliberate opt-in, gated behind the flow's explicit VerifyTls: false, for targets with a self-signed
-            // or enterprise-internal certificate. Accepting any certificate here is the requested behavior, not a
-            // lapse, so CA5359 is suppressed for this one assignment.
+            // Deliberate opt-in, gated behind the flow's explicit verifyTls: false and the deployment's switch, for
+            // targets with a self-signed or enterprise-internal certificate. Accepting any certificate here is the
+            // requested behavior, not a lapse, so CA5359 is suppressed for this one assignment.
 #pragma warning disable CA5359
             handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
 #pragma warning restore CA5359
@@ -71,12 +100,16 @@ public static class HttpClientBuilder
     /// permits the retry. One socket per address is correct on both, and it means the caller sees the actual connect
     /// failures (refused, unreachable, timed out) rather than a socket-lifecycle artifact.
     ///
+    /// Only the addresses <paramref name="network"/> reaches are tried, and the socket connects to the address that was
+    /// checked, so a name that resolves somewhere else a moment later (DNS rebinding) cannot move the connection. Behind an
+    /// HTTP proxy the address checked is the proxy's, since the proxy resolves the target.
+    ///
     /// The addresses are raced the Happy Eyeballs way (RFC 8305): families interleaved, each attempt given
     /// <see cref="ConnectionAttemptDelay"/> alone before the next starts beside it, so an address family the network
     /// silently drops (IPv6 assigned but not routed) cannot spend the whole connect timeout before the one that works is
     /// tried.
     /// </summary>
-    private static async ValueTask<Stream> KeepAliveConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    internal static async ValueTask<Stream> KeepAliveConnectAsync(SocketsHttpConnectionContext context, NetworkPolicy network, CancellationToken ct)
     {
         var endPoint = context.DnsEndPoint;
         var resolved = IPAddress.TryParse(endPoint.Host, out var literal)
@@ -84,9 +117,39 @@ public static class HttpClientBuilder
             : await Dns.GetHostAddressesAsync(endPoint.Host, ct).ConfigureAwait(false);
 
         var socket = await RaceAsync(
-            endPoint.Host, Interleave(resolved), (address, token) => ConnectAsync(address, endPoint.Port, token),
+            endPoint.Host, Interleave(Reachable(endPoint.Host, resolved, network)), (address, token) => ConnectAsync(address, endPoint.Port, token),
             ConnectionAttemptDelay, ct).ConfigureAwait(false);
         return new NetworkStream(socket, ownsSocket: true);
+    }
+
+    /// <summary>
+    /// The addresses of <paramref name="host"/> a flow may connect to, in the resolver's order; none is a refusal naming
+    /// each address and why.
+    /// </summary>
+    internal static IPAddress[] Reachable(string host, IReadOnlyList<IPAddress> resolved, NetworkPolicy network)
+    {
+        ArgumentNullException.ThrowIfNull(resolved);
+        ArgumentNullException.ThrowIfNull(network);
+        var reachable = new List<IPAddress>(resolved.Count);
+        var refused = new List<string>();
+        foreach (var address in resolved)
+        {
+            if (network.Refusal(address) is { } refusal)
+            {
+                refused.Add($"{address} ({refusal})");
+            }
+            else
+            {
+                reachable.Add(address);
+            }
+        }
+
+        if (reachable.Count == 0 && refused.Count > 0)
+        {
+            throw new UrlRefusedException($"'{host}' resolves only to addresses a flow may not reach: {string.Join("; ", refused)}.");
+        }
+
+        return [.. reachable];
     }
 
     /// <summary>How long a connection attempt runs alone before the next address is tried beside it (RFC 8305, section 5).</summary>

@@ -33,7 +33,7 @@ sourceRefs:
 
 # Write a report
 
-A [report](../flow/rpt.md) is the short way to look at what a database holds: a YAML document of `SELECT` statements, kept in the repository, that anyone signed in opens as a page of figures, charts and tables. This guide builds one in four steps. Each step is a document that validates, so stop wherever the report says enough.
+A [report](../flow/rpt.md) is the short way to look at what a database holds: a YAML document of `SELECT` statements, kept in the repository, that anyone holding the `operate` scope (an operator or an admin) opens as a page of figures, charts and tables. This guide builds one in four steps. Each step is a document that validates, so stop wherever the report says enough.
 
 The example asks a staging table, `stg.Orders`, how many rows it holds per source and what arrived lately. The finished document is `samples/reports/staging-overview.yaml`.
 

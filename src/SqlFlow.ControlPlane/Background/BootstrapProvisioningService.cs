@@ -113,7 +113,7 @@ public sealed class BootstrapProvisioningService : BackgroundService
             new("admin", (_, ct) => ProvisionAdminAsync(ct)),
             new("repositories", (_, ct) => ProvisionRepositoriesAsync(ct)),
             new("external-triggers", (_, ct) => ProvisionExternalTriggersAsync(ct)),
-            new("node-credential", (_, ct) => ProvisionNodeCredentialAsync(ct)),
+            new("node-credential", ProvisionNodeCredentialAsync),
             new("worker-pool", (_, ct) => EnsureDefaultPoolFloorAsync(ct)),
             .. _moduleSteps.Select(step => new Step(step.Name, step.ApplyAsync)),
         ];
@@ -426,15 +426,24 @@ public sealed class BootstrapProvisioningService : BackgroundService
     /// Makes the token <see cref="BootstrapOptions.NodeTokenReference"/> names the one active node credential the
     /// configuration sets, owned by the initial admin, revoking the one it replaced; with none named, revokes the one an
     /// earlier configuration set. The token is read from its secret at every start, so rotating the secret and restarting
-    /// rotates the credential.
+    /// rotates the credential. Every start that changes the credential, and none that leaves it as it was, is written to the
+    /// access audit.
     /// </summary>
-    private async Task<string> ProvisionNodeCredentialAsync(CancellationToken ct)
+    private async Task<string> ProvisionNodeCredentialAsync(IServiceProvider services, CancellationToken ct)
     {
         await using var catalog = CatalogDatabase.Create(_connection.ConnectionString);
+        var audit = services.GetRequiredService<AccessAudit>();
         var bootstrap = _options.Bootstrap;
         if (string.IsNullOrWhiteSpace(bootstrap.NodeTokenReference))
         {
             var revoked = await AccessTokenStore.RevokeConfiguredAsync(catalog, BootstrapOptions.NodeTokenKey, Now(), ct).ConfigureAwait(false);
+            if (revoked > 0)
+            {
+                await audit.RecordAsync(new AccessAuditEntry(
+                    AccessAuditActions.TokenRevoked, AccessAuditOutcomes.Succeeded, AccessAuditActors.Configuration, "node credential",
+                    AccessAuditMethods.Configuration, Detail: $"{revoked} revoked: {BootstrapOptions.NodeTokenKey} is no longer set")).ConfigureAwait(false);
+            }
+
             return revoked == 0 ? "none configured" : $"none configured; {revoked} revoked";
         }
 
@@ -448,9 +457,19 @@ public sealed class BootstrapProvisioningService : BackgroundService
         var owner = await UserStore.FindByUsernameAsync(catalog, bootstrap.AdminUsername!.Trim(), ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException(
                 $"The node credential {BootstrapOptions.NodeTokenKey} names is owned by the initial admin '{bootstrap.AdminUsername}', who does not exist yet.");
-        return await AccessTokenStore.EnsureConfiguredAsync(
+        var prefix = token[..Math.Min(12, token.Length)];
+        var outcome = await AccessTokenStore.EnsureConfiguredAsync(
             catalog, BootstrapOptions.NodeTokenKey, owner.Id, NodeTokenName, AccessTokenGenerator.HashSecret(token),
-            token[..Math.Min(12, token.Length)], NodeScope, Now(), ct).ConfigureAwait(false);
+            prefix, NodeScope, Now(), ct).ConfigureAwait(false);
+        if (outcome != AccessTokenStore.ConfiguredUnchanged)
+        {
+            await audit.RecordAsync(new AccessAuditEntry(
+                AccessAuditActions.NodeCredentialProvisioned, AccessAuditOutcomes.Succeeded, AccessAuditActors.Configuration, prefix,
+                AccessAuditMethods.Configuration, Detail: $"{outcome}; owned by {owner.Username}; set by {BootstrapOptions.NodeTokenKey}"))
+                .ConfigureAwait(false);
+        }
+
+        return outcome;
     }
 
     /// <summary>The fewest random characters a configured node token carries after its prefix: 32, about 190 bits.</summary>

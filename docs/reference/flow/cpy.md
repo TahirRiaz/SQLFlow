@@ -117,7 +117,7 @@ Azure endpoints authenticate with the ambient managed identity / az login (`SQLF
 
 - **copy**: each matched source file is written to the target, at its relative path (or flat when `preserveStructure: false`).
 - **zip**: every matched file is read and bundled into a single `.zip` written to the target under `zipName`. Running a flow purely to produce an archive is a zip-only run.
-- **unzip**: each matched source archive (a `.zip`) is extracted; with `preserveStructure` its entries nest under a folder named for the archive so two archives never collide, flat by entry name otherwise.
+- **unzip**: each matched source archive (a `.zip`) is extracted; with `preserveStructure` its entries nest under a folder named for the archive so two archives never collide, flat by entry name otherwise. An archive is held to limits counted on the bytes it actually expands to, so a hostile one (a zip bomb) fails the run with a message naming the archive and entry instead of exhausting the node: at most 100,000 entries, 16 GiB extracted per archive, and, once an entry passes 64 MiB, at most 250 times its compressed size. Real data files compress 5 to 100 times.
 
 Every target keeps what a run writes under its own location. An archive names its entries itself, so an entry such as `../config.json` would land beside the target: a relative path that leaves the target, from an archive entry or from a source object whose key has a `..` segment, fails the run with `escapes the target root`. What the run wrote before it stays.
 

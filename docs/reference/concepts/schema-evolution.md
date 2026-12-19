@@ -57,7 +57,7 @@ Schema evolution keeps a live SQL Server target table in step with what a flow w
 `DesiredSchemaBuilder.Build` (src/SqlFlow.Core/Engine/DesiredSchemaBuilder.cs) maps the inferred source columns through the type mapper, applying per-column `overrides` and the flow's `defaultColumnType`. `SchemaDiffer.Diff(desired, actual, evolve, reconciler)` then returns a `SchemaDelta { CreateTable, ColumnsToAdd, ColumnsToAlter }`:
 
 - A missing target always yields `CreateTable = true` with the full desired column list, regardless of the `schema.evolve` mode.
-- For an existing target, columns are matched case-insensitively by name. The `evolve` mode (enum `SchemaEvolution` in src/SqlFlow.Core/Model/FlowDefinition.cs) decides what happens:
+- For an existing target, columns are matched case-insensitively by name, and the load writes a field into the column as the table spells it ([the SqlBulkCopy path](../flow/load.md#the-sqlbulkcopy-path)). The `evolve` mode (enum `SchemaEvolution` in src/SqlFlow.Core/Model/FlowDefinition.cs) decides what happens:
   - `create`: never alter an existing table; the delta is empty.
   - `widen` (default): add the missing columns and widen existing columns whose live type is too narrow for the desired one. Each widening `ALTER COLUMN` renders the merged type and keeps the live column's nullability, so it never tightens a `NULL` column to `NOT NULL`.
   - `strict`: fail with `SchemaDriftException` if the source has columns the target lacks.

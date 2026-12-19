@@ -64,6 +64,11 @@ public sealed record FlowLoadProfile
 
     /// <summary>The columns whose high-water mark bounds the read; empty when the read is not incremental.</summary>
     public IReadOnlyList<string> WatermarkColumns { get; init; } = [];
+
+    /// <summary>For an ingestion flow that runs the key match (<c>load.matchKeysInSourceAndTarget</c>): its
+    /// <c>matchKeys.thresholdPercent</c>, the share of the target a run's key match may mark or delete before it withholds its
+    /// action, which a run may replace for itself. Null for a flow that runs no key match.</summary>
+    public int? MatchKeysThresholdPercent { get; init; }
 }
 
 /// <summary>
@@ -232,6 +237,7 @@ public static class FlowLoadProfiles
             ReplacesTargetEachRun = flow.Target.TruncateBeforeLoad,
             KeyColumns = keys,
             WatermarkColumns = watermarks,
+            MatchKeysThresholdPercent = flow.Load.MatchKeysInSourceAndTarget ? flow.MatchKeys.ActionThresholdPercent : null,
         };
     }
 

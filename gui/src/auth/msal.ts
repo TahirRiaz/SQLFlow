@@ -144,6 +144,49 @@ export async function finishEntraSignIn(entra: EntraProviderInfo, answer: string
   return { idToken: result.idToken, state: decodeEntraSignInState(result.state) };
 }
 
+/**
+ * A fresh Entra ID token for the person signed in as `username`, for a session's renewal (the control plane reads the app
+ * roles it carries): MSAL redeems the refresh token this tab holds for one, else a hidden frame gets one from the browser's
+ * Microsoft session, naming the account. Rejects when neither can, without leaving the page: the renewal then goes on with
+ * the role the last sign-in gave.
+ */
+export async function refreshEntraIdToken(entra: EntraProviderInfo, username: string): Promise<string> {
+  const msal = await getInstance(entra);
+  await accessSettled;
+  const account = accountOf(msal, username);
+  if (account !== null) {
+    try {
+      const refreshed = await msal.acquireTokenSilent({ scopes: SIGN_IN_SCOPES, account, forceRefresh: true });
+      if (refreshed.idToken) {
+        return refreshed.idToken;
+      }
+    } catch (error) {
+      if (!(error instanceof InteractionRequiredAuthError)) {
+        throw describeAccessFailure(error);
+      }
+      // The refresh token is gone or not enough: the browser's Microsoft session may still answer, below.
+    }
+  }
+
+  const loginHint = entraLoginHint(username);
+  if (loginHint === undefined) {
+    throw new EntraAccessError("unavailable", `${username} is not a Microsoft account, so Microsoft has no identity token to give for it.`);
+  }
+
+  let silent: AuthenticationResult;
+  try {
+    silent = await msal.ssoSilent({ scopes: SIGN_IN_SCOPES, loginHint });
+  } catch (error) {
+    throw describeAccessFailure(error);
+  }
+
+  if (!silent.idToken) {
+    throw new EntraAccessError("failed", entraAccessMessage("failed", null, "Microsoft answered without an ID token."));
+  }
+
+  return silent.idToken;
+}
+
 // ---- Tokens for the APIs a module reaches on the person's behalf ---------------------------------------------------------
 
 /**

@@ -55,7 +55,7 @@ for a sync decides what the sync reads:
 | --- | --- |
 | A [trigger request](external-triggers.md#trigger-requests) naming a commit | Exactly that commit, once it is on the source's branch. Nothing merged after it comes along. |
 | A trigger request naming no commit | The tip of the branch. |
-| A person's sync-now (GUI, `POST /repos/sources/{id}/sync`, `sqlflow repos sync`) | The tip of the branch. The GUI asks for a confirmation first, naming the commit the source holds. |
+| A person's sync-now (GUI, `POST /repos/sources/{id}/sync` with the `operate` scope, `sqlflow repos sync`) | The tip of the branch. The GUI asks for a confirmation first, naming the commit the source holds. |
 | Something that changes what a sync derives: a schema registration run, a Power BI report stored or removed, a host module's own registry (of the targets its flows deliver to, say) | The commit the source holds, again, with the full lineage recompute. Never a newer commit. |
 | A change of where the source reads from (its remote, directory or branch) | The tip of the new branch, since the commit it held belongs to the old one. |
 | Re-registering it with other settings (its exclusions, its interval), or enabling it again | The commit it holds, with the new settings. |
