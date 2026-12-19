@@ -11,7 +11,7 @@ import type { PipelineDetail, RunDetail, RunSummary, RunValue, SearchCategory } 
 import type { Column } from "../components/DataTable";
 import type { MenuGroupLayout, MenuLayout, MenuSectionLayout } from "../layout/menuLayout";
 import { extendNavigation } from "../layout/nav";
-import { registerCensus, type CensusSource } from "../lib/lsp/sqlflowLsp";
+import { describeKind, registerCensus, type CensusSource } from "../lib/lsp/sqlflowLsp";
 import { installModuleDesigns, type DesignContribution } from "../theme/designs";
 import { installModuleBranding, type BrandingContribution } from "./branding";
 import { checkHomePrompts } from "./homePrompts";
@@ -339,7 +339,9 @@ const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 /**
  * A key census file a module supplies for a flow kind it adds (`flowType`) or a document of its own (`documentType`), so
  * the YAML editor documents, colours and checks those documents as it does SQLFlow's own flows. The file is SQLFlow's
- * census format (`docs/reference/flow/keys*.json`) with the kind it describes at its top level.
+ * census format (`docs/reference/flow/keys*.json`) with the kind it describes at its top level. A product that does not
+ * offer part of SQLFlow's own flows supplies one with `narrows`, whose top level is `narrow`, and the editor neither
+ * offers nor documents what it names.
  */
 export type CensusContribution = CensusSource;
 
@@ -550,8 +552,7 @@ export function registerModules(modules: readonly GuiModule[]): void {
     }
 
     for (const census of module.census ?? []) {
-      const kind = census.flowType?.trim() ? `flowType '${census.flowType.trim()}'` : `documentType '${census.documentType?.trim() ?? ""}'`;
-      claim(censusOwners, kind, module.id, "the key census for");
+      claim(censusOwners, describeKind(census), module.id, "the key census for");
       registerCensus(census);
     }
   }

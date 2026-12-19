@@ -104,10 +104,15 @@ function request<T>(message: Record<string, unknown>): Promise<T> {
 
 // --- Module census ----------------------------------------------------------
 
-/** A census file a module supplies: for a flow kind it adds (`flowType`), or a document of its own (`documentType`). */
+/**
+ * A census file a module supplies: for a flow kind it adds (`flowType`), or a document of its own (`documentType`); or,
+ * with `narrows`, the file whose top level is `narrow`, which narrows SQLFlow's own flow censuses for a product that does
+ * not offer part of them (a source type it has no reader for, and the keys only that reader reads).
+ */
 export interface CensusSource {
   flowType?: string;
   documentType?: string;
+  narrows?: boolean;
   /** Reads the census file's JSON. Called once, when the engine starts. */
   load: () => Promise<string>;
 }
@@ -120,12 +125,21 @@ const censusProblems = new Map<string, string>();
 /** Resolves once every census registered so far is in the engine; null until the engine starts. */
 let censusRegistered: Promise<void> | null = null;
 
-function censusKey(kind: { flowType?: string; documentType?: string }): string {
+function censusKey(kind: { flowType?: string; documentType?: string; narrows?: boolean }): string {
+  if (kind.narrows === true) {
+    return "narrows";
+  }
+
   const flowType = kind.flowType?.trim() ?? "";
   return flowType !== "" ? `flowType:${flowType}` : `documentType:${kind.documentType?.trim() ?? ""}`;
 }
 
-function describeKind(kind: { flowType?: string; documentType?: string }): string {
+/** What a census file describes, as an error names it. */
+export function describeKind(kind: { flowType?: string; documentType?: string; narrows?: boolean }): string {
+  if (kind.narrows === true) {
+    return "the narrowing of SQLFlow's own keys";
+  }
+
   const flowType = kind.flowType?.trim() ?? "";
   return flowType !== "" ? `flowType '${flowType}'` : `documentType '${kind.documentType?.trim() ?? ""}'`;
 }
@@ -142,14 +156,18 @@ async function sendCensus(source: CensusSource): Promise<void> {
 }
 
 /**
- * Registers a module's census file for a flow kind or a document kind. Registered before the engine starts, it is
- * handed over when the engine does; registered after, it is handed over before the next question the engine is asked.
+ * Registers a module's census file for a flow kind or a document kind, or the narrowing of SQLFlow's own keys. Registered
+ * before the engine starts, it is handed over when the engine does; registered after, it is handed over before the next
+ * question the engine is asked.
  */
 export function registerCensus(source: CensusSource): void {
   const flowType = source.flowType?.trim() ?? "";
   const documentType = source.documentType?.trim() ?? "";
-  if ((flowType === "") === (documentType === "")) {
-    throw new Error("A census file describes either a flowType or a documentType, and names exactly one of them.");
+  const says = [flowType !== "", documentType !== "", source.narrows === true].filter(Boolean).length;
+  if (says !== 1) {
+    throw new Error(
+      "A census file describes a flowType or a documentType, or narrows SQLFlow's own keys, and says exactly one of these.",
+    );
   }
 
   if (censusSources.some((known) => censusKey(known) === censusKey(source))) {

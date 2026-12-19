@@ -392,7 +392,7 @@ impl Census {
         // or a lifecycle. Its census is its own keys and nothing merged in, and it is strict as its loader is, so a
         // key that would keep the document from loading is an error here too.
         if ft.is_some_and(|t| NEVER_RUN_FLOW_TYPES.contains(&t)) {
-            return Census { entries, strict: true };
+            return Census { entries: narrowed(entries), strict: true };
         }
         // Merge the shared blocks the kind's loader reads, as its file names them in `sharedBlocks`, where the
         // primary file does not define the same path itself. A block a kind's loader never reads is left out, so
@@ -409,7 +409,7 @@ impl Census {
                     && matches!(e.segs.first(), Some(Seg::Key(k)) if PROBED_ENVELOPE_KEYS.contains(&k.as_str()))
             }));
         }
-        Census { entries, strict: false }
+        Census { entries: narrowed(entries), strict: false }
     }
 
     /// The schedule library census (`schedules.yaml`, `*.schedules.yaml`): the library's own keys. A library is not
@@ -532,14 +532,16 @@ fn segs_match(census: &[Seg], authored: &[AuthoredSeg]) -> bool {
 // SQLFlow's own document kinds are compiled in below. A module that adds flow kinds, or documents of its own,
 // supplies a census file for each at run time: the language server reads them from the directories its client
 // names, and the WebAssembly engine takes them through a registration call. A file names what it describes with a
-// top-level `flowType` or `documentType`, beside the `keys` every census file carries.
+// top-level `flowType` or `documentType`, beside the `keys` every census file carries. A host that does not offer part
+// of what SQLFlow's own flow kinds document registers a `narrow` file through the same call instead ([`Narrowing`]).
 
 /// What a module's census file describes: a flow kind, by its `flowType`, or another document, by its
-/// `documentType`.
+/// `documentType`; or, for a `narrow` file, how the host narrows SQLFlow's own flow censuses.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CensusKind {
     FlowType(String),
     DocumentType(String),
+    Narrowing,
 }
 
 impl std::fmt::Display for CensusKind {
@@ -547,8 +549,115 @@ impl std::fmt::Display for CensusKind {
         match self {
             CensusKind::FlowType(t) => write!(f, "flowType '{t}'"),
             CensusKind::DocumentType(t) => write!(f, "documentType '{t}'"),
+            CensusKind::Narrowing => write!(f, "the narrowing of SQLFlow's own keys"),
         }
     }
+}
+
+/// How a host narrows SQLFlow's own flow censuses, for what it does not offer: the values of a key it leaves out (a
+/// source type it has no reader for), the keys it does not read (with every key below each), and the description a key
+/// it narrowed reads with instead. Its editor then neither completes nor documents what was left out, and flags it where
+/// an author writes it. A module registers one with [`register`], from a file whose top level is `narrow`:
+/// `{ "narrow": { "values": { "<path>": ["<value>"] }, "keys": ["<path>"], "descriptions": { "<path>": "<text>" } } }`.
+/// Every path and value must be one SQLFlow's flow censuses document, so a key SQLFlow renames is caught where the host
+/// registers its narrowing rather than left unnarrowed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Narrowing {
+    /// The values withheld, by the path of the key that takes them.
+    pub values: BTreeMap<String, Vec<String>>,
+    /// The keys withheld, each with every key below it.
+    pub keys: Vec<String>,
+    /// The description a key reads with instead of SQLFlow's, by its path.
+    pub descriptions: BTreeMap<String, String>,
+}
+
+/// The `narrow` block of a narrowing file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NarrowFile {
+    #[serde(default)]
+    values: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    keys: Vec<String>,
+    #[serde(default)]
+    descriptions: BTreeMap<String, String>,
+}
+
+impl Narrowing {
+    /// The narrowing a file's `narrow` block names, checked against SQLFlow's flow censuses: each path one of them
+    /// documents, each value one of the values its key documents, and nothing empty.
+    fn checked(file: NarrowFile) -> Result<Narrowing, String> {
+        if file.values.is_empty() && file.keys.is_empty() && file.descriptions.is_empty() {
+            return Err("a narrowing file narrows nothing: it names no value, key or description".to_string());
+        }
+        let documented = built_in_flow_entries();
+        for key in file.keys.iter().chain(file.values.keys()).chain(file.descriptions.keys()) {
+            if !documented.iter().any(|e| e.path == *key) {
+                return Err(format!("the narrowing names '{key}', which no census of SQLFlow's flow kinds documents"));
+            }
+        }
+        for (key, values) in &file.values {
+            if values.is_empty() {
+                return Err(format!("the narrowing names '{key}' among its values but withholds none of them"));
+            }
+            for value in values {
+                let known = documented
+                    .iter()
+                    .filter(|e| e.path == *key)
+                    .filter_map(|e| e.enum_values.as_ref())
+                    .flatten()
+                    .any(|documented| documented.eq_ignore_ascii_case(value));
+                if !known {
+                    return Err(format!("the narrowing withholds '{value}' of '{key}', which is not one of the values it documents"));
+                }
+            }
+        }
+        if let Some((key, _)) = file.descriptions.iter().find(|(_, text)| text.trim().is_empty()) {
+            return Err(format!("the narrowing gives '{key}' an empty description"));
+        }
+        Ok(Narrowing { values: file.values, keys: file.keys, descriptions: file.descriptions })
+    }
+
+    /// `entries` as this narrowing leaves them: without each withheld key and every key below it, without the withheld
+    /// values of each key that takes values, and with the descriptions it gives.
+    pub fn apply(&self, entries: &mut Vec<KeyEntry>) {
+        let withheld: Vec<Vec<Seg>> = self.keys.iter().map(|k| parse_path(k)).collect();
+        entries.retain(|e| !withheld.iter().any(|w| e.segs.starts_with(w)));
+        for entry in entries.iter_mut() {
+            if let (Some(values), Some(out)) = (entry.enum_values.as_mut(), self.values.get(&entry.path)) {
+                values.retain(|v| !out.iter().any(|o| o.eq_ignore_ascii_case(v)));
+            }
+            if let Some(text) = self.descriptions.get(&entry.path) {
+                entry.description.clone_from(text);
+            }
+        }
+    }
+}
+
+/// Every entry SQLFlow's own flow censuses document, whichever kind documents it.
+fn built_in_flow_entries() -> Vec<KeyEntry> {
+    [FILE_FLOW, ING, EXP, SP, INV, HC, SCM, SCH, BATCH, API, CPY, SFTP, CAL, TRL, LIN, RPT, SHARED]
+        .iter()
+        .flat_map(|json| Census::parse(json).unwrap_or_default())
+        .collect()
+}
+
+fn narrowing_store() -> &'static std::sync::RwLock<Option<Narrowing>> {
+    static NARROWING: std::sync::OnceLock<std::sync::RwLock<Option<Narrowing>>> = std::sync::OnceLock::new();
+    NARROWING.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// The narrowing the host registered, if it registered one.
+pub fn narrowing() -> Option<Narrowing> {
+    narrowing_store().read().ok().and_then(|n| n.clone())
+}
+
+/// `entries` of one of SQLFlow's own flow kinds, as the host's narrowing leaves them.
+fn narrowed(mut entries: Vec<KeyEntry>) -> Vec<KeyEntry> {
+    if let Some(narrowing) = narrowing() {
+        narrowing.apply(&mut entries);
+    }
+    entries
 }
 
 /// A census a module registered.
@@ -587,7 +696,9 @@ fn registry() -> &'static std::sync::RwLock<BTreeMap<CensusKind, ModuleCensus>> 
 
 /// Registers a module's census file, replacing any census registered earlier for the same kind, and returns
 /// the kind it describes. A file is refused, with the reason, when it is not a census, names neither or both of
-/// `flowType` and `documentType`, names one of SQLFlow's own flow kinds, or documents no key.
+/// `flowType` and `documentType`, names one of SQLFlow's own flow kinds, or documents no key. A file whose top level
+/// is `narrow` is the host's [`Narrowing`] of SQLFlow's own flow censuses instead, replacing any registered before; it
+/// names no kind and documents no key of its own.
 pub fn register(json: &str) -> Result<CensusKind, String> {
     #[derive(Deserialize)]
     struct ModuleFile {
@@ -603,9 +714,19 @@ pub fn register(json: &str) -> Result<CensusKind, String> {
         include_shared: bool,
         #[serde(default, rename = "includeEnvelope")]
         include_envelope: bool,
+        #[serde(default)]
+        narrow: Option<NarrowFile>,
     }
 
     let file: ModuleFile = serde_json::from_str(json).map_err(|e| format!("not a census file: {e}"))?;
+    if let Some(narrow) = file.narrow {
+        if file.flow_type.is_some() || file.document_type.is_some() || !file.keys.is_empty() {
+            return Err("a narrowing file narrows SQLFlow's own keys, so it names no flowType or documentType and documents no key".to_string());
+        }
+        let narrowing = Narrowing::checked(narrow)?;
+        *narrowing_store().write().map_err(|_| "the census registry is unavailable".to_string())? = Some(narrowing);
+        return Ok(CensusKind::Narrowing);
+    }
     let named = |value: Option<String>| value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let kind = match (named(file.flow_type), named(file.document_type)) {
         (Some(flow_type), None) => {
@@ -645,8 +766,11 @@ pub fn register(json: &str) -> Result<CensusKind, String> {
     Ok(kind)
 }
 
-/// Removes the census registered for `kind`; true when there was one.
+/// Removes the census registered for `kind`, or the narrowing; true when there was one.
 pub fn unregister(kind: &CensusKind) -> bool {
+    if *kind == CensusKind::Narrowing {
+        return narrowing_store().write().map(|mut n| n.take().is_some()).unwrap_or(false);
+    }
     registry().write().map(|mut r| r.remove(kind).is_some()).unwrap_or(false)
 }
 
@@ -661,7 +785,7 @@ pub fn registered_flow_types() -> Vec<String> {
         .into_iter()
         .filter_map(|k| match k {
             CensusKind::FlowType(t) => Some(t),
-            CensusKind::DocumentType(_) => None,
+            CensusKind::DocumentType(_) | CensusKind::Narrowing => None,
         })
         .collect()
 }
@@ -672,7 +796,7 @@ pub fn registered_document_types() -> Vec<String> {
         .into_iter()
         .filter_map(|k| match k {
             CensusKind::DocumentType(t) => Some(t),
-            CensusKind::FlowType(_) => None,
+            CensusKind::FlowType(_) | CensusKind::Narrowing => None,
         })
         .collect()
 }
@@ -697,8 +821,10 @@ fn registered_census(kind: &CensusKind) -> Option<ModuleCensus> {
 
 /// The entry documenting a discriminator (`flowType`, `documentType`) a module's census leaves undocumented.
 fn discriminator_entry(path: &str, kind: &CensusKind) -> KeyEntry {
+    // A narrowing describes no document, so it is never the kind of one; its name is what a discriminator would show.
     let value = match kind {
         CensusKind::FlowType(t) | CensusKind::DocumentType(t) => t.clone(),
+        CensusKind::Narrowing => kind.to_string(),
     };
     KeyEntry {
         path: path.to_string(),
@@ -1477,5 +1603,57 @@ mod tests {
     fn a_built_in_flow_type_is_known_whatever_its_case() {
         let c = Census::for_flow_type(Some("ING"));
         assert!(matches!(c.resolve(&ak(&["target", "desiredIndexes"])), Resolution::Exact(_)));
+    }
+
+    // A narrowing is checked and applied here as plain values; registering one changes what every census of the process
+    // reads, so that is tested in its own process (tests/narrowing.rs).
+    fn narrowing(json: &str) -> Result<Narrowing, String> {
+        Narrowing::checked(serde_json::from_str::<NarrowFile>(json).map_err(|e| e.to_string())?)
+    }
+
+    #[test]
+    fn a_narrowing_withholds_values_and_keys_and_rewords_a_description() {
+        let narrowing = narrowing(
+            r#"{ "values": { "source.type": ["DuckDB", "delta"] },
+                 "keys": ["source.options.query", "source.options[\"fileDate.partitions\"]"],
+                 "descriptions": { "source.type": "The reader." } }"#,
+        )
+        .expect("a narrowing of documented keys and values");
+        let mut entries = Census::parse(FILE_FLOW).unwrap();
+        narrowing.apply(&mut entries);
+
+        let source_type = entries.iter().find(|e| e.path == "source.type").expect("source.type stays");
+        let values = source_type.enum_values.as_ref().unwrap();
+        assert!(!values.iter().any(|v| v == "duckdb" || v == "delta"), "{values:?}");
+        assert!(values.iter().any(|v| v == "csv") && values.iter().any(|v| v == "parquet"));
+        assert_eq!(source_type.description, "The reader.");
+        assert!(!entries.iter().any(|e| e.path == "source.options.query"));
+        assert!(!entries.iter().any(|e| e.path == "source.options[\"fileDate.partitions\"]"));
+        assert!(entries.iter().any(|e| e.path == "source.options.columns"), "a key the narrowing does not name stays");
+    }
+
+    #[test]
+    fn a_withheld_key_takes_every_key_below_it() {
+        let narrowing = narrowing(r#"{ "keys": ["source.options"] }"#).unwrap();
+        let mut entries = Census::parse(FILE_FLOW).unwrap();
+        narrowing.apply(&mut entries);
+
+        assert!(!entries.iter().any(|e| e.path.starts_with("source.options")));
+        assert!(entries.iter().any(|e| e.path == "source.type"));
+    }
+
+    #[test]
+    fn a_narrowing_of_what_sqlflow_does_not_document_is_refused_with_the_reason() {
+        for (json, reason) in [
+            (r#"{}"#, "narrows nothing"),
+            (r#"{ "keys": ["source.nothing"] }"#, "'source.nothing', which no census"),
+            (r#"{ "values": { "source.type": ["sqlite"] } }"#, "withholds 'sqlite' of 'source.type'"),
+            (r#"{ "values": { "source.type": [] } }"#, "withholds none of them"),
+            (r#"{ "descriptions": { "source.type": " " } }"#, "an empty description"),
+            (r#"{ "values": {}, "other": 1 }"#, "unknown field"),
+        ] {
+            let refused = narrowing(json).expect_err(json);
+            assert!(refused.contains(reason), "{json}: {refused}");
+        }
     }
 }

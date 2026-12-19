@@ -54,6 +54,26 @@ block a loader would ignore is reported rather than accepted. `KeyCensusModelTes
 loader reads: each key the model binds is documented, each documented key is bound, `sharedBlocks` names what the model
 binds, and a number or a boolean is typed so.
 
+A host that does not offer part of what SQLFlow's own flow kinds document (a source type it has no reader for) narrows
+SQLFlow's census with a file whose top level is `narrow`, registered through the same calls as a module's census:
+
+```json
+{
+  "narrow": {
+    "values": { "source.type": ["sqlite"] },
+    "keys": ["source.options.sqliteMode"],
+    "descriptions": { "source.type": "The readers this host has: ..." }
+  }
+}
+```
+
+- `values` withholds values of a key that takes values, `keys` withholds keys with every key below each, and
+  `descriptions` gives a key the description it reads with instead of SQLFlow's, for one whose text names what was left
+  out. The editor then neither completes nor documents what was withheld, and flags it where an author writes it.
+- Every path and value must be one SQLFlow's flow censuses document, so a key renamed upstream stops the registration
+  rather than going on being offered. The file names no `flowType` or `documentType` and documents no key; registered
+  again, it replaces the one before (`census::register` answers `CensusKind::Narrowing`).
+
 `sqlflow-lsp` registers every `*.json` file of the directories its client names in the initialization options
 (`{ "censusDirectories": ["..."] }`) and logs what it registered and what it skipped; the WebAssembly engine takes a file
 through `register_census(json)`, which the GUI calls for each census a GUI module contributes. A document whose
