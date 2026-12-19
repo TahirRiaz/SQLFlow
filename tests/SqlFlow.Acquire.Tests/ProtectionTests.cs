@@ -465,6 +465,20 @@ public sealed class ProtectionTests
     }
 
     [Fact]
+    public void Xml_WithADocumentTypeDeclaration_IsRefused_SoNoEntityItDeclaresIsExpanded()
+    {
+        const string xml = """
+            <?xml version="1.0"?>
+            <!DOCTYPE a [<!ENTITY x "expanded">]>
+            <a><b>&x;</b></a>
+            """;
+        var protector = Protector(new AcquireProtectRule { Path = "a.b", Action = AcquireProtectAction.Remove });
+
+        var refused = Assert.Throws<SqlFlowException>(() => protector.Apply(Encoding.UTF8.GetBytes(xml), "xml"));
+        Assert.Contains("DTD", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Jsonl_ProtectsEveryLineAndPreservesLineCount()
     {
         const string jsonl = """
