@@ -173,9 +173,14 @@ replicas never fire one schedule; a replica that stops leaves its requests to th
      trace records who asked.
    - It waits for an attempt that started after it asked to record an outcome. The attempt's lines are copied into the
      request's trace as they appear, each once, at most 500, under the step `sync:<the sync's step>`.
+   - While it waits, the request's `detail` says where the sync is: no worker has started it yet (`Waiting for a worker
+     to start the sync of '...', asked for at ...`), an attempt that began before the request is still running, or the
+     attempt that answers it started at a given time and the latest line it wrote (`The sync of '...' started at
+     2026-12-19 00:32:12 UTC; its latest step is clone: Reading the tip of ...`). It names times, not durations, so it
+     changes only when the sync moves on.
    - A failed sync fails the request with the sync's error (`failed`). A source disabled or removed while waiting fails
-     it. No answer within `SyncTimeoutMinutes` (30 by default) fails it as `timed-out`, saying when this control plane
-     runs no managed sync.
+     it. No answer within `SyncTimeoutMinutes` (30 by default) fails it as `timed-out`, naming where the sync was, as the
+     detail did while it waited, and saying when this control plane runs no managed sync.
    - With a commit asked for and a different commit synced, the request asks git whether the synced commit contains
      it (the history clone, fetched now, with the repository's own credential). It does when the branch moved on past
      the merge, and the request goes on. It does not when the commit is on another branch or was force-pushed away,

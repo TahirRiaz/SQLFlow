@@ -210,7 +210,7 @@ and follows `GET /api/v1/trigger-requests/{id}` until its `conclusion` is set.
 | A merge reached the environment before its job ran | The repository's auto sync is on, so it synced on its interval. | Turn auto sync off for it on **External triggers > Repositories**. |
 | `No schedule named '...'` | The merge does not define it, or renamed it. | Check the repository's schedules, which the message lists. |
 | `... is paused by an operator` | Someone paused the schedule. | Resume it on the Schedules page. |
-| `No sync of '...' answered the request within 30 minutes` | No control plane runs the managed sync, or the sync is stuck. | Check `ControlPlane:ManagedSync:Enabled` and the repository's sync trace. |
+| `No sync of '...' answered the request within 30 minutes` | No control plane runs the managed sync, or the sync is stuck: the message says whether a worker started it and, if one did, its latest step. | Check `ControlPlane:ManagedSync:Enabled` and the repository's sync trace from that step. |
 | `External triggers are turned off` | `ControlPlane:ExternalTriggers:Enabled` is false. | Turn it on. |
 | `The request is still running after N minutes` | A schedule outlasted `timeout-minutes`. | Raise it; the request carries on either way, and its page shows how it ends. |
 

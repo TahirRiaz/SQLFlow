@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using LibGit2Sharp;
 using Microsoft.EntityFrameworkCore;
@@ -128,8 +130,36 @@ internal sealed class TriggerEstate : IAsyncDisposable
             await Task.Delay(250);
         }
 
-        throw new TimeoutException($"Repo source '{RepoName}' did not sync within a minute.");
+        throw new TimeoutException($"Repo source '{RepoName}' did not sync within a minute.{await SyncStateAsync()}");
     }
+
+    /// <summary>The repo source as the catalog holds it and every line its syncs wrote, for a failure message: where a sync
+    /// that never ended stopped.</summary>
+    private async Task<string> SyncStateAsync()
+    {
+        await using var db = CatalogDatabase.Create(_cs);
+        var source = await db.RepoSources.AsNoTracking().FirstOrDefaultAsync(s => s.Id == SourceId);
+        var subject = SourceId.ToString();
+        var lines = await db.ActivityEvents.AsNoTracking()
+            .Where(e => e.Kind == ActivityKinds.RepoSync && e.SubjectKey == subject)
+            .OrderBy(e => e.Id).ToListAsync();
+        var text = new StringBuilder();
+        text.AppendLine().Append(source is null
+            ? "The catalog holds no such source."
+            : string.Create(CultureInfo.InvariantCulture,
+                $"The source: remote {source.RemoteUrl}, sync started {source.SyncStartedUtc:O}, last sync {source.LastSyncUtc:O}, last error {source.LastError ?? "(none)"}."));
+        text.AppendLine().Append("Its sync trace:");
+        foreach (var line in lines)
+        {
+            text.AppendLine().Append(TraceLine(line.TimestampUtc, line.Level, line.Step, line.Message));
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>A trace line as a failure message shows it.</summary>
+    private static string TraceLine(DateTime timestampUtc, string level, string? step, string? message)
+        => string.Create(CultureInfo.InvariantCulture, $"  {timestampUtc:HH:mm:ss.fff} {level} {step}: {message}");
 
     /// <summary>Creates a trigger through the admin API and returns what was written (the key, for a key trigger).</summary>
     public async Task<ExternalTriggerWritten> CreateTriggerAsync(
@@ -176,7 +206,30 @@ internal sealed class TriggerEstate : IAsyncDisposable
             await Task.Delay(250);
         }
 
-        throw new TimeoutException($"Trigger request {id:D} did not reach the expected state; it is {last?.Request.State} ({last?.Request.Detail}).");
+        throw new TimeoutException(
+            $"Trigger request {id:D} did not reach the expected state; it is {last?.Request.State} ({last?.Request.Detail})."
+            + await RequestTraceAsync(client, token, id));
+    }
+
+    /// <summary>The request's trace, read through its own route, for a failure message: what the request and the sync it
+    /// waited for did up to then.</summary>
+    private static async Task<string> RequestTraceAsync(HttpClient client, string token, Guid id)
+    {
+        var page = await Get<TriggerRequestEventsDto>(
+            client, token, $"/api/v1/trigger-requests/{id:D}/events?limit={TriggerRequestEndpoints.MaxEventsPerPage}");
+        var text = new StringBuilder();
+        text.AppendLine().Append("Its trace:");
+        foreach (var line in page.Events)
+        {
+            text.AppendLine().Append(TraceLine(line.TimestampUtc, line.Level, line.Step, line.Message));
+        }
+
+        if (!page.Done && page.Events.Count == TriggerRequestEndpoints.MaxEventsPerPage)
+        {
+            text.AppendLine().Append("  (later lines not shown)");
+        }
+
+        return text.ToString();
     }
 
     /// <summary>Waits until request <paramref name="id"/> has ended.</summary>
@@ -242,7 +295,8 @@ internal sealed class TriggerEstate : IAsyncDisposable
             await Task.Delay(250);
         }
 
-        throw new TimeoutException($"Trigger request {requestId:D}'s trace never held the expected line.");
+        var trace = (await TraceAsync(requestId)).Select(e => Environment.NewLine + TraceLine(e.TimestampUtc, e.Level, e.Step, e.Message));
+        throw new TimeoutException($"Trigger request {requestId:D}'s trace never held the expected line. Its trace:{string.Concat(trace)}");
     }
 
     /// <summary>Runs <paramref name="work"/> on a catalog context of its own.</summary>

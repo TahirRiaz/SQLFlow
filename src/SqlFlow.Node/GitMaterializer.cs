@@ -178,6 +178,7 @@ public sealed class GitMaterializer
 
                 var options = new CloneOptions { Checkout = false };
                 options.FetchOptions.CredentialsProvider = CredentialsProvider(credentials);
+                GitRemoteAddress.RequireLocalFolder(remoteUrl);
                 Repository.Clone(remoteUrl, staging, options);
 
                 // The repository handle is released before publishing, so the rename is never blocked by an open
@@ -247,6 +248,7 @@ public sealed class GitMaterializer
                         Directory.CreateDirectory(staging);
                         var options = new CloneOptions { BranchName = string.IsNullOrWhiteSpace(branch) ? null : branch };
                         options.FetchOptions.CredentialsProvider = CredentialsProvider(credentials);
+                        GitRemoteAddress.RequireLocalFolder(remoteUrl);
                         Repository.Clone(remoteUrl, staging, options);
                         PublishAtomically(staging, workingDir);
                     }
@@ -265,6 +267,7 @@ public sealed class GitMaterializer
                     if (origin is not null)
                     {
                         var fetchOptions = new FetchOptions { CredentialsProvider = CredentialsProvider(credentials) };
+                        GitRemoteAddress.RequireLocalFolder(origin.Url);
                         Commands.Fetch(
                             repo, origin.Name, origin.FetchRefSpecs.Select(r => r.Specification), fetchOptions,
                             logMessage: null);
@@ -450,6 +453,7 @@ public sealed class GitMaterializer
     /// </summary>
     private static string ResolveBranchTip(string remoteUrl, string branch, GitMaterializerCredentials? credentials)
     {
+        GitRemoteAddress.RequireLocalFolder(remoteUrl);
         var references = Repository.ListRemoteReferences(remoteUrl, CredentialsProvider(credentials)).ToList();
         if (references.Count == 0)
         {

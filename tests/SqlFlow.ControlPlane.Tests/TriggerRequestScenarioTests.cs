@@ -319,14 +319,57 @@ public sealed class TriggerRequestScenarioTests
         await estate.WithCatalogAsync(db => RepoSourceStore.UpsertAsync(db, estate.RepoName, estate.GitDir, estate.Branch, true, 3600, DateTime.UtcNow));
 
         var (_, request, _) = await TriggerEstate.RequestAsync(client, admin, new CreateTriggerRequest(estate.RepoName, Schedules: ["nightly"]));
-        await TriggerEstate.WaitAsync(client, admin, request!.Id, d => d.Request.SyncRequestedUtc is not null);
+        var waiting = await TriggerEstate.WaitAsync(client, admin, request!.Id, d => d.Request.SyncRequestedUtc is not null);
+        // While it waits, the request says so: no worker has started its sync.
+        Assert.StartsWith($"Waiting for a worker to start the sync of '{estate.RepoName}', asked for at ", waiting.Request.Detail, StringComparison.Ordinal);
         await estate.WithCatalogAsync(db => db.TriggerRequests.Where(r => r.Id == request.Id)
             .ExecuteUpdateAsync(r => r.SetProperty(x => x.SyncRequestedUtc, DateTime.UtcNow.AddMinutes(-31))));
 
         var done = await TriggerEstate.WaitForEndAsync(client, admin, request.Id);
         Assert.Equal(TriggerSyncOutcomes.TimedOut, done.Request.SyncOutcome);
         Assert.Contains("within 30 minutes", done.Request.Detail, StringComparison.Ordinal);
+        Assert.Contains("Waiting for a worker to start the sync", done.Request.Detail, StringComparison.Ordinal);
         Assert.Contains("ManagedSync:Enabled is false", done.Request.Detail, StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task A_request_waiting_on_its_sync_says_where_the_sync_is_and_where_it_stalled()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        // No managed sync runs here, so the test stands in for an attempt that starts after the request and stops part way.
+        await using var factory = Host(cs).WithSetting("ControlPlane:ManagedSync:Enabled", "false");
+        using var client = factory.CreateClient();
+        var admin = await AiContextTestKit.IssueTokenAsync(client, ["read", "operate", "admin"]);
+        await using var estate = TriggerEstate.Seed(cs, "trg_stall", [new("land", "nightly")]);
+        await estate.WithCatalogAsync(db => RepoSourceStore.UpsertAsync(db, estate.RepoName, estate.GitDir, estate.Branch, true, 3600, DateTime.UtcNow));
+
+        var (_, request, _) = await TriggerEstate.RequestAsync(client, admin, new CreateTriggerRequest(estate.RepoName, Schedules: ["nightly"]));
+        await TriggerEstate.WaitAsync(client, admin, request!.Id, d => d.Request.SyncRequestedUtc is not null);
+        await estate.WithCatalogAsync(async db =>
+        {
+            await db.RepoSources.Where(s => s.Id == estate.SourceId).ExecuteUpdateAsync(s => s.SetProperty(x => x.SyncStartedUtc, DateTime.UtcNow));
+            var attempt = await ActivityTrace.BeginAsync(db, ActivityKinds.RepoSync, estate.SourceId.ToString(), TimeProvider.System);
+            await attempt.InfoAsync("start", $"Sync started for '{estate.RepoName}' (branch {estate.Branch}).");
+            await attempt.InfoAsync("clone", $"Reading the tip of {estate.GitDir} (branch {estate.Branch}).");
+            return 0;
+        });
+
+        // The request names the attempt's latest line while the attempt runs.
+        var stalled = await TriggerEstate.WaitAsync(
+            client, admin, request.Id, d => d.Request.Detail?.Contains("its latest step is clone", StringComparison.Ordinal) == true);
+        Assert.StartsWith($"The sync of '{estate.RepoName}' started at ", stalled.Request.Detail, StringComparison.Ordinal);
+        Assert.EndsWith($"its latest step is clone: Reading the tip of {estate.GitDir} (branch {estate.Branch}).", stalled.Request.Detail, StringComparison.Ordinal);
+        Assert.Equal(TriggerRequestStates.Syncing, stalled.Request.State);
+
+        // A sync that never ends times the request out, saying where it stopped.
+        await estate.WithCatalogAsync(db => db.TriggerRequests.Where(r => r.Id == request.Id)
+            .ExecuteUpdateAsync(r => r.SetProperty(x => x.SyncRequestedUtc, DateTime.UtcNow.AddMinutes(-31))));
+        var done = await TriggerEstate.WaitForEndAsync(client, admin, request.Id);
+        Assert.Equal(TriggerSyncOutcomes.TimedOut, done.Request.SyncOutcome);
+        Assert.Contains("within 30 minutes", done.Request.Detail, StringComparison.Ordinal);
+        Assert.Contains("its latest step is clone: Reading the tip of", done.Request.Detail, StringComparison.Ordinal);
+        Assert.Equal(TriggerScheduleStates.NotFired, done.Request.Schedules[0].State);
     }
 
     [SkippableFact]

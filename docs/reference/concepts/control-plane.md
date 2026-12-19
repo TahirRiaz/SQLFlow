@@ -337,6 +337,8 @@ Each source's **auto sync** decides whether it syncs on its interval or only whe
 
 One source's failure never stops the others or the loop.
 
+A `remoteUrl` may name a folder on the host: a drive path (`C:\repos\estate` or `C:/repos/estate`), a UNC share, an absolute POSIX path or a `file://` URL. Every git operation checks such a folder before git reads it (`GitRemoteAddress`, src/SqlFlow.SourceControl/GitRemoteAddress.cs), and one that is gone fails at once: `the remote names the folder '...', which does not exist on this host`. Without the check, git takes a drive path it cannot open for an ssh address with the one-letter host `C`, and the `ssh` it starts waits for an answer nobody gives, so the sync never ends.
+
 A run started without an explicit `commitSha` is pinned to `LastSyncedSha` when it is queued, so what a run executes is whatever the last finished sync pulled. That is why a sync-now answers only once its sync has happened (below): answering when the sync was merely queued let an operator commit, click "sync now", start a run, and have the run execute the previous commit.
 
 ### Git credentials (a reference, never a secret)

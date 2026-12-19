@@ -321,6 +321,68 @@ public sealed class GitMaterializerTests
         }
     }
 
+    /// <summary>
+    /// A remote that names a folder that is gone fails every read at once, saying so. libgit2 would take its drive path
+    /// (<c>C:\...</c> on Windows) for an ssh address with the host <c>C</c>, and the ssh it started never returned, so a
+    /// sync of it never recorded an outcome. Each read is bounded, so one that hangs fails the test instead of the suite.
+    /// </summary>
+    [Fact]
+    public async Task A_remote_folder_that_is_gone_fails_every_read_at_once()
+    {
+        var gone = Path.Combine(Path.GetTempPath(), "sqlflow_missing_" + Guid.NewGuid().ToString("N"));
+        var cache = NewTempDir();
+        try
+        {
+            var materializer = new GitMaterializer(cache);
+            var reads = new (string What, Action Read)[]
+            {
+                ("could not read the tip of", () => GitMaterializer.ReadBranchTip(gone, "main", credentials: null)),
+                ("could not read the tip of", () => materializer.MaterializeBranch(gone, "main", credentials: null)),
+                ("could not materialize", () => materializer.Materialize(gone, new string('a', 40), credentials: null)),
+                ("could not read the history of", () => materializer.EnsureHistoryClone(gone, "main", credentials: null, TimeSpan.Zero)),
+            };
+
+            foreach (var (what, read) in reads)
+            {
+                var ex = await Assert.ThrowsAsync<SqlFlowNodeException>(() => Task.Run(read).WaitAsync(TimeSpan.FromSeconds(30)));
+                Assert.StartsWith($"{what} '{gone}'", ex.Message, StringComparison.Ordinal);
+                Assert.Contains($"the remote names the folder '{gone}', which does not exist on this host", ex.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            DeleteDir(cache);
+        }
+    }
+
+    /// <summary>A history clone whose remote folder was removed after it was cloned fails its next fetch at once, as a
+    /// first read of the folder does, rather than handing the stored address to libgit2.</summary>
+    [Fact]
+    public async Task A_history_clone_whose_remote_folder_is_gone_fails_its_fetch_at_once()
+    {
+        var remote = NewTempDir();
+        var cache = NewTempDir();
+        try
+        {
+            SeedRepoWithTwoVersions(remote);
+            var branch = CurrentBranch(remote);
+            var materializer = new GitMaterializer(cache);
+            materializer.EnsureHistoryClone(remote, branch, credentials: null, TimeSpan.Zero);
+            DeleteDir(remote);
+
+            var ex = await Assert.ThrowsAsync<SqlFlowNodeException>(
+                () => Task.Run(() => materializer.EnsureHistoryClone(remote, branch, credentials: null, TimeSpan.Zero)).WaitAsync(TimeSpan.FromSeconds(30)));
+
+            Assert.StartsWith($"could not read the history of '{remote}'", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("which does not exist on this host", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteDir(remote);
+            DeleteDir(cache);
+        }
+    }
+
     private static string CurrentBranch(string path)
     {
         using var repo = new Repository(path);
