@@ -178,7 +178,8 @@ A value reaches a date and time column as the source wrote it, whatever the time
 | Any other offset (`...+05:00`) | stored as written | the load stops, naming the row, the column and the value |
 
 It is the rule a table-to-table load checks its staged values by, and it decides only where the column is typed: a landing
-column of text (the default for CSV, JSON and XML) holds the characters of the file. A DuckDB `TIMESTAMPTZ` is an instant
+column of text (the default for CSV, JSON and XML) holds the characters of the file, and the typed view over it
+[keeps the offset or says it does not](../concepts/type-inference.md#times-with-an-offset). A DuckDB `TIMESTAMPTZ` is an instant
 with no offset of its own, so it loads in UTC.
 
 ## Index handling around a load
@@ -259,8 +260,8 @@ schema:
 
 load:
   mode: truncate-load        # append | truncate-load
-  batchSize: 50000
   allowEmptySource: false    # true: a source that holds no rows empties the target
+  batchSize: 50000
   tableLock: true
   manageIndexes: true        # disable non-clustered indexes before load, rebuild after
 

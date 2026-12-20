@@ -195,7 +195,7 @@ public sealed class TypeSystemEdgeCaseTests
         var result = EdgeInferencer.Infer(EdgeProfile(100, asGuid: 100), new TypeInferencePolicy(), EdgeLocale);
 
         Assert.Equal("uniqueidentifier", result.DataType);
-        Assert.Equal("CONVERT(uniqueidentifier, [C])", result.SelectExpression);
+        Assert.Equal("CONVERT(uniqueidentifier, CASE WHEN LEN(NULLIF(LTRIM(RTRIM([C])), '')) = 36 OR (LEN(NULLIF(LTRIM(RTRIM([C])), '')) = 38 AND NULLIF(LTRIM(RTRIM([C])), '') LIKE '{%}') THEN NULLIF(LTRIM(RTRIM([C])), '') ELSE 'not a uniqueidentifier: ' + NULLIF(LTRIM(RTRIM([C])), '') END)", result.SelectExpression);
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public sealed class TypeSystemEdgeCaseTests
             new TypeInferencePolicy(), EdgeLocale);
 
         Assert.Equal("datetime2", result.DataType);
-        Assert.Equal("CONVERT(datetime2, [C], 121)", result.SelectExpression);
+        Assert.Equal("CONVERT(datetime2, NULLIF(LTRIM(RTRIM([C])), ''), 121)", result.SelectExpression);
     }
 
     [Fact]
@@ -218,7 +218,7 @@ public sealed class TypeSystemEdgeCaseTests
         var result = EdgeInferencer.Infer(EdgeProfile(100, asDate: 100), new TypeInferencePolicy(), EdgeLocale);
 
         Assert.Equal("date", result.DataType);
-        Assert.Equal("CONVERT(date, [C], 23)", result.SelectExpression);
+        Assert.Equal("CONVERT(date, NULLIF(LTRIM(RTRIM([C])), ''), 23)", result.SelectExpression);
         Assert.Equal(23, result.Style);
     }
 

@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `load.allowEmptySource: true` lets an empty source empty it. The table is emptied only once the first row has been read,
   so a file that cannot be read leaves it as it was, and a landing table is not reset for a file without rows either
   ([load.allowEmptySource](docs/reference/flow/load.md#loadallowemptysource)).
+- **An inferred view gives a landed text back as what it says, or not at all.** A column of `Y` and `N` read as NULL
+  throughout, a column of 0 and 1 read every later number as 1, a blank as 0 or 1900-01-01, a lone `-` as 0, and a
+  uniqueidentifier with more text after it as the plain id. The profiler, the view and the validator now read a text one
+  way, a `bit` column becomes a number once another number lands, and a run warns with how many values a view reads as NULL
+  ([emitted expression](docs/reference/concepts/type-inference.md#emitted-expression-and-error-modes)).
+- **An inferred view never drops a time's offset without saying so.** A column holding times such as
+  `2026-06-01T12:00:00+05:00` stays text in a new view, with a warning, until the flow declares a type for it
+  (`datetimeoffset` is taken for text now); a view that already reads it as a date and time keeps that type and warns
+  ([times with an offset](docs/reference/concepts/type-inference.md#times-with-an-offset)).
 - **A key match never acts on an empty source read, whatever its threshold.** `matchKeys.thresholdPercent: 100` in a flow
   let a read that landed no key mark or delete every row; it is withheld now, as on a run given its own threshold, and
   `matchKeys.allowEmptySource: true` lets it through. Rows another writer adds while the key match acts are held to the
@@ -318,6 +327,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (99.5, with 100 to a file), without a word: the first go to a `_NegativeKeys` file, the second to the range they fall in.
   A first load chunked by key leaves out no fraction either
   ([export.by](docs/reference/flow/exp.md#exportby)).
+- The inferred view over a column that landed as `datetimeoffset` (a DuckDB source's) failed when it was read, and one over
+  a `float` rounded it to six digits. A column that landed with a type of its own is read as it is; a view that rounds one
+  already keeps its type, and the run warns ([decision order](docs/reference/concepts/type-inference.md#decision-order)).
 - The chat assistant failed a question at Azure AI Foundry's first transient failure, even when Foundry's own message
   asked the caller to retry: only a 429 or a 503 before the answer started was sent again. The Foundry and OpenAI
   gateway now also retries a 500, 502 or 504 and a request that got no answer, and runs a stream again that broke before

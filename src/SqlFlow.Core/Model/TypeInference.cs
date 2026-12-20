@@ -219,6 +219,14 @@ public sealed record ColumnProfile
     public long? MinValue { get; init; }
     public long? MaxValue { get; init; }
 
+    /// <summary>Times written with an offset other than zero (<c>2026-06-01T12:00:00+05:00</c>). SQL Server converts one to
+    /// <c>datetime2</c> or <c>date</c> by dropping the offset, so it counts there like any other.</summary>
+    public long WithOffset { get; init; }
+
+    /// <summary>The type the table stores the column under, as the catalog renders it; null when the caller did not say.
+    /// Everything counted here is counted over the value as text, which for a typed column is not the value.</summary>
+    public string? StoredType { get; init; }
+
     /// <summary><c>datetime2</c> style candidates, locale-preferred first.</summary>
     public IReadOnlyList<DateConversionCandidate> DateTimeCandidates { get; init; } = [];
 
@@ -245,4 +253,8 @@ public sealed record InferredColumn
     /// columns. Lets validation rebuild the exact same normalization the transform applies.
     /// </summary>
     public NumericFormat? NumericFormat { get; init; }
+
+    /// <summary>What an operator should know about the choice, when the values and the type do not simply agree: an offset a
+    /// time column would drop, or does; a stored number the view rounds; values that read as NULL. Null otherwise.</summary>
+    public string? Notice { get; init; }
 }

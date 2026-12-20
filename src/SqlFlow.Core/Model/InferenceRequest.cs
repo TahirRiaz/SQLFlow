@@ -16,6 +16,11 @@ public sealed record InferenceRequest
     /// only a declared type changes an existing column's type. Empty on the view's first build.</summary>
     public IReadOnlyDictionary<string, string> ExistingTypes { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The typed view over the table, in its schema, when one stands or is about to: what it reads each column as
+    /// today decides whether a column is new to it. A column whose times carry an offset is text in a view that does not have
+    /// it yet, and keeps the time type a view already gives it. Null when the inference is for no view.</summary>
+    public string? View { get; init; }
+
     /// <summary>The columns to profile, by name; empty profiles every column of the table.</summary>
     public IReadOnlyList<string> Columns { get; init; } = [];
 

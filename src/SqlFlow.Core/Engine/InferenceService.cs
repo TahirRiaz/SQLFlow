@@ -71,7 +71,7 @@ public sealed class InferenceService : IInferenceService
                 {
                     ColumnName = c.ColumnName,
                     DataType = c.DataType,
-                    Status = "kept-string",
+                    Status = TypeInferencer.IsText(c.DataType) ? "kept-string" : "kept-type",
                     FitPercent = 100,
                 };
             }
@@ -130,8 +130,19 @@ public sealed class InferenceService : IInferenceService
 
         var profiles = await _profiler.ProfileAsync(connectionString, request.Schema, request.Table, columns, request.Policy, locale, ct).ConfigureAwait(false);
 
+        // What the table stores each column under, and what the typed view over it reads each as, both rendered by the one
+        // provider, so the two compare as they are.
+        var stored = table.Columns.ToDictionary(c => c.Name, c => c.SqlType, StringComparer.OrdinalIgnoreCase);
+        var view = string.IsNullOrWhiteSpace(request.View)
+            ? null
+            : await _schema.GetTableSchemaAsync(connectionString, request.Schema, request.View, ct).ConfigureAwait(false);
+        var viewTypes = (view?.Columns ?? []).ToDictionary(c => c.Name, c => c.SqlType, StringComparer.OrdinalIgnoreCase);
+
         var inferred = profiles
-            .Select(p => _inferencer.Infer(p, request.Policy, locale, request.ExistingTypes.TryGetValue(p.ColumnName, out var existing) ? existing : null))
+            .Select(p => _inferencer.Infer(
+                p with { StoredType = stored.GetValueOrDefault(p.ColumnName) }, request.Policy, locale,
+                request.ExistingTypes.TryGetValue(p.ColumnName, out var existing) ? existing : null,
+                viewTypes.GetValueOrDefault(p.ColumnName)))
             .ToList();
         var profileByName = profiles.ToDictionary(p => p.ColumnName, StringComparer.Ordinal);
 
@@ -143,6 +154,7 @@ public sealed class InferenceService : IInferenceService
             Converted = c.Converted,
             Style = c.Style,
             NumericFormat = c.NumericFormat?.ToString(),
+            Notice = c.Notice,
             Sampled = profileByName.TryGetValue(c.ColumnName, out var p) ? p.NonNull : 0,
             Total = profileByName.TryGetValue(c.ColumnName, out var pt) ? pt.Total : 0,
             Evidence = profileByName.TryGetValue(c.ColumnName, out var pe) ? ColumnEvidence.From(pe) : null,

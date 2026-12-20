@@ -241,6 +241,11 @@ public sealed class FlowRunner
                 Emit(context, change.Message, change.IsWarning ? FlowEventLevel.Warning : FlowEventLevel.Info, "view.typechange");
             }
 
+            foreach (var notice in refreshed.Notices)
+            {
+                Emit(context, notice, FlowEventLevel.Warning, "transform.view");
+            }
+
             return refreshed;
         }
 
@@ -590,11 +595,6 @@ public sealed class FlowRunner
         }
     }
 
-    /// <summary>The source options the engine bounds an incremental read with: the file date, or the row watermark.</summary>
-    private static readonly string[] BoundOptions =
-        [AfterDateOption, WatermarkPredicate.ColumnOption, WatermarkPredicate.ValueOption, WatermarkPredicate.KindOption];
-
-    private const string AfterDateOption = "incrementalAfterDate";
     /// <summary>
     /// Whether a run of a flow that replaces its target (<see cref="LoadMode.TruncateLoad"/>) empties it. A run whose source
     /// holds a row does. One whose source holds none keeps the target, and warns: a file with no rows is more often a broken
@@ -632,6 +632,11 @@ public sealed class FlowRunner
     // How a summary names a watermark read from the table downstream.
     private const string DownstreamWatermark = "downstream MAX";
 
+    /// <summary>The source options the engine bounds an incremental read with: the file date, or the row watermark.</summary>
+    private static readonly string[] BoundOptions =
+        [AfterDateOption, WatermarkPredicate.ColumnOption, WatermarkPredicate.ValueOption, WatermarkPredicate.KindOption];
+
+    private const string AfterDateOption = "incrementalAfterDate";
 
     private static List<string> MarkColumns(FlowDefinition flow)
         => flow.Incremental is { } incremental
@@ -1037,6 +1042,7 @@ public sealed class FlowRunner
         var (policy, typeChanges) = await CheckDeclaredTypesAsync(flow, connectionString, viewName, table, liveTypes, ct).ConfigureAwait(false);
 
         IReadOnlyList<InferredColumn> inferred = [];
+        IReadOnlyList<string> notices = [];
         if (policy.Enabled)
         {
             // Inference never re-types a column the view already has: only a declared type changes it. The types the
@@ -1056,7 +1062,9 @@ public sealed class FlowRunner
                 Table = flow.Target.Table,
                 Policy = policy,
                 ExistingTypes = existing,
+                View = viewName,
             }, ct).ConfigureAwait(false);
+            notices = TransformViewResult.NoticesOf(flow.Target.Schema, viewName, report.Columns, policy);
 
             inferred = report.Columns.Select(c => new InferredColumn
             {
@@ -1072,7 +1080,7 @@ public sealed class FlowRunner
         var resolved = ColumnTransformResolver.Resolve(tableColumns, policy, inferred);
         var ddl = TransformViewBuilder.Build(flow.Target.Schema, viewName, flow.Target.Schema, flow.Target.Table, resolved);
 
-        return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved, TypeChanges = typeChanges };
+        return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved, TypeChanges = typeChanges, Notices = notices };
     }
 
     /// <summary>
