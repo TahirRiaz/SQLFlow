@@ -189,6 +189,24 @@ public sealed class ColumnTransformTests
         Assert.Equal("CAST([amount] AS decimal(18,2))", column.SelectExpression);
     }
 
+    [Theory]
+    [InlineData("varchar(255)", "decimal(18,2)", "CAST(NULLIF(LTRIM(RTRIM([amount])), '') AS decimal(18,2))")]
+    [InlineData("nvarchar(max)", "[datetime2](3)", "CAST(NULLIF(LTRIM(RTRIM([amount])), '') AS [datetime2](3))")]
+    [InlineData("VARCHAR(255)", "INT", "CAST(CASE WHEN [amount] LIKE '%[0-9]%' THEN [amount] ELSE NULLIF([amount], '') + ' is not a number' END AS INT)")]
+    [InlineData("varchar(255)", "varchar(50)", "CAST([amount] AS varchar(50))")] // a blank is a text
+    [InlineData("varchar(255)", "varbinary(50)", "CAST([amount] AS varbinary(50))")]
+    [InlineData("float", "decimal(18,2)", "CAST([amount] AS decimal(18,2))")] // a typed column's text is not its value
+    public void Resolve_TypeOnly_ReadsATextColumnBeforeItCastsIt(string stored, string declared, string expected)
+    {
+        var column = Assert.Single(ColumnTransformResolver.Resolve(
+            ["amount"],
+            new TypeInferencePolicy { Columns = [new ColumnTransform { Name = "amount", Type = declared }] },
+            inferred: null,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Amount"] = stored }));
+
+        Assert.Equal(expected, column.SelectExpression);
+    }
+
     [Fact]
     public void Resolve_InferenceFillsColumns_NoAuthorNamed()
     {

@@ -1,3 +1,4 @@
+using System.Data.SqlTypes;
 using Microsoft.EntityFrameworkCore;
 using SqlFlow.Catalog;
 using SqlFlow.Core.Identity;
@@ -61,6 +62,51 @@ public sealed class CatalogSyncExtensionIntegrationTests : IDisposable
         {
             await CleanupAsync(cs, repoId, repo);
         }
+    }
+
+    [SkippableFact]
+    public async Task ASync_DoesNotWaitForTheOpenTransactionOfAnotherRepositorysSync()
+    {
+        var cs = IntegrationDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+
+        // A serializable statement holds the rows it reads and the one after them, so the repository whose rows lie between
+        // the other two's keeps those two apart, as an estate's other repositories do.
+        var estates = new[] { NewEstate(), NewEstate(), NewEstate() }.OrderBy(e => new SqlGuid(e.RepoId)).ToList();
+        await File.AppendAllTextAsync(Path.Combine(_dir, "flows", "orders.flow.yaml"), """
+
+            transform:
+              columns:
+                - name: Amount
+                  type: decimal(18,2)
+            """);
+        try
+        {
+            foreach (var estate in estates)
+            {
+                await SyncAsync(cs, estate.Repo);
+            }
+
+            // The other sync runs from inside this one's transaction. A statement that scanned a table would hold every
+            // repository's rows until its own sync commits, and the two would wait for each other.
+            var beside = new SyncBeside(() => SyncAsync(cs, estates[2].Repo));
+            await SyncAsync(cs, estates[0].Repo, beside);
+
+            Assert.True(beside.Finished);
+        }
+        finally
+        {
+            foreach (var estate in estates)
+            {
+                await CleanupAsync(cs, estate.RepoId, estate.Repo);
+            }
+        }
+    }
+
+    private async Task SyncAsync(string cs, string repo, params ICatalogSyncExtension[] extensions)
+    {
+        await using var db = CatalogDatabase.Create(cs);
+        await new CatalogSync(YamlDocumentLoader.CreateDefault(), extensions).SyncAsync(db, _dir, repo, null, DateTime.UtcNow);
     }
 
     [SkippableFact]
@@ -272,6 +318,7 @@ public sealed class CatalogSyncExtensionIntegrationTests : IDisposable
         await db.FlowDependencies.Where(d => d.RepoId == repoId).ExecuteDeleteAsync();
         await db.LineageEdges.Where(e => e.RepoId == repoId).ExecuteDeleteAsync();
         await db.Runs.Where(r => r.RepoId == repoId).ExecuteDeleteAsync();
+        await db.PipelineColumns.Where(c => c.RepoId == repoId).ExecuteDeleteAsync();
         await db.Pipelines.Where(p => p.RepoId == repoId).ExecuteDeleteAsync();
         await db.Repos.Where(r => r.Id == repoId).ExecuteDeleteAsync();
     }
@@ -377,6 +424,25 @@ public sealed class CatalogSyncExtensionIntegrationTests : IDisposable
             Root = root;
             InTransaction = context.Database.CurrentTransaction is not null;
             return Failure is null ? Task.FromResult(Changed) : Task.FromException<bool>(Failure);
+        }
+    }
+
+    /// <summary>Runs another sync from inside this one's transaction, giving it time enough to finish by itself.</summary>
+    private sealed class SyncBeside(Func<Task> sync) : ICatalogSyncExtension
+    {
+        public bool Finished { get; private set; }
+
+        public async Task<CatalogSyncExtensionResult> SyncAsync(
+            CatalogDbContext context, Guid repoId, string root, DateTime nowUtc, ICollection<string> warnings, CancellationToken ct)
+        {
+            var other = sync();
+            Finished = await Task.WhenAny(other, Task.Delay(TimeSpan.FromSeconds(20), ct)) == other;
+            if (Finished)
+            {
+                await other;
+            }
+
+            return CatalogSyncExtensionResult.Empty;
         }
     }
 

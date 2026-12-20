@@ -19,11 +19,15 @@ public static class ColumnTransformResolver
     /// inference did not run). Columns marked <see cref="ColumnTransform.ExcludeFromView"/> are dropped from the
     /// projection; <see cref="ColumnTransform.Virtual"/> columns (no raw counterpart) are appended after the raw
     /// columns. Final ordering is by <see cref="ColumnTransform.SortOrder"/> when set, else natural position.
+    /// <paramref name="storedTypes"/> is what the table stores each raw column under, by name, so that a declared type reads a
+    /// text column as an inferred one does (<see cref="LocaleConversion.DeclaredInput"/>); without it the cast is shown as
+    /// the author wrote it.
     /// </summary>
     public static IReadOnlyList<InferredColumn> Resolve(
         IReadOnlyList<string> rawColumns,
         TypeInferencePolicy policy,
-        IReadOnlyList<InferredColumn>? inferred = null)
+        IReadOnlyList<InferredColumn>? inferred = null,
+        IReadOnlyDictionary<string, string>? storedTypes = null)
     {
         ArgumentNullException.ThrowIfNull(rawColumns);
         ArgumentNullException.ThrowIfNull(policy);
@@ -55,7 +59,7 @@ public static class ColumnTransformResolver
                     continue;
                 }
 
-                ordered.Add((FromDeclared(declared), declared.SortOrder, natural++));
+                ordered.Add((FromDeclared(declared, storedTypes?.GetValueOrDefault(raw)), declared.SortOrder, natural++));
             }
             else if (inferredByName.TryGetValue(raw, out var inferredColumn))
             {
@@ -82,7 +86,7 @@ public static class ColumnTransformResolver
                 continue;
             }
 
-            ordered.Add((FromDeclared(transform), transform.SortOrder, natural++));
+            ordered.Add((FromDeclared(transform, storedType: null), transform.SortOrder, natural++));
         }
 
         return ordered
@@ -94,7 +98,7 @@ public static class ColumnTransformResolver
 
     /// <summary>Builds the view column for an authored transform: the substituted expression (or a CAST when only
     /// a type is given, or a verbatim virtual expression), aliased to the output name.</summary>
-    private static InferredColumn FromDeclared(ColumnTransform transform)
+    private static InferredColumn FromDeclared(ColumnTransform transform, string? storedType)
     {
         var outputName = string.IsNullOrWhiteSpace(transform.Alias) ? transform.Name : transform.Alias!;
         var columnReference = $"[{Escape(transform.Name)}]";
@@ -112,8 +116,8 @@ public static class ColumnTransformResolver
         }
         else
         {
-            // Type-only transform: a straight cast of the raw column to the declared type.
-            expression = $"CAST({columnReference} AS {transform.Type})";
+            // Type-only transform: a cast of the raw column to the declared type.
+            expression = $"CAST({LocaleConversion.DeclaredInput(columnReference, storedType, transform.Type!)} AS {transform.Type})";
         }
 
         return new InferredColumn

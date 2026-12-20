@@ -44,24 +44,20 @@ public sealed class LocaleConversionTests
     }
 
     [Fact]
-    public void NumericInput_Locale_OnlyStripsDotGroupingWhenACommaIsPresent()
+    public void WithoutSeparators_TakesThemOut_AndMakesTheDecimalAPoint()
     {
-        var sql = LocaleConversion.NumericInput("[C]", NumericFormat.Locale, Norwegian);
-
-        // Only when a comma is present: strip '.', spaces and nbsp (grouping), then turn ',' into '.'.
-        // Without a comma the value is left untouched, so dotted dates are not seen as numbers.
+        // Under a ',' decimal only beside a comma: without one the value is left untouched, so dotted dates are not numbers.
         Assert.Equal(
             "CASE WHEN CHARINDEX(',', [C]) > 0 THEN REPLACE(REPLACE(REPLACE(REPLACE([C], '.', ''), ' ', ''), NCHAR(160), ''), ',', '.') ELSE [C] END",
-            sql);
+            LocaleConversion.WithoutSeparators("[C]", NumericFormat.Locale, Norwegian));
+        Assert.Equal("REPLACE(REPLACE(REPLACE([C], ',', ''), ' ', ''), NCHAR(160), '')", LocaleConversion.WithoutSeparators("[C]", NumericFormat.Invariant, Norwegian));
     }
 
     [Fact]
-    public void NumericInput_Invariant_StripsCommaGroupingOnly()
+    public void NumericInput_WithNoSeparatorToLookFor_OnlyMakesTheDecimalAPoint()
     {
-        var sql = LocaleConversion.NumericInput("[C]", NumericFormat.Invariant, Norwegian);
-
-        // The decimal is already '.', so only the ',' grouping and spaces are stripped (no decimal rewrite).
-        Assert.Equal("REPLACE(REPLACE(REPLACE([C], ',', ''), ' ', ''), NCHAR(160), '')", sql);
+        Assert.Equal("REPLACE([C], ',', '.')", LocaleConversion.NumericInput("[C]", NumericFormat.Locale, Norwegian, grouped: false));
+        Assert.Equal("[C]", LocaleConversion.NumericInput("[C]", NumericFormat.Invariant, Norwegian, grouped: false));
     }
 
     [Fact]

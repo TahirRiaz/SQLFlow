@@ -597,8 +597,11 @@ public sealed class CatalogSync
         CatalogDbContext context, Guid repoId, string repoName, string? remoteUrl, string root, DateTime nowUtc, CancellationToken ct)
     {
         // Tracked explicitly: the control plane's context defaults to no-tracking, and the updates below (and the
-        // subscriber fingerprint recorded later in the same transaction) must persist.
-        var repo = await context.Repos.AsTracking().FirstOrDefaultAsync(r => r.Id == repoId, ct).ConfigureAwait(false);
+        // subscriber fingerprint recorded later in the same transaction) must persist. Read under an update lock, since this
+        // transaction goes on to write the row: with a shared one, two syncs each wait for the other to let go of it.
+        var repo = await context.Repos
+            .FromSql($"SELECT * FROM [catalog].[Repo] WITH (UPDLOCK, FORCESEEK) WHERE [Id] = {repoId}")
+            .AsTracking().FirstOrDefaultAsync(ct).ConfigureAwait(false);
         if (repo is null)
         {
             context.Repos.Add(new CatalogRepo
@@ -845,7 +848,11 @@ public sealed class CatalogSync
         // Only this repo's pipelines: another repo's flows in the same catalog must not be touched by this sync.
         // AsTracking so the update/deactivate mutations below persist even when the host's context defaults to
         // NoTracking (the control plane pools its context that way); on a tracking context this is a no-op.
-        var existing = await context.Pipelines.Where(p => p.RepoId == repoId).AsTracking().ToDictionaryAsync(p => p.Id, ct).ConfigureAwait(false);
+        // A seek, and an update lock: the transaction is serializable, so a scan would lock every repo's pipelines against
+        // the insert of a sync that runs beside this one, and a shared lock would let two syncs each wait for the other's.
+        var existing = await context.Pipelines
+            .FromSql($"SELECT * FROM [catalog].[Pipeline] WITH (UPDLOCK, FORCESEEK) WHERE [RepoId] = {repoId}")
+            .AsTracking().ToDictionaryAsync(p => p.Id, ct).ConfigureAwait(false);
         var added = 0;
         var updated = 0;
         var unchanged = 0;
@@ -996,9 +1003,11 @@ public sealed class CatalogSync
         // flow (the source of truth for "which transforms are set"). Rebuilt wholesale for this repo so a removed
         // or edited transform does not linger; detected rows (from runs) are a different kind and are left
         // untouched. The rows project from the documents parsed in phase one, fresh per attempt.
-        await context.PipelineColumns
-            .Where(c => c.RepoId == repoId && c.Kind == PipelineColumnKinds.Declared)
-            .ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        // Written as a seek for the same reason as the read of the pipelines: the plan of a small table scans it, and holds
+        // the rows of every other repo until this sync commits.
+        await context.Database.ExecuteSqlAsync(
+            $"DELETE c FROM [catalog].[PipelineColumn] AS c WITH (FORCESEEK) WHERE c.[RepoId] = {repoId} AND c.[Kind] = {PipelineColumnKinds.Declared}",
+            ct).ConfigureAwait(false);
         foreach (var prepared in pipelines)
         {
             foreach (var column in ProjectDeclaredColumns(prepared.Document, prepared.Flow.Node.Kind, repoId, prepared.Id))

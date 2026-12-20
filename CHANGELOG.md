@@ -22,7 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   throughout, a column of 0 and 1 read every later number as 1, a blank as 0 or 1900-01-01, a lone `-` as 0, and a
   uniqueidentifier with more text after it as the plain id. The profiler, the view and the validator now read a text one
   way, a `bit` column becomes a number once another number lands, and a run warns with how many values a view reads as NULL
-  ([emitted expression](docs/reference/concepts/type-inference.md#emitted-expression-and-error-modes)).
+  ([emitted expression](docs/reference/concepts/type-inference.md#emitted-expression-and-error-modes)). A column with a
+  declared `type` and no `expr` is read the same way before it is cast
+  ([type](docs/reference/flow/transform.md#type)).
+- **A separator groups thousands only where thousands are.** On a server whose decimal is a point, inference read `1,5` as
+  15 and `12 34` as 1234. Such a column stays text in a new view; a view that already has it as a number reads the value as
+  NULL, with a warning, or stops on it (`onConvertError: fail`), until the flow maps it
+  ([numeric normalization](docs/reference/concepts/type-inference.md#numeric-normalization)).
 - **An inferred view never drops a time's offset without saying so.** A column holding times such as
   `2026-06-01T12:00:00+05:00` stays text in a new view, with a warning, until the flow declares a type for it
   (`datetimeoffset` is taken for text now); a view that already reads it as a date and time keeps that type and warns
@@ -330,6 +336,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The inferred view over a column that landed as `datetimeoffset` (a DuckDB source's) failed when it was read, and one over
   a `float` rounded it to six digits. A column that landed with a type of its own is read as it is; a view that rounds one
   already keeps its type, and the run warns ([decision order](docs/reference/concepts/type-inference.md#decision-order)).
+- A run could wait for, or fail on a deadlock with, another flow converting a column of another table: to find what depends
+  on its own table it looked at every table in the database. It asks about its own only.
+- Repository syncs running side by side held up and deadlocked each other, each scanning every repository's pipelines and
+  column transforms under its transaction. Each reads its own rows now.
 - The chat assistant failed a question at Azure AI Foundry's first transient failure, even when Foundry's own message
   asked the caller to retry: only a 429 or a 503 before the answer started was sent again. The Foundry and OpenAI
   gateway now also retries a 500, 502 or 504 and a request that got no answer, and runs a stream again that broke before

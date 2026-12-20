@@ -169,7 +169,7 @@ read as one.
 
 When a type-only declaration (`type` with no `expr`) changes the type an existing view column has, the landed values
 are checked first with the same lossless test (an ISO time, with its offset or without, also converts to
-`datetimeoffset`). If any does not convert, the declaration is refused for that run: the
+`datetimeoffset`; a blank is no value, and `yes` and `no` are a `bit`, as the view reads them). If any does not convert, the declaration is refused for that run: the
 column keeps the type it had, and the run reports the count and a sample at warning level (`view.typechange`), until
 the author maps the values with an expression (for example `expr: "NULLIF(@ColName, 'NA')"` beside the type, or a
 `CONVERT` with the style the text is written in) or declares a type that holds them. A declared expression is the

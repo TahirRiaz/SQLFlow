@@ -227,7 +227,8 @@ public sealed class TypeInferencer
         Other,
     }
 
-    private static string BaseType(string type)
+    /// <summary>A type's name without its length, precision or brackets, in lower case.</summary>
+    internal static string BaseType(string type)
     {
         var open = type.IndexOf('(', StringComparison.Ordinal);
         return (open < 0 ? type : type[..open]).Trim().Trim('[', ']').ToLowerInvariant();
@@ -393,7 +394,7 @@ public sealed class TypeInferencer
         {
             var value = Family(type) == Kind.Integer ? input : LocaleConversion.TextValue(input);
             input = numeric is not null && locale is not null
-                ? LocaleConversion.NumericInput(value, numeric.Format, locale)
+                ? LocaleConversion.NumericInput(value, numeric.Format, locale, grouped: numeric.Grouped > 0 || policy.SampleSize > 0)
                 : LocaleConversion.TypedInput(value, type);
         }
 

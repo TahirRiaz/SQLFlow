@@ -196,6 +196,55 @@ public sealed class TypedViewValueIntegrationTests : IDisposable
         Assert.Equal(read, await ValuesAsync(cs, table));
     });
 
+    // The sink's locale has a decimal point, so a comma groups thousands where thousands are and nowhere else.
+    [SkippableTheory]
+    [InlineData("1,234.5|12|1,234,567", "decimal", "1234.5,12.0,1234567.0")]
+    [InlineData("1 234|-12 345.5", "decimal", "1234.0,-12345.5")]
+    [InlineData("1,5|2,25", "varchar", "1,5,2,25")] // not 15 and 225
+    [InlineData("0,125|1,5", "varchar", "0,125,1,5")]
+    [InlineData("1234,567", "varchar", "1234,567")]
+    [InlineData("16 2|10 20", "varchar", "16 2,10 20")]
+    [InlineData("1.234,56", "varchar", "1.234,56")]
+    public Task A_separator_groups_thousands_only_where_thousands_are(string landed, string type, string read) => WithTableAsync(async (cs, table) =>
+    {
+        var rows = landed.Split('|').Select((value, i) => $"{i + 10},\"{value}\"");
+        await LandAsync(cs, table, "csv", $"Id,Value\n{string.Join('\n', rows)}\n");
+
+        Assert.Equal(type, await TypeAsync(cs, table, "Value"));
+        Assert.Equal(read, await ValuesAsync(cs, table));
+    });
+
+    [SkippableFact]
+    public Task A_decimal_comma_in_a_column_the_view_reads_as_a_number_is_not_read_as_another() => WithTableAsync(async (cs, table) =>
+    {
+        var lenient = new TypeInferencePolicy { Enabled = true, OnConvertError = ConvertErrorMode.SilentNull };
+        await LandAsync(cs, table, "csv", "Id,Value\n10,2.5\n11,7.25\n", lenient);
+
+        var (_, warnings) = await LandAsync(cs, table, "csv", "Id,Value\n10,2.5\n11,\"1,5\"\n", lenient);
+
+        Assert.Equal("2.50,NULL", await ValuesAsync(cs, table));
+        Assert.Contains("1 of 2 landed value(s) do not convert to decimal", Assert.Single(warnings), StringComparison.Ordinal);
+    });
+
+    [SkippableTheory]
+    [InlineData("5,  ,7", "int", "5,NULL,7")]
+    [InlineData("1.5,  ,2", "decimal(9,2)", "1.50,NULL,2.00")]
+    [InlineData("2026-01-02,  ,2026-03-04", "datetime2(0)", "2026-01-02T00:00:00,NULL,2026-03-04T00:00:00")]
+    [InlineData("Y,  ,no", "bit", "1,NULL,0")]
+    public Task A_declared_type_reads_a_text_as_an_inferred_one_does(string landed, string type, string read) => WithTableAsync(async (cs, table) =>
+    {
+        var content = $"Id,Value\n{string.Join('\n', landed.Split(',').Select((value, i) => $"{i + 10},{value}"))}\n";
+        var declared = new ColumnTransform { Name = "Value", Type = type };
+        await LandAsync(cs, table, "csv", content, declared);
+        Assert.Equal(read, await ValuesAsync(cs, table));
+
+        // Declared over a view that has the column as text, the same values are no loss, so the type is taken.
+        await IntegrationDb.ExecuteAsync(cs, $"ALTER VIEW [dbo].[v_{table}] AS SELECT [Id], [Value] FROM [dbo].[{table}];");
+        var (result, _) = await LandAsync(cs, table, "csv", content, declared);
+        Assert.Equal(TypeChangeStatus.Applied, Assert.Single(result.TypeChanges, c => c.Column == "Value").Status);
+        Assert.Equal(read, await ValuesAsync(cs, table));
+    });
+
     [SkippableFact]
     public Task A_view_that_reads_a_column_as_bit_reads_it_as_a_number_once_others_land() => WithTableAsync(async (cs, table) =>
     {

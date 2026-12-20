@@ -48,6 +48,34 @@ public static class LocaleConversion
     }
 
     /// <summary>
+    /// A column ready for the cast to the type its author declared for it. A text column is read as an inferred one is
+    /// (<see cref="TextValue"/>, <see cref="TypedInput"/>) where a blank is no value of the type: a number, a date or a time,
+    /// a <c>bit</c>, a <c>uniqueidentifier</c>. Any other column, and any other type, is cast as it is.
+    /// </summary>
+    /// <param name="column">The column, bracketed.</param>
+    /// <param name="storedType">The type the table stores the column under; null when it is not known.</param>
+    /// <param name="type">The declared type.</param>
+    public static string DeclaredInput(string column, string? storedType, string type)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(column);
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+        if (storedType is null || !TypeInferencer.IsText(storedType))
+        {
+            return column;
+        }
+
+        var declared = TypeInferencer.BaseType(type);
+        return declared switch
+        {
+            "tinyint" or "smallint" or "int" or "bigint" => TypedInput(column, declared),
+            "bit" or "uniqueidentifier" => TypedInput(TextValue(column), declared),
+            "decimal" or "numeric" or "float" or "real" or "money" or "smallmoney"
+                or "date" or "time" or "datetime" or "datetime2" or "smalldatetime" or "datetimeoffset" => TextValue(column),
+            _ => column,
+        };
+    }
+
+    /// <summary>
     /// <paramref name="value"/> ready for a conversion to <paramref name="type"/>, so that it converts to what it says or not at
     /// all. SQL Server's own conversion is more lenient: it knows no <c>yes</c>, reads every number but 0 as true and a lone
     /// sign as 0, and cuts whatever follows a uniqueidentifier. A value that is none of the type's is given back with words
@@ -76,31 +104,83 @@ public static class LocaleConversion
     /// Wraps <paramref name="inner"/> so it becomes a '.'-decimal, no-grouping string ready for
     /// <c>CONVERT(decimal/float, ...)</c>.
     /// <para>
-    /// For a '.'-decimal locale (en-US, invariant) the comma is unambiguously a thousands separator, so
-    /// commas and spaces are stripped outright. For a ','-decimal locale (e.g. nb-NO) the comma is the
-    /// decimal marker, so '.' is treated as grouping ONLY when a comma is present; otherwise the value is
-    /// left untouched. That keeps dotted dates (<c>25.12.2026</c>) and invariant decimals (<c>12.5</c>)
-    /// from being mangled into integers, while still parsing genuine Norwegian numbers (<c>1.234,56</c>).
+    /// A separator groups thousands only where thousands are: one to three digits before the first, not beginning with 0, and
+    /// three after each. <c>1,234.5</c> is a number under a '.' decimal; <c>1,5</c> and <c>12 34</c> are not, and are given
+    /// back as they are, which no conversion takes, rather than as 15 and 1234. Under a ',' decimal (nb-NO, say) '.' and
+    /// spaces group only beside a comma; without one the value is left as it is, so dotted dates (<c>25.12.2026</c>) and
+    /// invariant decimals (<c>12.5</c>) are not mangled, while <c>1.234,56</c> still parses.
     /// </para>
     /// </summary>
-    public static string NumericInput(string inner, NumericFormat format, ServerLocale locale)
+    /// <param name="inner">The text, trimmed (<see cref="TextValue"/>).</param>
+    /// <param name="format">The numeric convention the column is read by.</param>
+    /// <param name="locale">The server's locale.</param>
+    /// <param name="grouped">Whether a value may carry a separator (<see cref="HasSeparator"/>). When the column is known to
+    /// hold none, the text needs no more than its decimal made '.'.</param>
+    public static string NumericInput(string inner, NumericFormat format, ServerLocale locale, bool grouped = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(inner);
         ArgumentNullException.ThrowIfNull(locale);
 
-        var dec = format == NumericFormat.Invariant ? '.' : locale.DecimalSeparator;
-
-        if (dec == '.')
+        var comma = Decimal(format, locale) == ',';
+        var plain = comma ? $"REPLACE({inner}, ',', '.')" : inner;
+        if (!grouped)
         {
-            // '.' decimal: commas and spaces are grouping; strip them unconditionally.
-            return $"REPLACE(REPLACE(REPLACE({inner}, ',', ''), ' ', ''), NCHAR(160), '')";
+            return plain;
         }
 
-        // ',' decimal: only when a comma is present do we treat '.'/spaces as grouping and rewrite the
-        // comma to '.'. Without a comma the value is left as-is (so dotted dates are not seen as numbers).
-        var normalized = $"REPLACE(REPLACE(REPLACE(REPLACE({inner}, '.', ''), ' ', ''), NCHAR(160), ''), ',', '.')";
-        return $"CASE WHEN CHARINDEX(',', {inner}) > 0 THEN {normalized} ELSE {inner} END";
+        // The whole part is compared with how SQL Server itself writes that number with separators (money under style 1), in
+        // binary order, which costs a fraction of matching it against patterns. No separator may stand in the fraction.
+        var value = $"({inner} COLLATE Latin1_General_BIN2)";
+        string whole, noneInFraction;
+        if (comma)
+        {
+            whole = $"REPLACE(REPLACE(REPLACE(LEFT({value}, CHARINDEX(',', {value}) - 1), '.', ','), ' ', ','), NCHAR(160), ',')";
+            noneInFraction = $"SUBSTRING({value}, CHARINDEX(',', {value}), 4000) NOT LIKE '%[. ' + NCHAR(160) + ']%'";
+        }
+        else
+        {
+            var commas = $"REPLACE(REPLACE({value}, ' ', ','), NCHAR(160), ',')";
+            whole = $"LEFT({commas}, CHARINDEX('.', {commas} + '.') - 1)";
+            noneInFraction = $"CHARINDEX(',', {commas}, CHARINDEX('.', {commas} + '.')) = 0";
+        }
+
+        var thousands = $"CONVERT(varchar(40), TRY_CONVERT(money, {whole}), 1) = {whole} + '.00' AND {noneInFraction}";
+        var separated = HasSeparator(value, format, locale);
+        return comma
+            ? $"CASE WHEN NOT ({separated}) THEN {plain} WHEN {thousands} THEN {WithoutSeparators(inner, format, locale)} ELSE {inner} END"
+            : $"CASE WHEN {separated} AND {thousands} THEN {WithoutSeparators(inner, format, locale)} ELSE {inner} END";
     }
+
+    /// <summary><paramref name="value"/> with every separator taken out and its decimal made '.', wherever they stand: what
+    /// <see cref="NumericInput"/> gives for a number, and what its digits are counted by.</summary>
+    /// <param name="value">The text, trimmed (<see cref="TextValue"/>).</param>
+    /// <param name="format">The numeric convention the column is read by.</param>
+    /// <param name="locale">The server's locale.</param>
+    public static string WithoutSeparators(string value, NumericFormat format, ServerLocale locale)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value);
+        ArgumentNullException.ThrowIfNull(locale);
+        return Decimal(format, locale) == ','
+            ? $"CASE WHEN CHARINDEX(',', {value}) > 0 THEN REPLACE(REPLACE(REPLACE(REPLACE({value}, '.', ''), ' ', ''), NCHAR(160), ''), ',', '.') ELSE {value} END"
+            : $"REPLACE(REPLACE(REPLACE({value}, ',', ''), ' ', ''), NCHAR(160), '')";
+    }
+
+    /// <summary>The predicate for a value that carries what may be a thousands separator under <paramref name="format"/>: a
+    /// comma or a space under a '.' decimal, and a '.' or a space beside a comma under a ',' one.</summary>
+    /// <param name="value">The text, trimmed (<see cref="TextValue"/>).</param>
+    /// <param name="format">The numeric convention the column is read by.</param>
+    /// <param name="locale">The server's locale.</param>
+    public static string HasSeparator(string value, NumericFormat format, ServerLocale locale)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value);
+        ArgumentNullException.ThrowIfNull(locale);
+        return Decimal(format, locale) == ','
+            ? $"{value} LIKE '%,%' AND {value} LIKE '%[. ' + NCHAR(160) + ']%'"
+            : $"{value} LIKE '%[, ' + NCHAR(160) + ']%'";
+    }
+
+    private static char Decimal(NumericFormat format, ServerLocale locale)
+        => format == NumericFormat.Invariant ? '.' : locale.DecimalSeparator;
 
     /// <summary>
     /// Reads a culture's date-component ordering from its short date pattern - used for an explicit
