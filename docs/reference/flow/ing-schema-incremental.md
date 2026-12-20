@@ -87,12 +87,12 @@ incremental:
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `enabled` | bool | no | `false` | Turn the chunked backfill on. |
-| `fromDate` | date string | no | null (planner falls back to three years back) | Low bound of the backfill window, `2024-01-31` style. |
-| `toDate` | date string | no | null (planner falls back to today) | High bound of the backfill window. |
+| `fromDate` | date string | no | null (no low bound) | Low bound of the backfill window, `2024-01-31` style. Earlier rows are left out only when it is set. |
+| `toDate` | date string | no | null (no high bound) | High bound of the backfill window. Later rows are left out only when it is set. |
 | `batchBy` | string | no | null (planner treats null as `M`) | Chunk unit: `M` calendar month, `D` day, `K` integer key ranges. |
 | `batchSize` | int | no | null (planner treats null as 1) | Chunk width: months or days per chunk, or rows per key bucket. |
 | `keyColumn` | string | no | null | Integer column to bucket by when `batchBy: K`. |
-| `keyMaxValue` | int | no | null (planner falls back to 10000000) | Upper bound of the key range when `batchBy: K`. |
+| `keyMaxValue` | int | no | null (no upper bound) | Upper bound of the key range when `batchBy: K`. Higher keys are left out only when it is set. |
 
 ## schema section
 
@@ -190,6 +190,16 @@ sqlflow run orders-ingestion.flow.yaml --full
 
 Default `false`. When on, the resolver additionally probes `MIN` of the watermark columns on the source (the date mark shifted back by the same `overlapDays`, so the comparison is symmetric). If the source MIN is below the target MAX, the window widens back to the source minimum with a `>=` comparison, reprocessing the whole source through the upsert. Use it when history in the source can be restated.
 
+### A source that fell below the watermark
+
+A run whose incremental read finds nothing asks the source for its own highest value of the watermark column. When that is below the watermark, the run warns: the source's newest rows were deleted, another flow raised the target's maximum, or the table was recreated and counts from the start again, and no incremental run reads rows below the watermark.
+
+```text
+the source holds nothing past the watermark, and its own highest [Id] is 2, below 1001 (target MAX [raw].[Orders]). ...
+```
+
+For a source that was recreated, empty the target and run again: the rows it holds from the old source keep the watermark where it is, and share their keys with the new ones. A source whose new rows already reach past the old maximum reads as any other, so a planned recreation is best followed by emptying the target at once.
+
 ### Downstream watermark anchoring (automatic)
 
 In a chained `pre -> ods` topology the landing (pre) flow's durable record of "what has already been ingested end to end" effectively lives in the ods (silver) table it feeds, not in the pre table it writes. So by default, whenever lineage resolves a single downstream table for an incremental flow, the high-water `MAX` is probed from that downstream (silver) table instead of the flow's own target. Deleting rows from the ods table lowers the watermark and the corresponding source rows are re-pulled on the next run: a self-healing backfill triggered by a downstream delete rather than a manual reload. There is no YAML key to enable this; bronze is driven by what silver holds. It applies to both `ing` flows (`IncrementalWindowResolver`) and file flows (`FlowRunner`).
@@ -217,17 +227,17 @@ Invariant-culture dates. A malformed value fails validation at load time with:
 <file>: 'initLoad.fromDate' must be a date like 2024-01-31, got '<value>'.
 ```
 
-(and the same for `initLoad.toDate`). When unset, the planner applies the legacy metadata defaults: `fromDate` is three years back from today and `toDate` is today.
+(and the same for `initLoad.toDate`). **Only a bound you set leaves rows out.** An unset `fromDate` starts the chunks three years back and an unset `toDate` ends them today, and one more segment on each open side reads every row before the first chunk or after the last one. A `fromDate` after the `toDate` fails the run.
 
 ### initLoad.batchBy and batchSize
 
 A single-character unit, uppercased and trimmed by the planner; null is treated as `M`:
 
 - `M`: calendar-aligned month chunks (snapped to month end, first and last chunk clamped to the window), `batchSize` months per chunk.
-- `D`: rolling fixed-width day windows, `batchSize` days per chunk. A day batch size below 1 fails with `Day batch size must be at least 1.`
-- `K`: inclusive integer key buckets `[lo, hi]` from 0 up to `keyMaxValue`, `batchSize` rows per bucket.
+- `D`: rolling fixed-width day windows, `batchSize` days per chunk.
+- `K`: inclusive integer key buckets `[lo, hi]` from 0 up to `keyMaxValue`, `batchSize` key values per bucket.
 
-Date segments are half-open (`>= start AND < end + 1 day`); key segments are inclusive. A trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Any other unit produces an empty plan and stages nothing (matching legacy, no throw).
+Date segments are half-open (`>= start AND < end + 1 day`); key segments are inclusive. A trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Any other unit, and a `batchSize` below 1, fails validation: either would plan a read of nothing.
 
 Date-based plans chunk on `incremental.dateColumn`; there is no separate initLoad date column. Missing prerequisites fail fast:
 
@@ -238,7 +248,7 @@ InitLoad by key requires InitLoad.KeyColumn to be set.
 
 ### initLoad.keyColumn and keyMaxValue
 
-For `batchBy: K`: the integer column to bucket by, and the top of the key range. `keyMaxValue` defaults to 10000000 in the planner when unset.
+For `batchBy: K`: the integer column to bucket by, and the top of the key range. When `keyMaxValue` is unset the buckets end at 10000000 and one more segment reads every key above it. Keys below 0 are always read, in a segment of their own.
 
 ### Per-run window override
 

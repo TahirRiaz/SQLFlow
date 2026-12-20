@@ -32,6 +32,7 @@ public sealed class FlowRunner
     private readonly IDesiredIndexManager _desiredIndexManager;
     private readonly ISqlModuleDeployer _sqlModules;
     private readonly IIncrementalProbe _incrementalProbe;
+    private readonly IUnfinishedLoadStore _unfinishedLoads;
     private readonly IStateStore _state;
     private readonly IFlowEventSink _events;
     private readonly ISecretResolver _secrets;
@@ -49,6 +50,7 @@ public sealed class FlowRunner
         IDesiredIndexManager desiredIndexManager,
         ISqlModuleDeployer sqlModules,
         IIncrementalProbe incrementalProbe,
+        IUnfinishedLoadStore unfinishedLoads,
         IStateStore state,
         IFlowEventSink events,
         ISecretResolver secrets,
@@ -66,6 +68,7 @@ public sealed class FlowRunner
         _desiredIndexManager = desiredIndexManager;
         _sqlModules = sqlModules;
         _incrementalProbe = incrementalProbe;
+        _unfinishedLoads = unfinishedLoads;
         _state = state;
         _events = events;
         _secrets = secrets;
@@ -90,11 +93,11 @@ public sealed class FlowRunner
         => RunAsync(flow, runId, null, null, ct);
 
     public Task<FlowResult> RunAsync(FlowDefinition flow, Guid? runId, IRunStatementSink? statementSink, CancellationToken ct = default)
-        => RunAsync(flow, runId, statementSink, null, null, null, null, ct);
+        => RunAsync(flow, runId, statementSink, null, null, null, null, false, ct);
 
     public Task<FlowResult> RunAsync(
         FlowDefinition flow, Guid? runId, IRunStatementSink? statementSink, string? runHistoryDirectory, CancellationToken ct = default)
-        => RunAsync(flow, runId, statementSink, runHistoryDirectory, null, null, null, ct);
+        => RunAsync(flow, runId, statementSink, runHistoryDirectory, null, null, null, false, ct);
 
     /// <param name="flow">The validated flow to run.</param>
     /// <param name="runId">An orchestrator-assigned run id stamped on the run instead of minting one; the
@@ -121,11 +124,14 @@ public sealed class FlowRunner
     /// files and before the load, so a landing table whose rows every direct consumer has already merged starts
     /// the run empty instead of growing forever. Null (a direct CLI run, or a flow with no lineage consumers)
     /// never resets.</param>
+    /// <param name="narrowed">True when the run was given a narrower selection than the flow declares (a file pattern, a
+    /// window): finishing it says nothing about the files it left out, so it does not settle what an earlier unfinished load
+    /// still owes (<see cref="UnfinishedLoad"/>).</param>
     /// <param name="ct">Cancellation for the run.</param>
     public async Task<FlowResult> RunAsync(
         FlowDefinition flow, Guid? runId, IRunStatementSink? statementSink, string? runHistoryDirectory,
         RelationalObject? watermarkTable, IFlowEventSink? events = null, LandingReset? landingReset = null,
-        CancellationToken ct = default)
+        bool narrowed = false, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(flow);
         flow = SettleFileDateReads(flow);
@@ -136,6 +142,9 @@ public sealed class FlowRunner
         var startedAt = Stopwatch.GetTimestamp();
         string? connectionString = null;
         IncrementalSummary? incrementalSummary = null;
+        UnfinishedLoad? unfinished = null;
+        var resumeTable = StagingConventions.WorkTable(
+            UnfinishedLoad.TablePrefix, string.Empty, flow.Target.Schema, flow.Target.Table, flow.FlowId.ToString("N"));
         IReadOnlyList<string> disabledIndexes = [];
 
         // The run's ordered SQL trace: every statement executed against the target, captured as it runs and
@@ -287,6 +296,24 @@ public sealed class FlowRunner
             FlowDefinition effectiveFlow;
             (effectiveFlow, incrementalSummary) = await ApplyIncrementalAsync(flow, connectionString, watermarkTable, context, ct).ConfigureAwait(false);
 
+            // An earlier run's load that stopped part way left batches it had committed, so the watermark may stand above rows
+            // and files that never loaded: this run reads from where that one began. A reader that returns its rows in the
+            // watermark's order leaves no such gap. A run that reads everything asks only once it has something to load, so
+            // one that finds no files never opens the target.
+            var reader = ResolveReader(effectiveFlow.Source.Type);
+            var keepsStart = flow.Incremental is not null && !reader.ResumesAfterWatermark(flow.Source);
+            var bounded = !ReferenceEquals(effectiveFlow, flow);
+            if (keepsStart && bounded)
+            {
+                unfinished = await _unfinishedLoads.ReadAsync(connectionString, resumeTable, ct).ConfigureAwait(false);
+            }
+
+            if (unfinished is not null)
+            {
+                (effectiveFlow, incrementalSummary) = Resume(flow, effectiveFlow, incrementalSummary, unfinished);
+                Emit(context, $"incremental: {unfinished.Describe()}, so this run reads again what that run read: {incrementalSummary?.Filter}");
+            }
+
             var plan = await PlanCoreAsync(effectiveFlow, context, ct, connectionString).ConfigureAwait(false);
 
             // A table that did not exist before this run is created by the schema DDL below; that
@@ -319,12 +346,19 @@ public sealed class FlowRunner
                 Emit(context, "indexes: incremental run loads only the delta; keeping indexes online instead of disable/rebuild", stage: "indexes.disable");
             }
 
+            // The load commits batch by batch, and a first batch can commit before a later one fails. Where its read began is
+            // kept until the last one has: without it, the next run would take its watermark from whatever did arrive.
+            if (keepsStart)
+            {
+                unfinished ??= bounded ? null : await _unfinishedLoads.ReadAsync(connectionString, resumeTable, ct).ConfigureAwait(false);
+                await KeepUnfinishedAsync(context, connectionString, resumeTable, flow, effectiveFlow, unfinished, narrowed, ct).ConfigureAwait(false);
+            }
+
             if (flow.Load.Mode == LoadMode.TruncateLoad)
             {
                 await StageAsync("target.truncate", context, () => _loader.TruncateAsync(connectionString, flow.Target, ct)).ConfigureAwait(false);
             }
 
-            var reader = ResolveReader(effectiveFlow.Source.Type);
             var read = await StageAsync("source.open", context, () => reader.OpenAsync(effectiveFlow.Source, plan.SourceColumns, ct)).ConfigureAwait(false);
 
             // Landing reset (load.resetWhenConsolidated): a chained landing (bronze) target is pure staging, so
@@ -354,6 +388,11 @@ public sealed class FlowRunner
             // pass-through), so every source kind gets the same row-level filter from one place.
             await using var data = WrapWatermarkFilter(effectiveFlow.Source, read.Reader);
             var rows = await StageAsync("target.load", context, () => _loader.LoadAsync(connectionString, flow.Target, data, flow.Load, ct), r => r).ConfigureAwait(false);
+
+            if (keepsStart)
+            {
+                await SettleUnfinishedAsync(connectionString, resumeTable, unfinished, narrowed, ct).ConfigureAwait(false);
+            }
 
             // The manifest is populated as the reader streams, so per-file row counts are known only
             // once the load has drained it. The modified time is the one the file-date watermark is compared with
@@ -475,6 +514,12 @@ public sealed class FlowRunner
 
             Emit(context, $"Flow '{flow.Name}': {ex.Message}", warn ? FlowEventLevel.Warning : FlowEventLevel.Info);
 
+            // Nothing is left of what an unfinished load read (its files were moved away), so nothing is owed.
+            if (unfinished is not null && !narrowed && connectionString is not null)
+            {
+                await _unfinishedLoads.ClearAsync(connectionString, resumeTable, ct).ConfigureAwait(false);
+            }
+
             // The typed view follows the flow's declaration as much as the landed files: a column declared, a type
             // changed or an expression written in transform.columns must reach the view on the next run, not on the run
             // after the next file lands, or every flow reading the view keeps the old shape (and an ingestion flow never
@@ -536,6 +581,111 @@ public sealed class FlowRunner
             return Failure(ex);
         }
     }
+
+    /// <summary>The source options the engine bounds an incremental read with: the file date, or the row watermark.</summary>
+    private static readonly string[] BoundOptions =
+        [AfterDateOption, WatermarkPredicate.ColumnOption, WatermarkPredicate.ValueOption, WatermarkPredicate.KindOption];
+
+    private const string AfterDateOption = "incrementalAfterDate";
+
+    private static List<string> MarkColumns(FlowDefinition flow)
+        => flow.Incremental is { } incremental
+            ? [string.IsNullOrWhiteSpace(incremental.WatermarkColumn) ? incremental.DateColumn : incremental.WatermarkColumn]
+            : [];
+
+    private static Dictionary<string, string> BoundOf(FlowDefinition flow)
+        => BoundOptions
+            .Where(o => !string.IsNullOrEmpty(flow.Source.Options.GetValueOrDefault(o)))
+            .ToDictionary(o => o, o => flow.Source.Options[o]!, StringComparer.Ordinal);
+
+    /// <summary>
+    /// The run's read, widened to take in what an unfinished load read: bounded by the lower of the two marks (rows deleted
+    /// from the probed table since may have moved its own below the earlier one), or unbounded when that load read everything,
+    /// or bounded a column or a type the flow's watermark no longer is.
+    /// </summary>
+    private static (FlowDefinition Flow, IncrementalSummary? Summary) Resume(
+        FlowDefinition flow, FlowDefinition bounded, IncrementalSummary? summary, UnfinishedLoad unfinished)
+    {
+        var mine = BoundOf(bounded);
+        var theirs = unfinished.Bound;
+        string? Both(string option) => mine.TryGetValue(option, out var a) && theirs.TryGetValue(option, out var b) && a == b ? a : null;
+
+        bool? theirsIsLower = null;
+        if (unfinished.IsOn(MarkColumns(flow)))
+        {
+            if (mine.TryGetValue(AfterDateOption, out var myDate) && theirs.TryGetValue(AfterDateOption, out var theirDate)
+                && DateTimeOffset.TryParse(theirDate, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var began))
+            {
+                theirsIsLower = began < DateTimeOffset.Parse(myDate, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            }
+            else if (Both(WatermarkPredicate.KindOption) is { } kind && theirs.TryGetValue(WatermarkPredicate.ValueOption, out var theirValue))
+            {
+                theirsIsLower = WatermarkPredicate.IsAfter(mine[WatermarkPredicate.ValueOption], theirValue, WatermarkPredicate.ParseKind(kind));
+            }
+        }
+
+        if (theirsIsLower is null)
+        {
+            return (flow, new IncrementalSummary { Mode = IncrementalModes.Full, Filter = "everything the flow selects" });
+        }
+
+        if (theirsIsLower is false)
+        {
+            return (bounded, summary);
+        }
+
+        var options = new Dictionary<string, string?>(bounded.Source.Options, StringComparer.OrdinalIgnoreCase);
+        foreach (var (option, value) in theirs)
+        {
+            options[option] = value;
+        }
+
+        var mark = theirs.GetValueOrDefault(AfterDateOption) ?? theirs.GetValueOrDefault(WatermarkPredicate.ValueOption);
+        return (bounded with { Source = bounded.Source with { Options = options } }, new IncrementalSummary
+        {
+            Mode = IncrementalModes.Incremental,
+            Filter = $"{MarkColumns(flow)[0]} past {mark}",
+            Watermark = mark,
+            WatermarkSource = $"the unfinished load of run {unfinished.RunId}",
+        });
+    }
+
+    /// <summary>
+    /// Keeps where this run's read began, before its load commits anything. A run given a narrower selection reads past files an
+    /// earlier unfinished load still owes, so while one is owed its record says everything. A record that cannot be written is a
+    /// warning, not a failure: the load is sound as long as it finishes.
+    /// </summary>
+    private async Task KeepUnfinishedAsync(
+        RunContext context, string connectionString, RelationalObject resumeTable, FlowDefinition flow, FlowDefinition effectiveFlow,
+        UnfinishedLoad? unfinished, bool narrowed, CancellationToken ct)
+    {
+        try
+        {
+            await _unfinishedLoads.WriteAsync(connectionString, resumeTable, new UnfinishedLoad
+            {
+                RunId = context.RunId,
+                AtUtc = DateTime.UtcNow,
+                Columns = MarkColumns(flow),
+                Bound = narrowed && unfinished is not null ? new Dictionary<string, string>(StringComparer.Ordinal) : BoundOf(effectiveFlow),
+            }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Emit(context,
+                $"where this load began could not be kept in [{resumeTable.Schema}].[{resumeTable.Name}] ({SecretHygiene.RedactedMessage(ex)}): if the load stops "
+                + "part way, the next incremental run reads past the rows that did not arrive, and needs a full load (--full). Grant the target's login "
+                + $"CREATE TABLE in schema [{resumeTable.Schema}].",
+                FlowEventLevel.Warning, "target.load");
+        }
+    }
+
+    /// <summary>The load is whole: nothing is owed, unless the run was given a narrower selection than the flow declares while an
+    /// earlier load still owed some, whose record then stands again.</summary>
+    private Task SettleUnfinishedAsync(
+        string connectionString, RelationalObject resumeTable, UnfinishedLoad? unfinished, bool narrowed, CancellationToken ct)
+        => narrowed && unfinished is not null
+            ? _unfinishedLoads.WriteAsync(connectionString, resumeTable, unfinished, ct)
+            : _unfinishedLoads.ClearAsync(connectionString, resumeTable, ct);
 
     /// <summary>
     /// Makes the read of a flow whose incremental watermark is the file date settled-only
@@ -652,7 +802,7 @@ public sealed class FlowRunner
 
         var options = new Dictionary<string, string?>(flow.Source.Options, StringComparer.OrdinalIgnoreCase)
         {
-            ["incrementalAfterDate"] = mark.UtcDateTime.ToString("o"),
+            [AfterDateOption] = mark.UtcDateTime.ToString("o"),
         };
 
         var dateSummary = new IncrementalSummary
@@ -702,7 +852,7 @@ public sealed class FlowRunner
 
         var options = new Dictionary<string, string?>(flow.Source.Options, StringComparer.OrdinalIgnoreCase)
         {
-            ["incrementalAfterDate"] = mark.UtcDateTime.ToString("o"),
+            [AfterDateOption] = mark.UtcDateTime.ToString("o"),
         };
 
         var summary = new IncrementalSummary

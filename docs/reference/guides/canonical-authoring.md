@@ -66,7 +66,7 @@ SQLFlow performs **no macro or parameter expansion** in any SQL it executes: not
 
 - Change the smallest declaration that expresses the intent, in the flow's existing file. Do not add a parallel flow for a behavior the existing flow can declare.
 - A flow's `source` and `target` endpoints are the design. The proposal preflight compares a revised flow against the catalog and calls out any endpoint change in the pull request, so a repoint is always a visible, deliberate decision, never a side effect.
-- A key the loader does not know is silently ignored (`IgnoreUnmatchedProperties`), so a misplaced key reads as "the option did nothing". `validate_flow` names the documented home of a misplaced key (`flow-misplaced-key`); run it after every edit.
+- A key the loader does not know does nothing. `validate_flow` names the documented home of a misplaced one (`flow-misplaced-key`), and so do `sqlflow validate` and a warning on every run of the flow; run one of them after every edit.
 
 ## See also
 

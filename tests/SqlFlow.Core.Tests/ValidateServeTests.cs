@@ -66,6 +66,15 @@ public sealed class ValidateServeTests
     }
 
     [Fact]
+    public void A_key_the_loader_reads_past_is_a_warning_at_its_place()
+    {
+        var problem = Single(Flow + "load:\n  batchsize: 10\n");
+
+        Assert.Equal(("warning", 10L, 3L), (problem.Severity, problem.Line, problem.Column));
+        Assert.Contains("Did you mean 'load.batchSize'?", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_schedule_library_is_read_on_its_own_terms_and_its_place_is_taken_from_the_words()
     {
         var problem = Single("schedules:\n  - name: nightly\n", "C:/estate/schedules.yaml");

@@ -189,14 +189,14 @@ initLoad:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Turn the chunked backfill on. |
-| `fromDate` | today minus 3 years | Window start for date chunking. |
-| `toDate` | today | Window end for date chunking. |
+| `fromDate` | no bound | Window start for date chunking. Unset, earlier rows are read too. |
+| `toDate` | no bound | Window end for date chunking. Unset, later rows are read too. |
 | `batchBy` | `M` | `M` month chunks, `D` day chunks, `K` integer key ranges. |
 | `batchSize` | `1` | Units per chunk. |
 | `keyColumn` | unset | Integer key column; required when `batchBy: K`. |
-| `keyMaxValue` | `10000000` | Upper key bound for `K` chunking. |
+| `keyMaxValue` | no bound | Upper key bound for `K` chunking. Unset, every key above the last bucket is read too. |
 
-Date chunks are half-open `[start, end + 1 day)`, key chunks are inclusive `[lo, hi]`, and a trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Date chunking (`M`/`D`) uses the flow's `incremental.dateColumn` and requires it; `K` requires `initLoad.keyColumn`.
+Date chunks are half-open `[start, end + 1 day)`, key chunks are inclusive `[lo, hi]`, and a trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Only a bound the flow sets leaves rows out: each open side gets a segment of its own reading everything beyond the chunks. Date chunking (`M`/`D`) uses the flow's `incremental.dateColumn` and requires it; `K` requires `initLoad.keyColumn`.
 
 A trigger-time window re-windows the chunk plan for that run, so one `initLoad` definition serves any historical slice:
 

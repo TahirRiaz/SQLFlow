@@ -71,6 +71,7 @@ public static class SqlFlowEngineServices
         services.AddSingleton<IDesiredIndexManager, SqlServerDesiredIndexManager>();
         services.AddSingleton<ISqlModuleDeployer, SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer>();
         services.AddSingleton<IIncrementalProbe, SqlServerIncrementalProbe>();
+        services.AddSingleton<IUnfinishedLoadStore, SqlFlow.SqlServer.Ingestion.SqlServerUnfinishedLoadStore>();
         services.AddSingleton<SqlFlow.Core.Acquire.IAcquireWatermarkProbe, SqlServerAcquireWatermarkProbe>();
         services.AddSingleton<IStateStore, NullStateStore>();
         services.AddSingleton<IFlowEventSink, ConsoleFlowEventSink>();

@@ -220,4 +220,46 @@ public sealed class DataverseIngestionIntegrationTests
             await IntegrationDb.DropTableAsync(cs, table);
         }
     }
+
+    [SkippableFact]
+    public async Task A_load_that_fails_among_rows_modified_in_one_second_is_finished_by_the_next_run()
+    {
+        var cs = IntegrationDb.Require();
+        var table = NewTable("Second");
+        var service = DataverseTesting.Accounts(8);
+        foreach (var row in service.Rows)
+        {
+            row["modifiedon"] = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        }
+
+        service.Fail(url => FakeDataverse.IsRowRequest(url) && url.Query.Contains("$skiptoken=4", StringComparison.Ordinal),
+            HttpStatusCode.BadRequest, FakeDataverse.ODataError("Simulated failure while reading."));
+
+        var runner = IntegrationDb.RealRunner(DataverseTesting.Reader(service));
+        var flow = Flow(
+            table,
+            DataverseTesting.Spec(("pageSize", "2")),
+            new LoadPolicy { BatchSize = 2 },
+            new IncrementalSpec { WatermarkColumn = "modifiedon" });
+        await IntegrationDb.DropTableAsync(cs, table);
+
+        try
+        {
+            Assert.Equal(FlowStatus.Failed, (await runner.RunAsync(flow)).Status);
+            Assert.InRange(await IntegrationDb.RowCountAsync(cs, table), 2, 4);
+
+            // Every row left shares its second with one that loaded, so a read past the target's highest value would skip them.
+            var resumed = await runner.RunAsync(flow);
+            Assert.True(resumed.Status == FlowStatus.Success, resumed.Error);
+            Assert.Equal(8, await IntegrationDb.ScalarAsync<int>(cs, $"SELECT COUNT(DISTINCT accountid) FROM [{IntegrationDb.Schema}].[{table}]"));
+
+            var quiet = await runner.RunAsync(flow);
+            Assert.True(quiet.Status == FlowStatus.Success, quiet.Error);
+            Assert.Equal(0, quiet.RowsLoaded);
+        }
+        finally
+        {
+            await IntegrationDb.DropTableAsync(cs, table);
+        }
+    }
 }

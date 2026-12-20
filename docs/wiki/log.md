@@ -521,3 +521,13 @@ call is marked now; and [powerbi-report-specifications](decisions/powerbi-report
 native stage builds on Ubuntu 24.04, its runtime image's release. The reference page `guide-deployment` no longer says
 the images install `libssl3` on a Debian base. What was built is documented in `concept-authentication-and-identity`,
 `concept-control-plane`, `flow-schedule` and `guide-getting-started`.
+
+## [2026-12-20] ingest | Loads that lost rows without saying so
+
+Sources: a review of a port of the engine that listed settings under which a load loses rows and reports success, each
+reproduced here against the code as it stood, and the fixes as built. Updated
+[ignored-yaml-keys](incidents/ignored-yaml-keys.md): a key the loader reads past is a warning on validate and on every
+run, and why it is not an error. Updated [upsert-and-history](patterns/upsert-and-history.md): a target replaced on each
+run keeps its rows when the source returns none. What each load does now is documented in `flow-ing`,
+`flow-ing-schema-incremental`, `flow-ing-match-keys-threshold`, `flow-incremental`, `flow-load` and
+`concept-upsert-and-change-detection`.

@@ -149,6 +149,21 @@ Two supporting pieces:
 - `BulkTuning.ForBulk` (src/SqlFlow.SqlServer/BulkTuning.cs) raises the connection `PacketSize` to the TDS maximum 32767 when the connection string left it at or below the 8000 default; a pinned custom packet size is preserved.
 - `StreamingDataReader` (src/SqlFlow.Core/Data/StreamingDataReader.cs) adapts any `IAsyncEnumerator<object?[]>` row source into a forward-only `DbDataReader`, so sources of any size stream into SqlBulkCopy at bounded memory; a `null` cell surfaces as `DBNull.Value`.
 
+### Times with and without an offset
+
+A value reaches a date and time column as the source wrote it, whatever the time zone of the machine that runs the load
+(src/SqlFlow.SqlServer/OffsetPreservingDataReader.cs):
+
+| The value | A `datetimeoffset` column | A `datetime2`, `datetime`, `smalldatetime` or `date` column |
+| --- | --- | --- |
+| No offset (`2026-06-01T12:00:00`) | stored at `+00:00` | stored as written |
+| Offset zero (`...Z`, `...+00:00`) | stored as written | stored without the offset |
+| Any other offset (`...+05:00`) | stored as written | the load stops, naming the row, the column and the value |
+
+It is the rule a table-to-table load checks its staged values by, and it decides only where the column is typed: a landing
+column of text (the default for CSV, JSON and XML) holds the characters of the file. A DuckDB `TIMESTAMPTZ` is an instant
+with no offset of its own, so it loads in UTC.
+
 ## Index handling around a load
 
 Two mutually exclusive paths exist, selected by whether the target table existed before the run (src/SqlFlow.Core/Engine/FlowRunner.cs):

@@ -195,7 +195,7 @@ Target refinements:
 target:
   server: dwh
   object: DW.raw.Orders
-  truncateBeforeLoad: false            # true gives full-reload semantics
+  truncateBeforeLoad: false            # true replaces the target on each run; a read of no rows keeps it
   columnStoreIndex: false              # true creates a clustered columnstore on first create
   desiredIndexes: "CREATE INDEX NCI_Orders_Region ON DW.raw.Orders (Region);"
 ```

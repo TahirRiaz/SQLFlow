@@ -1,8 +1,8 @@
 ---
 id: wiki-ignored-yaml-keys
-title: "A misspelled or misplaced YAML key does nothing, and says nothing"
+title: "A misspelled or misplaced YAML key does nothing, and said nothing until it was made a warning"
 type: incident
-summary: "Loaders ignore unmatched properties, so a wrong or misplaced key is dropped in silence; a live production flow sets a retry knob that does not exist."
+summary: "A wrong or misplaced key binds to nothing, so the flow runs without it; a live flow set a knob that does not exist. Validate and every run now warn."
 keywords:
   - ignoreUnmatchedProperties
   - silent
@@ -12,6 +12,7 @@ keywords:
   - truncateBeforeLoad
   - misconfiguration
 sourceRefs:
+  - src/SqlFlow.Yaml/UnreadKeys.cs
   - src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs
   - src/SqlFlow.Core/Acquire/AcquireFlow.cs
 referenceRefs:
@@ -21,14 +22,16 @@ related:
   - wiki-api-resilience
   - wiki-upsert-and-history
   - wiki-census-drift
-updated: 2026-09-09
+updated: 2026-12-20
 ---
 
-# A misspelled or misplaced YAML key does nothing, and says nothing
+# A misspelled or misplaced YAML key does nothing, and said nothing until it was made a warning
 
 **The mechanism.** Every flow loader builds its deserializer with `IgnoreUnmatchedProperties`. A key
-that does not bind to a property is dropped without a warning. There is no error, no log line, and
-no difference in the run summary between a flow that applied your setting and one that never saw it.
+that does not bind to a property is dropped. Until 2026-12-20 there was no error, no log line, and no
+difference in the run summary between a flow that applied your setting and one that never saw it. Since
+then `sqlflow validate` and every run of the flow name the key in a warning
+([loading and error contract](../../reference/flow/overview.md#loading-and-error-contract)).
 
 That is a reasonable choice for forward compatibility, and it has a sharp edge: **YAML that looks
 configured and is not.**
@@ -58,26 +61,19 @@ symptom is a row count that is an exact multiple of what it should be.
 
 Both shapes fail the same way: silently, and in the direction of "the default happened".
 
-## How to catch it
-
-**Diff against the key census, not against memory.** `docs/reference/flow/keys*.json` enumerates
-every bindable key path per flow kind. A key not in the census for that flow kind is either invalid
-or a census gap, and both are worth resolving before shipping. Note that the census can itself be
-behind the code; see [census-drift](../maps/census-drift.md).
-
-**Treat "I set it and nothing changed" as evidence.** The first hypothesis should be that the key
-never bound, not that the setting had no effect.
-
-**Verify a new knob once, in the run it first matters.** A retry delay is observable in the timing
-between attempts in the run log. A truncate is observable in the row count. One deliberate check at
-authoring time costs less than discovering it years later.
-
-## Why this is not simply fixed
+## Why it is a warning and not an error
 
 Making unmatched keys fatal would reject every flow written against a newer schema than the engine
 running it, which is a real constraint in an estate where the pipeline repository and the deployed
-control plane are separately versioned. The productive direction is authoring-time validation against
-the census rather than load-time rejection, which is where the canonical-authoring lints sit.
+control plane are separately versioned. Authoring-time checks (the key census behind the editor and
+`validate_flow`) were the first answer, and they reach only whoever edits with them: a flow already
+deployed kept running without its setting. So the loader compares the document with the model it binds
+to and hands the difference on with the document. The flow runs as it did, and the run that did not do
+what the file asks says so, in its trace and its warning count.
 
-Neither of the two cases above is repaired by this page. They are recorded here so the next person
-who finds a setting that does not take has a name for it.
+**What it still does not see** is a map whose entries the author names: `source.options` of a file flow
+binds as free text, so a misspelled reader option is dropped as before. The options' own reference page
+is the check there.
+
+**Treat "I set it and nothing changed" as evidence.** A warning on the run is the first place to look;
+for a reader option, the first hypothesis is still that the key never bound.

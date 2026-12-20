@@ -90,6 +90,7 @@ internal static class IntegrationDb
             new SqlServerDesiredIndexManager(),
             new SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer(),
             new SqlServerIncrementalProbe(),
+            new SqlFlow.SqlServer.Ingestion.SqlServerUnfinishedLoadStore(),
             new NullStateStore(),
             NullFlowEventSink.Instance,
             new SecretResolver([new EnvSecretProvider()]),

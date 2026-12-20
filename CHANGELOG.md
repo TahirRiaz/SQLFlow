@@ -8,6 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **A target replaced on each run is replaced only by a read that returned rows.** With `target.truncateBeforeLoad`, a
+  read that returns none keeps the rows the target holds and warns, where it emptied the target and reported success;
+  `target.allowEmptySource: true` lets an empty source empty it. The truncate and the load commit together, so a load
+  that fails no longer leaves the target empty
+  ([replacing the target](docs/reference/flow/ing.md#replacing-the-target-on-each-run)).
+- **A key match never acts on an empty source read, whatever its threshold.** `matchKeys.thresholdPercent: 100` in a flow
+  let a read that landed no key mark or delete every row; it is withheld now, as on a run given its own threshold, and
+  `matchKeys.allowEmptySource: true` lets it through. Rows another writer adds while the key match acts are held to the
+  same bounds ([the key match's threshold](docs/reference/flow/ing-match-keys-threshold.md#an-empty-source)).
+- **An incremental load that stops part way is finished by the next run.** A batched load (`load.batchUpsert`) and a file
+  load commit in pieces, and the next run read past the highest value that had arrived, so the rest of what the stopped run
+  read, a half-loaded file included, never loaded and nothing said so. The load now keeps where its read began until it
+  ends, and the next run reads from there
+  ([batched loads](docs/reference/concepts/upsert-and-change-detection.md#batched-upsert-lock-escalation-avoidance),
+  [file loads](docs/reference/flow/incremental.md#a-load-that-stops-part-way)). A batched history closes a version and opens
+  the next in one transaction.
+- **Of several source rows with one key, the latest is loaded,** by the flow's watermark, then the file and line it was
+  landed from, where SQL Server picked one by chance. Rows nothing orders are picked by their content, the same one on
+  every run; and a history compares the row it keeps, where a key staged twice could open a new version on every run over
+  an unchanged source
+  ([several staged rows with one key](docs/reference/concepts/upsert-and-change-detection.md#several-staged-rows-with-one-key)).
+- **A file load never moves a time by the time zone of the machine it runs on.** A time with no offset going into a
+  `datetimeoffset` column is stored at `+00:00`, where it took the node's offset; one at another offset going into a
+  column that keeps none stops the load, where it was moved to the node's local time; and a DuckDB `TIMESTAMPTZ` loads as
+  the instant it is. On a node in UTC only the second differs
+  ([times with and without an offset](docs/reference/flow/load.md#times-with-and-without-an-offset)).
+- **A first load (`initLoad`) reads every row unless the flow sets a bound.** With `fromDate`, `toDate` or `keyMaxValue`
+  unset it left out rows dated more than three years back or after today, and keys below 0 or above 10,000,000, without
+  a word. An unknown `batchBy` and a `batchSize` below 1, which read nothing, are refused
+  ([initLoad](docs/reference/flow/ing-schema-incremental.md#initload-section)).
 - **SQLFlow runs on .NET 10,** the long-term support release, supported to November 2028; .NET 9 left support on
   2026-11-10. Building needs the .NET 10 SDK, the images build on `sdk:10.0` and run on `aspnet:10.0` and
   `runtime:10.0` (Ubuntu 24.04), and a list a catalog query filters by still travels as one parameter, however long
@@ -99,6 +129,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **A key that does nothing says so.** `sqlflow validate` and every run of a flow warn about a key its loader reads past,
+  misspelled or under the wrong section, with its line and what was probably meant, and about `load.skipUpdateExisting`
+  and `load.skipInsertNew` under a history, which ignores them
+  ([loading and error contract](docs/reference/flow/overview.md#loading-and-error-contract)).
+- **A run warns when an incremental source fell below its watermark.** A table recreated with its ids or dates counting
+  from the start again read as one with nothing new, on every run
+  ([a source that fell below the watermark](docs/reference/flow/ing-schema-incremental.md#a-source-that-fell-below-the-watermark)).
 - **Every sign-in and access change is kept in an access audit,** read on Admin > Access audit, at
   `GET /api/v1/access-audit` and with the VS Code extension's Open Access Audit, and removed after
   `ControlPlane:AccessAudit:RetentionDays` (400) ([Access audit](docs/reference/concepts/access-audit.md)).

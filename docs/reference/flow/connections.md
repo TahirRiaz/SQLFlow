@@ -214,7 +214,7 @@ For example, a `postgres` connection used as an ingestion target produces: `<fil
 
 ## Unmatched keys
 
-The YAML loaders use CamelCase naming and ignore properties that do not match the model (YamlDotNet `IgnoreUnmatchedProperties`), so an unknown key inside an endpoint section is silently skipped rather than rejected. A connection map behaves the same way for a different reason: the block binds as a plain dictionary and the loader reads only the `provider` and `connection` keys from it.
+An unknown key inside an endpoint section does not stop the document from loading; `sqlflow validate` and every run of the flow name it in a warning ([loading and error contract](./overview.md#loading-and-error-contract)). A connection map is read differently: the block binds as a plain dictionary and the loader reads only the `provider` and `connection` keys from it, so another key there is not reported.
 
 ## Full example
 

@@ -89,6 +89,44 @@ public sealed class InitLoadIntegrationTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData("M")]
+    [InlineData("K")]
+    public async Task InitLoad_WithNoBoundDeclared_ReadsEveryRow(string unit)
+    {
+        const int flowId = 126;
+        var cs = IntegrationDb.Require();
+        const string src = "_SfInitAll_Src";
+        const string trg = "_SfInitAll_Trg";
+        await Reset(cs, src, trg, flowId, "[Id] bigint NOT NULL, [OrderDate] date NULL");
+        await IntegrationDb.ExecuteAsync(cs, $"""
+            INSERT INTO [dbo].[{src}] ([Id],[OrderDate]) VALUES
+              (-7,'1999-01-01'),(0,DATEADD(day,-5,GETDATE())),(10000000,GETDATE()),(10000001,DATEADD(year,2,GETDATE())),(9000000000,NULL);
+            """);
+
+        try
+        {
+            var flow = new IngestionFlow
+            {
+                FlowId = flowId,
+                Source = new IngestionSource { Server = "sink", Table = new RelationalObject { Database = "db", Schema = "dbo", Name = src } },
+                Target = new IngestionTarget { Server = "sink", Table = new RelationalObject { Database = "db", Schema = "dbo", Name = trg } },
+                Load = new IngestionLoadPolicy { KeyColumns = ["Id"], Threads = 4 },
+                Incremental = new IncrementalPolicy { DateColumn = "OrderDate" },
+                InitLoad = new InitLoadPolicy { Enabled = true, BatchBy = unit, KeyColumn = "Id", BatchSize = unit == "K" ? 5_000_000 : 1 },
+            };
+
+            var result = await RelationalIngestionHarness.BuildRunner().RunAsync(flow);
+            Assert.True(result.Success, result.Error);
+            Assert.Equal(5, result.RowsStaged);
+            Assert.Equal(5, await IntegrationDb.RowCountAsync(cs, trg));
+        }
+        finally
+        {
+            await Cleanup(cs, src, trg, flowId);
+        }
+    }
+
     private static async Task Reset(string cs, string src, string trg, int flowId, string sourceColumns)
     {
         await IntegrationDb.DropTableAsync(cs, src);

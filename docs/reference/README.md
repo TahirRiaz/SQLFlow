@@ -106,7 +106,7 @@ LSP features map directly onto whichever file matches the open document's `flowT
 - **Diagnostics**: flag a `required: true` path missing from the document; flag a value
   outside `enumValues` (case-insensitively, honoring the separator-stripping noted in
   `naming` where it applies); flag a key with no matching census entry as an unknown-key
-  warning, not a hard error, since the deserializer uses `IgnoreUnmatchedProperties`.
+  warning, not a hard error: the loader reads past it, and `sqlflow validate` and every run of the flow say so.
 - **Code actions**: an insert-defaults snippet built from every `default` at the current
   path depth.
 

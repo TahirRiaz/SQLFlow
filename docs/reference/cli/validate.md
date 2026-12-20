@@ -127,6 +127,10 @@ WARN  <file>: connection '<alias>' embeds a credential in the document. Files un
 
 The credential value itself is never echoed, and the warning does not change the exit code: the document still validates and the command still exits 0. The check covers the document-level `connections:` of ingestion, export, stored-procedure, health-check, and source-control documents, plus a file flow's `target.connection`.
 
+### Keys that do nothing
+
+A key the document's loader reads past, and a setting another one leaves without effect, produce a `WARN` line on stderr each, with the line in the file and what was probably meant ([loading and error contract](../flow/overview.md#loading-and-error-contract)). The exit code stays 0: the flow runs, without what the key asked for.
+
 ### Error output and redaction
 
 Every failure prints exactly one line to stderr in the form `ERROR  <message>` and exits 1. The message passes through credential redaction first: any value following a secret-bearing keyword (for example inside a quoted connection string in a parser error) collapses to `[redacted]`. Representative messages:
@@ -185,7 +189,7 @@ OK  'leaky' is valid (source: csv, target: [dbo].[Orders]).
 
 | Exit code | Condition |
 | --- | --- |
-| 0 | The document loaded and validated; one `OK` line printed to stdout. Secret-hygiene warnings do not affect the exit code. |
+| 0 | The document loaded and validated; one `OK` line printed to stdout. Warnings do not affect the exit code. |
 | 1 | No file argument was given (usage printed); the file does not exist; the YAML failed to parse; the document failed kind dispatch or per-kind validation; or the `.sqlflow/env` file failed to apply. One redacted `ERROR` line prints to stderr. |
 
 ## Validating a whole estate
@@ -217,11 +221,12 @@ One request per line on standard input, one answer per line on standard output, 
 ```
 
 - `problems` is empty for a valid document. A problem's `severity` is `error` for what refuses the document and `warning`
-  for what loading warns of without refusing it (a credential written into it).
+  for what loading warns of without refusing it (a credential written into it, a key that does nothing).
 - `message` is the loader's sentence without the document's path it starts with, redacted as every error shown is. When
   the loader names a node it names it by its path (`'export.size' must be at least 1, got 0.`), which an editor
   places on that node's key.
-- `line` and `column` (from 1) are given when the loader knows the place, as it does for a YAML error.
+- `line` and `column` (from 1) are given when the loader knows the place, as it does for a YAML error and a key it reads
+  past. The editor marks such a key itself, and shows the two as one.
 - A request that cannot be read is answered with `error` and no problems, and with id 0 when its id cannot be read
   either.
 

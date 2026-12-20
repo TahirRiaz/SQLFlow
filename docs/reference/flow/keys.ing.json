@@ -4,7 +4,7 @@
   "flowType": "ing",
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 138,
+  "keyCount": 140,
   "sharedBlocks": ["connections", "invokes", "servicePrincipals", "preProcess", "postProcess", "preInvoke", "postInvoke", "sqlModules"],
   "keys": [
     {
@@ -292,7 +292,7 @@
       "path": "initLoad",
       "type": "object",
       "required": false,
-      "default": "{ enabled: false } (FromDate/ToDate/BatchBy/BatchSize/KeyColumn/KeyMaxValue all null; InitLoadPlanner's own fallbacks such as batchBy 'M', batchSize 1, and keyMaxValue 10000000 are applied only when Plan() actually runs, i.e. only once enabled is true)",
+      "default": "{ enabled: false }",
       "description": "Optional one-time chunked-backfill block (legacy InitLoad family). Bound from IngestionYaml.InitLoad and mapped by MapInitLoad (src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:394-411) onto IngestionFlow.InitLoad (InitLoadPolicy). When initLoad.enabled is true, IngestionFlowRunner bypasses IncrementalWindowResolver entirely and instead chunks the source read through InitLoadPlanner.Plan (src/SqlFlow.SqlServer/Ingestion/InitLoadPlanner.cs), streaming each chunk's SELECT into the same canonical staging table an incremental run would use, so every downstream step (schema sync, upsert, match-keys, assertions) is unaffected by which path filled staging.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:26 (model: src/SqlFlow.Core/Ingestion/IngestionFlow.cs:80, src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:218)"
     },
@@ -300,7 +300,7 @@
       "path": "initLoad.batchBy",
       "type": "string",
       "required": false,
-      "default": "'M' (applied by InitLoadPlanner, not the loader: (flow.InitLoad.BatchBy ?? \"M\").Trim().ToUpperInvariant(), InitLoadPlanner.cs:32; the loader itself leaves the field null when blank, YamlIngestionFlowLoader.cs:406)",
+      "default": "'M' (applied by InitLoadPlanner.Unit when blank)",
       "enumValues": [
         "M",
         "D",
@@ -308,17 +308,17 @@
       ],
       "description": "Selects the backfill chunking unit consumed by InitLoadPlanner.Plan (InitLoadPlanner.cs:32,50-91): 'M' chunks by calendar month, snapped to month-end and clamped to the window (ChunkRanges.ByMonth); 'D' chunks by a rolling fixed-width day window (ChunkRanges.ByDay); 'K' chunks by an inclusive integer key range (ChunkRanges.ByKey) using initLoad.keyColumn in place of a date column. The value is trimmed and upper-invariant-cased, then compared as a raw string literally against 'M', 'D', 'K' in a switch statement; it is NOT parsed through the shared NormalizeToken/Enum.TryParse convention used for other enum-like keys in this YAML dialect (for example load.mode, schema.evolve, transform.onConvertError), so there is no '-'/'_' stripping and no synonym matching.",
       "appliesWhen": "initLoad.enabled is true (BatchBy is only read once InitLoadPlanner.Plan runs)",
-      "validation": "An unrecognized value (anything other than 'M'/'D'/'K' after trim+uppercase) is not rejected by the loader or the planner: InitLoadPlanner's switch falls to its default arm and returns an empty segment list, so the run silently stages zero backfill rows with no error or warning, deliberately reproducing legacy behavior (InitLoadPlanner.cs:88-90; pinned by tests/SqlFlow.Core.Tests/InitLoadPlannerTests.cs UnknownUnit_ProducesNoSegments). Separately: 'M' or 'D' requires incremental.dateColumn to be set, else SqlFlowException \"InitLoad by date requires Incremental.DateColumn to be set.\" (InitLoadPlanner.cs:37-40); 'K' requires initLoad.keyColumn, else SqlFlowException \"InitLoad by key requires InitLoad.KeyColumn to be set.\" (InitLoadPlanner.cs:42-45).",
+      "validation": "Any value but M, D or K (trimmed, any case) is refused when the flow loads: \"<source>: 'initLoad.batchBy' must be M (calendar months), D (days) or K (integer key ranges), got '<value>'.\" It would plan no read at all. 'M' or 'D' requires incremental.dateColumn, else SqlFlowException \"InitLoad by date requires Incremental.DateColumn to be set.\"; 'K' requires initLoad.keyColumn, else SqlFlowException \"InitLoad by key requires InitLoad.KeyColumn to be set.\" (InitLoadPlanner.cs).",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:126 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:223)"
     },
     {
       "path": "initLoad.batchSize",
       "type": "int",
       "required": false,
-      "default": "1 (applied by InitLoadPlanner for every batchBy unit via '?? 1', InitLoadPlanner.cs:57,74; the loader leaves the field null when omitted, YamlIngestionFlowLoader.cs:407)",
+      "default": "1",
       "description": "Chunk width in the unit selected by batchBy: for 'M', the number of calendar months per chunk (a value >1 extends the chunk end by AddMonths(size-1) before snapping to that month's last day, ChunkRanges.ByMonth, src/SqlFlow.SqlServer/Ingestion/ChunkRanges.cs:13-28); for 'D', the number of days per rolling chunk (ChunkRanges.ByDay, cs:31-51); for 'K', the number of key values per inclusive [lo,hi] bucket (ChunkRanges.ByKey, cs:55-69).",
       "appliesWhen": "initLoad.enabled is true (BatchSize is only read once InitLoadPlanner.Plan runs)",
-      "validation": "For 'D', a value below 1 throws SqlFlowException \"Day batch size must be at least 1.\" (ChunkRanges.cs:33-36). For 'M', a value of 0 or negative is NOT rejected: ByMonth's chunkSize>1 guard simply skips widening past the starting month, so it behaves exactly like size 1 with no error (ChunkRanges.cs:18). For 'K', a value <= 0 is NOT rejected either: ByKey yields zero key buckets when maxRowsPerBucket <= 0 (ChunkRanges.cs:57-58), so the run silently produces only the trailing '<keyColumn> IS NULL' segment and streams no keyed rows (pinned by tests/SqlFlow.Core.Tests/InitLoadPlannerTests.cs Key_BadBounds_StillAppendsNullSegment).",
+      "validation": "A value below 1 is refused when the flow loads: \"<source>: 'initLoad.batchSize' must be at least 1, got <value>.\"",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:127 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:224)"
     },
     {
@@ -333,8 +333,8 @@
       "path": "initLoad.fromDate",
       "type": "string",
       "required": false,
-      "default": "null; InitLoadPlanner falls back to three years before today for batchBy 'M'/'D' (DateOnly.FromDateTime(DateTime.Today.AddYears(-3)), InitLoadPlanner.cs:55), evaluated fresh on every run; ignored entirely for batchBy 'K'",
-      "description": "Inclusive lower bound of the backfill window, a date string parsed at load time into a DateOnly (YamlDocumentParts.ParseDate). Consumed only by InitLoadPlanner when batchBy is 'M' or 'D': ChunkRanges.ByMonth/ByDay splits [fromDate, toDate] into calendar-month or fixed-size day windows against incremental.dateColumn, and a trailing '<dateColumn> IS NULL' segment is always appended afterward so NULL-dated rows are never dropped (InitLoadPlanner.cs:52-70). Overridden per-run by a backfill trigger's --from parameter, which replaces FromDate on a cloned flow for that run only (IngestionFlowRunner.cs:284-297), leaving the stored document untouched.",
+      "default": "null: no lower bound. The chunks then start three years before today and one more segment reads every earlier row; not read for batchBy 'K'",
+      "description": "Inclusive lower bound of the backfill window, a date string parsed at load time into a DateOnly. Rows dated earlier are left out only when it is set. Consumed by InitLoadPlanner when batchBy is 'M' or 'D': the chunks split [fromDate, toDate] against incremental.dateColumn, an unset bound adds one segment reading everything beyond the chunks on its side, and a trailing '<dateColumn> IS NULL' segment is always appended so NULL-dated rows are never dropped. Overridden per run by a backfill trigger's --from, for that run only.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:124 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:221)",
       "validation": "Unparseable value: FlowValidationException \"<source>: 'initLoad.fromDate' must be a date like 2024-01-31, got '<value>'.\" (YamlDocumentParts.ParseDate, src/SqlFlow.Yaml/YamlDocumentParts.cs:193-203, invoked as ParseDate(y.FromDate, \"initLoad.fromDate\", source) at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:404)."
     },
@@ -351,8 +351,8 @@
       "path": "initLoad.keyMaxValue",
       "type": "int",
       "required": false,
-      "default": "10000000 (InitLoadPlanner.DefaultKeyMaxValue, applied via '?? DefaultKeyMaxValue' when unset, InitLoadPlanner.cs:23,75; the loader leaves the field null when omitted)",
-      "description": "Upper (inclusive) bound of the key range chunked by ChunkRanges.ByKey when batchBy is 'K'; the range's lower bound is always the hardcoded literal 0 (InitLoadPlanner.cs:77), there is no companion keyMinValue key.",
+      "default": "null: no upper bound. The buckets then end at 10000000 (InitLoadPlanner.DefaultKeyMaxValue) and one more segment reads every higher key",
+      "description": "Upper (inclusive) bound of the key range chunked by ChunkRanges.ByKey when batchBy is 'K'. Higher keys are left out only when it is set. The buckets start at 0; keys below 0 have no setting and are always read, in a segment of their own.",
       "appliesWhen": "initLoad.enabled is true and initLoad.batchBy is 'K'",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:129 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:226)"
     },
@@ -360,8 +360,8 @@
       "path": "initLoad.toDate",
       "type": "string",
       "required": false,
-      "default": "null; InitLoadPlanner falls back to today for batchBy 'M'/'D' (DateOnly.FromDateTime(DateTime.Today), InitLoadPlanner.cs:56), evaluated fresh on every run, so a flow left with no toDate keeps extending its window into the present on every re-run; ignored entirely for batchBy 'K'",
-      "description": "Inclusive upper bound of the backfill window; same parsing, consumer, and batchBy scope as fromDate. Overridden per-run by a backfill trigger's --to parameter, but only when a --from override is also supplied (IngestionFlowRunner.cs:290-294); a --to override alone does not re-window the flow.",
+      "default": "null: no upper bound. The chunks then end today and one more segment reads every later row; not read for batchBy 'K'",
+      "description": "Inclusive upper bound of the backfill window; same parsing, consumer and batchBy scope as fromDate. Rows dated later are left out only when it is set. Overridden per run by a backfill trigger's --to, but only when --from is also given.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:125 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:222)",
       "validation": "Unparseable value: FlowValidationException \"<source>: 'initLoad.toDate' must be a date like 2024-01-31, got '<value>'.\" (YamlDocumentParts.ParseDate, invoked as ParseDate(y.ToDate, \"initLoad.toDate\", source) at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:405)."
     },
@@ -379,7 +379,7 @@
       "required": false,
       "default": "false",
       "appliesWhen": "a keyed flow; no effect on a keyless flow",
-      "description": "Applies the keyed upsert through key-windowed batches (the legacy #UpdateKeys/#InsertKeys pattern) instead of one set-based statement per branch, so each DML stays under the lock-escalation threshold, with each window committing and releasing its locks on its own. Consumed as UpsertOptions.BatchToAvoidLockEscalation (IngestionFlowRunner.cs:915), which selects UpsertGenerator's BatchedUpdateScript/BatchedInsertScript, or the dataset-partitioned loop's batched inner loop, instead of the plain UPDATE/INSERT text (UpsertGenerator.cs:201-215,238-252,428-505). It also changes the load's transaction shape at the runner level: IngestionFlowRunner.ApplyLoadAsync is called with 'useTransaction: !flow.Load.BatchUpsertToAvoidLockEscalation' (IngestionFlowRunner.cs:427), so turning this on removes the single enclosing transaction around the whole apply, trading all-or-nothing atomicity for lock friendliness on large deltas. Has no effect on a keyless flow: the insert-all statement is always a single unbatched INSERT regardless of this setting.",
+      "description": "Applies the keyed upsert through key windows of load.batchUpsertRowCount rows instead of one set-based statement per branch, so each DML stays under the lock-escalation threshold and each window commits and releases its locks on its own. The load is then not one transaction: an incremental flow keeps where its read began in [raw].[resume_<schema>_<table>_<flow id>] until the last window has committed, and a run that finds that record reads the same rows again, so a load that stops half way is finished by the next run. A history (versioning.scd2), a per-file replace (load.reloadColumn) and a run that truncates the target (target.truncateBeforeLoad) apply in one transaction whatever this says, and so does a load whose record cannot be written, with a warning.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:76 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:24, as BatchUpsertToAvoidLockEscalation)"
     },
     {
@@ -569,9 +569,18 @@
       "required": false,
       "default": "20",
       "appliesWhen": "load.matchKeysInSourceAndTarget is true",
-      "description": "Skips the tag/delete action (and reports it) when more than this percentage of the target would be affected. MatchKeyGenerator's generated script computes '@Candidates * 100.0 / @Total > {threshold}' and, when breached, sets @Breached and skips the action statement entirely while still reporting @Total/@Candidates (MatchKeyGenerator.cs:146-158). The comparison is only evaluated when the target has at least one row (@Total > 0), so an empty target can never breach. Resurrection (un-tagging a reappeared key) is independent of this threshold and always runs when applicable. A breach is surfaced as a warning-level log line by IngestionFlowRunner.RunMatchKeysAsync, not a run failure (IngestionFlowRunner.cs:729-736).",
+      "description": "Skips the tag/delete action (and reports it) when more than this percentage of the rows the key match weighs would be affected: the target's rows within matchKeys.targetFilter, and when it tags, only those not tagged yet and within the ignore window. A key read that landed no key is withheld whatever this allows, 100 included, unless matchKeys.allowEmptySource is true. The rows are counted before the action and held to the same bound again when another writer added some in between (MatchKeyGenerator.cs). Resurrection (un-tagging a reappeared key) is independent of it. A breach is a run warning, not a failure, and leaves a note on the target.",
       "validation": "\"'<source>': 'matchKeys.thresholdPercent' must be 0 to 100, got <value>.\" (YamlIngestionFlowLoader.cs:306-307, load time). The same range is re-checked defensively at run time by MatchKeyGenerator.Generate: \"ActionThresholdPercent must be 0 to 100, got {value}.\" (MatchKeyGenerator.cs:79), reachable only from a flow assembled outside the YAML loader.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:159 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:134)"
+    },
+    {
+      "path": "matchKeys.allowEmptySource",
+      "type": "bool",
+      "required": false,
+      "default": "false",
+      "appliesWhen": "load.matchKeysInSourceAndTarget is true",
+      "description": "Lets a source whose key read lands no key at all tag or delete the target's rows, as far as matchKeys.thresholdPercent allows. Off, such a read withholds the action whatever the threshold is, because it is more often a broken read than a source that removed everything, and no approval lets it through. Emptying the target also needs thresholdPercent: 100 or an approval.",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs; consumed: src/SqlFlow.SqlServer/Schema/MatchKeyGenerator.cs)"
     },
     {
       "path": "name",
@@ -1003,10 +1012,20 @@
       "type": "bool",
       "required": false,
       "default": "false",
-      "description": "Truncates the target table immediately before staging is applied, for full-reload semantics (legacy 'TruncateTrg' column, IngestionFlow.cs:31 comment). Bound via `targetYaml.TruncateBeforeLoad ?? false` (YamlIngestionFlowLoader.cs:199) onto IngestionTarget.TruncateBeforeLoad. When true, IngestionFlowRunner emits and executes `TRUNCATE TABLE [schema].[table];` (two-part, schema-qualified, since the connection is already scoped to the target database) as run step 6 (IngestionFlowRunner.cs:396-402): after staging is filled and the target schema is evolved (and, on a create, after the canonical indexes and any SCD2 key index are applied), but before the keyed upsert / insert-all apply step. Unlike target.columnStoreIndex, target.identityColumn, and source.dataSetColumn (all consequential only on the run that creates the target), this flag is read and acted on EVERY run: any run with truncateBeforeLoad true wipes the table's rows immediately before every load, not just the first. The TRUNCATE statement carries no `IF OBJECT_ID(...) IS NOT NULL`-style guard, unlike the rest of the engine's DDL/DML in this runner (DropStagingAsync's `DROP TABLE IF EXISTS`, the canonical indexes' `IF NOT EXISTS`, EvolutionDdlGenerator's `IF OBJECT_ID(...) IS NULL`); so if `schema.sync` is off and the target has never been created, this statement fails against a nonexistent table. That failure is still caught by RunAsync's outer handler (IngestionFlowRunner.cs:602), so the run ends gracefully as `IngestionRunResult { Success = false }`, but `Error` carries the raw underlying SqlException text (e.g. an 'Invalid object name' message) rather than a curated SqlFlowException/FlowValidationException message the way most anticipated engine failures are reported. Cross-validated at parse time against SCD2 (see validation): 'versioning.scd2.enabled: true' cannot combine with this flag, because SCD2 appends a new dated version per change and a truncate would erase that whole history.",
+      "description": "Replaces the target on each run (legacy 'TruncateTrg'): the run truncates it and applies staging in one transaction (LoadKind.Truncate, IngestionFlowRunner.ApplyLoadAsync), so a load that fails leaves the rows the target held and a reader never meets it empty or half loaded; load.batchUpsert does not split that load into commits of its own. A read that returned no rows leaves the target as it is and raises the run warning 'target.truncate', unless target.allowEmptySource is true. Two incremental reads that find nothing new are no such case: one bounded by the target's own watermark keeps the rows with no warning, and one bounded by the downstream table's watermark empties the target, a landing table whose rows are downstream already (IngestionFlowRunner.ReplacesTargetAsync). Bound as IngestionTarget.TruncateBeforeLoad.",
       "validation": "`versioning.scd2.enabled: true` combined with `target.truncateBeforeLoad: true` is rejected at parse time: FlowValidationException \"<source>: 'versioning.scd2' cannot be combined with 'target.truncateBeforeLoad'; truncating would erase the dimension history.\" (YamlIngestionFlowLoader.cs:133-137, only reached when versioning.scd2.enabled is true). No other validation on the key itself (a plain YAML bool). Cross-validated the same way against system-versioned history: 'versioning.temporal.enabled: true' (or the 'versioning.temporalHistory: true' shorthand) cannot combine with this flag, because SQL Server does not allow TRUNCATE TABLE on a system-versioned table at all: FlowValidationException \"<source>: 'versioning.temporal' cannot be combined with 'target.truncateBeforeLoad'. ...\", repeated at run time by IngestionFlowRunner.EnsureSupportedFeatures for the non-YAML load paths.",
       "appliesWhen": "Applies on every run where the flag is true, not gated to the run that creates the target, unlike target.columnStoreIndex / target.identityColumn / source.dataSetColumn. On the very same run that creates the target the TRUNCATE is a harmless no-op against the just-created empty table.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:64 (mapped: src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:199, cross-validated: 133-137; model: src/SqlFlow.Core/Ingestion/IngestionFlow.cs:31; consumed: src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs:396-402)"
+    },
+    {
+      "path": "target.allowEmptySource",
+      "type": "bool",
+      "required": false,
+      "default": "false",
+      "description": "Lets a read of the source that returns no rows empty a target replaced on each run (target.truncateBeforeLoad). Off, such a run keeps the rows the target holds and warns, because a source that suddenly holds nothing is more often a broken read than one that emptied. Set it for a source that may really be empty, such as a table of open alarms.",
+      "appliesWhen": "target.truncateBeforeLoad is true",
+      "validation": "Set without target.truncateBeforeLoad: true, it is refused: FlowValidationException \"<source>: 'target.allowEmptySource' applies only with 'target.truncateBeforeLoad: true' ...\" (YamlIngestionFlowLoader.cs).",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (model: src/SqlFlow.Core/Ingestion/IngestionFlow.cs; consumed: src/SqlFlow.SqlServer/Ingestion/IngestionFlowRunner.cs)"
     },
     {
       "path": "transform",

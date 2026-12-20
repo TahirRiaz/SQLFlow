@@ -163,7 +163,7 @@ target:
   truncateBeforeLoad: true   # NOTE: under target:, not load:
 ```
 
-`truncateBeforeLoad` under `load:` binds to nothing and is silently ignored. And a truncate-reload
+`truncateBeforeLoad` under `load:` binds to nothing; validate and the run warn. And a truncate-reload
 flow whose schedule is paused loses whatever was current while it was off, permanently: there is no
 window to re-read.
 

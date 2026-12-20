@@ -77,7 +77,13 @@ Any other value fails fast at parse time with a `FlowValidationException` carryi
 All the loaders build their YamlDotNet deserializer the same way: camelCase naming convention plus `IgnoreUnmatchedProperties`. Two consequences:
 
 - Keys are camelCase in YAML (`preProcess`, `desiredIndexes`, `flowType`).
-- A misspelled key is silently ignored, not rejected. `sourec:` does not error as an unknown key; the document then fails (or misbehaves) as if the key were absent. Run `sqlflow validate` after editing and check that the summary line reflects what you wrote.
+- A key the kind's model has no property for (misspelled, or under the wrong section) does not stop the document from loading, so a flow written for a newer engine still runs on an older one. It does nothing, and says so: `sqlflow validate` and every run of the flow warn, naming the line, the key and what was probably meant (`FlowDocument.Notices`).
+
+```text
+WARN  orders.flow.yaml: line 14, column 3: 'load.truncateBeforeLoad' is not a key this flow reads, so it does nothing. 'target.truncateBeforeLoad' is: move it there if that is what was meant.
+```
+
+On a run it is the trace's first warning (step `run.document`) and counts in the run's `warningCount`. A setting another one leaves without effect is said the same way: `load.skipUpdateExisting` or `load.skipInsertNew` under `versioning.scd2`. Names the author gives (`connections`, `schema.overrides`, a file source's `source.options`) are not checked, so a misspelled reader option is still read past without a word.
 
 The two kinds that are never run, `lin` and `rpt`, are read strictly instead: an unknown key keeps the document from loading, and every problem is reported with its line ([lineage description](./lin.md), [report](./rpt.md)).
 

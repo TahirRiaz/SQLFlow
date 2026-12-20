@@ -188,7 +188,7 @@ A file-date block (`dateColumn`, `overlapDays`, or none of `watermarkColumn`) is
   only widen the read, and the engine still drops every row not strictly past the exact bound.
 - Rows are read in watermark order, then by primary key (`$orderby=versionnumber asc,accountid asc`), on every run that
   declares a watermark, the first included. The bulk load commits batch by batch, so a run that fails part way keeps the
-  lowest watermarks, and the next run resumes exactly after them.
+  lowest watermarks, and with `versionnumber` the next run resumes exactly after them.
 - A bounded read that finds nothing is the steady state: the run succeeds with no rows, reported at the schema step,
   and a landing table is not reset. An unbounded read of an empty table loads nothing, so `truncateLoad` empties the
   target as the source is.
@@ -196,17 +196,18 @@ A file-date block (`dateColumn`, `overlapDays`, or none of `watermarkColumn`) is
 `versionnumber` grows with every change to a row, across the whole environment, so two rows never share one; it is the
 first choice. Microsoft documents it as a read-only 64-bit column on every table but does not document filtering or
 ordering by it; an environment that refuses either fails the run with the service's own message, and `modifiedon` is the
-alternative. `modifiedon` keeps whole seconds, so several rows can share one: when a run fails between two batches of
-rows modified in the same second, the rest of that second is behind the next bound. Set `watermarkOverlap` to a few
-seconds' worth of days (0.0001 is about 9 seconds) to read them again. A transaction that commits after a later change
-was read is behind the bound the same way, for either column, and an overlap covers it too.
+alternative. `modifiedon` keeps whole seconds, so several rows can share one, and a run that fails between two batches of
+rows modified in the same second leaves the rest of that second behind its highest value. The run after it therefore reads
+again what the failed one read, as it does for a file ([a load that stops part way](../incremental.md#a-load-that-stops-part-way)).
+A transaction that commits after a later change was read is behind the bound for either column: set `watermarkOverlap` to
+cover it (for `modifiedon`, in days: 0.0001 is about 9 seconds).
 
 Each incremental run appends the current state of every row that changed, so with `load.mode: append` the target is a
 change log: one row per change read, not one per record. To keep the current state, either reload in full
 (`load.mode: truncateLoad`, no incremental block) or read the newest row per key downstream
 (`ROW_NUMBER() OVER (PARTITION BY accountid ORDER BY versionnumber DESC) = 1`). An `ing` flow keyed on the primary key
-keeps one row per key from what its source holds without regard to which is newest, so let it consolidate each load
-before the next (`load.resetWhenConsolidated`, the default) when it reads this table.
+does that itself when it declares the watermark too (`incremental.columns: [versionnumber]`): of several rows with one key
+it loads [the latest](../../concepts/upsert-and-change-detection.md#several-staged-rows-with-one-key).
 
 ## Deleted rows
 

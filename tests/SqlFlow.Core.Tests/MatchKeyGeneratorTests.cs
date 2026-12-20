@@ -301,14 +301,14 @@ public sealed class MatchKeyGeneratorTests
     }
 
     [Fact]
-    public void Generate_WithholdsAnEmptySourceRead_OnlyWhenAskedTo()
+    public void Generate_WithholdsAnEmptySourceRead_UnlessTheFlowAllowsOne()
     {
-        var held = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100, WithholdWhenSourceEmpty = true });
+        // A threshold of 100 says no share is too large; it does not say an empty read is to be trusted.
+        var held = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100 });
         Assert.Contains("IF @SourceEmpty = 1 AND @Candidates > 0", held, StringComparison.Ordinal);
 
-        // A document's threshold keeps its meaning: 100 lets a full wipe through.
-        var document = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100 });
-        Assert.DoesNotContain("IF @SourceEmpty = 1", document, StringComparison.Ordinal);
+        var allowed = MatchKeyGenerator.Generate(Target, KeyTable, DefaultTagOptions(["OrderId"]) with { ActionThresholdPercent = 100, AllowEmptySource = true });
+        Assert.DoesNotContain("IF @SourceEmpty = 1", allowed, StringComparison.Ordinal);
     }
 
     [Fact]

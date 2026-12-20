@@ -22,7 +22,7 @@ referenceRefs:
 related:
   - wiki-relational-incremental
   - wiki-pattern-catalog
-updated: 2026-09-09
+updated: 2026-12-20
 ---
 
 # Pattern: upserting, keeping history, and not breaking a downstream consumer
@@ -55,10 +55,12 @@ hold a lock over the whole set. Thirteen folders use it.
 `load.mode: append` skips reconciliation entirely, which is right for immutable event streams (all
 138 file-flow documents in the estate use it). `target.truncateBeforeLoad` replaces the table each
 run, which is right for a small current-state dimension where the source is authoritative and
-history is not wanted.
+history is not wanted. A read that returns no rows keeps the table and warns: an empty result from a
+source that always has rows is nearly always a broken read, and replacing the table with it would lose
+the one copy. `target.allowEmptySource: true` is for a source that can really be empty.
 
-`truncateBeforeLoad` goes under `target:`. Put it under `load:` and it is silently ignored, because
-the loader ignores unmatched properties; see [ignored-yaml-keys](../incidents/ignored-yaml-keys.md).
+`truncateBeforeLoad` goes under `target:`. Put it under `load:` and it does nothing but warn, because
+the loader reads past unmatched properties; see [ignored-yaml-keys](../incidents/ignored-yaml-keys.md).
 
 **Truncate-reload plus a paused schedule loses data permanently** when the source only exposes
 current state. There is no window to re-read: whatever was current while the schedule was off is

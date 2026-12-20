@@ -65,16 +65,95 @@ public sealed class InitLoadPlannerTests
 
         var segments = InitLoadPlanner.Plan(flow, Source(), Cols("OrderId", "Amt"));
 
-        Assert.Equal(4, segments.Count);
-        Assert.Equal(" AND ([OrderId] >= 0 AND [OrderId] <= 99999)", segments[0].WhereClause);
-        Assert.Equal(" AND ([OrderId] >= 100000 AND [OrderId] <= 199999)", segments[1].WhereClause);
-        Assert.Equal(" AND ([OrderId] >= 200000 AND [OrderId] <= 250000)", segments[2].WhereClause);
-        Assert.Equal(" AND ([OrderId] IS NULL)", segments[3].WhereClause);
+        // keyMaxValue is declared, so nothing above it is read; no setting bounds the keys below 0, so they always are.
+        Assert.Equal(
+            [
+                " AND ([OrderId] < 0)",
+                " AND ([OrderId] >= 0 AND [OrderId] <= 99999)",
+                " AND ([OrderId] >= 100000 AND [OrderId] <= 199999)",
+                " AND ([OrderId] >= 200000 AND [OrderId] <= 250000)",
+                " AND ([OrderId] IS NULL)",
+            ],
+            segments.Select(s => s.WhereClause));
     }
 
     [Fact]
-    public void UnknownUnit_ProducesNoSegments()
-        => Assert.Empty(InitLoadPlanner.Plan(Flow(new InitLoadPolicy { Enabled = true, BatchBy = "X" }), Source(), Cols("Id")));
+    public void Key_WithNoMaximumDeclared_ReadsEveryKeyAboveTheLastBucketToo()
+    {
+        var flow = Flow(new InitLoadPolicy { Enabled = true, BatchBy = "K", BatchSize = 5_000_000, KeyColumn = "OrderId" });
+
+        Assert.Equal(
+            [
+                " AND ([OrderId] < 0)",
+                " AND ([OrderId] >= 0 AND [OrderId] <= 4999999)",
+                " AND ([OrderId] >= 5000000 AND [OrderId] <= 9999999)",
+                " AND ([OrderId] >= 10000000 AND [OrderId] <= 10000000)",
+                " AND ([OrderId] > 10000000)",
+                " AND ([OrderId] IS NULL)",
+            ],
+            InitLoadPlanner.Plan(flow, Source(), Cols("OrderId")).Select(s => s.WhereClause));
+    }
+
+    // Each case is the declared bounds, and the first and the last segment ahead of the IS NULL one. The chunks meet end to
+    // end, so together they read every row a declared bound does not leave out.
+    [Theory]
+    [InlineData(null, null, true, true)]
+    [InlineData("2024-01-31", null, false, true)]
+    [InlineData("2090-01-31", null, false, true)]
+    [InlineData(null, "2024-01-31", true, false)]
+    [InlineData(null, "1999-12-31", true, false)]
+    [InlineData(null, "2090-12-31", true, false)]
+    [InlineData("2024-01-31", "2024-01-31", false, false)]
+    public void Dates_OnlyADeclaredBoundLeavesRowsOut(string? fromDate, string? toDate, bool readsBefore, bool readsAfter)
+    {
+        foreach (var unit in new[] { "M", "D", null })
+        {
+            var flow = Flow(
+                new InitLoadPolicy { Enabled = true, BatchBy = unit, BatchSize = 30, FromDate = Day(fromDate), ToDate = Day(toDate) },
+                new IncrementalPolicy { DateColumn = "D" });
+            var wheres = InitLoadPlanner.Plan(flow, Source(), Cols("D")).Select(s => s.WhereClause).ToList();
+
+            Assert.Equal(" AND ([D] IS NULL)", wheres[^1]);
+            Assert.Equal(readsBefore, wheres[0].StartsWith(" AND ([D] < '", StringComparison.Ordinal));
+            Assert.Equal(readsAfter, !wheres[^2].Contains('<', StringComparison.Ordinal));
+            var chunks = wheres[..^1].Select(w => System.Text.RegularExpressions.Regex.Matches(w, "'(.{10})'").Select(m => m.Groups[1].Value).ToList()).ToList();
+            foreach (var (chunk, next) in chunks.Zip(chunks.Skip(1)))
+            {
+                Assert.Equal(chunk[^1], next[0]);
+            }
+
+            if (Day(fromDate) is { } from)
+            {
+                Assert.Equal($"{from:yyyy-MM-dd}", chunks[0][0]);
+            }
+
+            if (Day(toDate) is { } to)
+            {
+                Assert.Equal($"{to.AddDays(1):yyyy-MM-dd}", chunks[^1][^1]);
+            }
+        }
+
+        static DateOnly? Day(string? text) => text is null ? null : DateOnly.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public void Dates_FromAfterTo_Throws()
+    {
+        var flow = Flow(
+            new InitLoadPolicy { Enabled = true, FromDate = new DateOnly(2024, 2, 1), ToDate = new DateOnly(2024, 1, 1) },
+            new IncrementalPolicy { DateColumn = "D" });
+        var ex = Assert.Throws<SqlFlowException>(() => InitLoadPlanner.Plan(flow, Source(), Cols("D")));
+        Assert.Contains("initLoad.fromDate 2024-02-01 is after initLoad.toDate 2024-01-01", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("X")]
+    [InlineData("month")]
+    public void UnknownUnit_Throws(string unit)
+    {
+        var ex = Assert.Throws<SqlFlowException>(() => InitLoadPlanner.Plan(Flow(new InitLoadPolicy { Enabled = true, BatchBy = unit }), Source(), Cols("Id")));
+        Assert.Contains($"got '{unit}'", ex.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void DateModeWithoutDateColumn_Throws()
@@ -84,12 +163,17 @@ public sealed class InitLoadPlannerTests
     public void KeyModeWithoutKeyColumn_Throws()
         => Assert.Throws<SqlFlowException>(() => InitLoadPlanner.Plan(Flow(new InitLoadPolicy { Enabled = true, BatchBy = "K", KeyMaxValue = 100 }), Source(), Cols("Id")));
 
-    [Fact]
-    public void Key_BadBounds_StillAppendsNullSegment()
+    [Theory]
+    [InlineData("M")]
+    [InlineData("D")]
+    [InlineData("K")]
+    public void ChunkWidthBelowOne_Throws(string unit)
     {
-        // A non-positive bucket size yields no buckets, but the IS NULL key segment is still emitted (legacy).
-        var flow = Flow(new InitLoadPolicy { Enabled = true, BatchBy = "K", KeyColumn = "OrderId", KeyMaxValue = 100, BatchSize = 0 });
-        var segments = InitLoadPlanner.Plan(flow, Source(), Cols("OrderId"));
-        Assert.Equal(" AND ([OrderId] IS NULL)", Assert.Single(segments).WhereClause);
+        // A width of 0 chunked nothing, so a keyed first load read only the rows without a key and reported success.
+        var flow = Flow(
+            new InitLoadPolicy { Enabled = true, BatchBy = unit, KeyColumn = "OrderId", KeyMaxValue = 100, BatchSize = 0 },
+            new IncrementalPolicy { DateColumn = "D" });
+        var ex = Assert.Throws<SqlFlowException>(() => InitLoadPlanner.Plan(flow, Source(), Cols("OrderId")));
+        Assert.Contains("initLoad.batchSize must be at least 1, got 0", ex.Message, StringComparison.Ordinal);
     }
 }

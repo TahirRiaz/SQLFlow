@@ -38,7 +38,7 @@ INSERT INTO [dbo].[Orders] (...)
 SELECT src.[OrderID], src.[Status], ...
 FROM (
   SELECT [OrderID], [Status], ...,
-         ROW_NUMBER() OVER (PARTITION BY [OrderID] ORDER BY (SELECT NULL)) AS _rn
+         ROW_NUMBER() OVER (PARTITION BY [OrderID] ORDER BY [ModifiedDate] DESC, HASHBYTES(...) DESC) AS _rn
   FROM [raw].[dbo_Orders_279975153]
 ) AS src
 WHERE src._rn = 1
@@ -83,7 +83,15 @@ HASHBYTES('SHA2_256', CONCAT(N'', trg.[Uuid], N'|', CONVERT(nvarchar(40), trg.[S
 
 Columns whose two types agree and render exactly (`int`, `decimal`, the character types, `uniqueidentifier`, `bit`) keep the bare column reference on both sides. Types SqlFlow does not model are left alone. The reconciled columns are logged at debug level as `upsert.plan`.
 
-Staging is collapsed to one row per business key on insert with `ROW_NUMBER() OVER (PARTITION BY <keys>)`, keeping `_rn = 1`. This matters because an incremental read over an append-mode landing source legitimately returns several rows with the same key (the same key landed by more than one file or window); the target enforces one row per key, so the anti-join INSERT must add exactly one or it fails with a duplicate-key violation. Partitioning on the key columns (always comparable) collapses them and carries any non-comparable data column (`xml`, `geography`, `image` and kin) along unpartitioned, so it holds for every staging shape. The SCD2 and dataset-loop inserts use the same collapse.
+### Several staged rows with one key
+
+An incremental read over an append-mode landing source legitimately returns several rows with the same key (landed by more than one file or window), while the target holds one row per key. Every statement of a load, a history's close and insert included, therefore reads staging through one `ROW_NUMBER() OVER (PARTITION BY <keys> ORDER BY ...)` and keeps the first row. **The latest row wins**, by the first of these that tells two rows apart, the highest value first and `NULL` last:
+
+1. `incremental.dateColumn`, then each of `incremental.columns`;
+2. `FileDate_DW`, then `RowNumber_DW`, when the source carries them: the later file, then the later line of one file;
+3. a hash of the columns change detection compares, which says nothing about time but picks the same row on every run, so an unchanged source never rewrites the target.
+
+The order is logged at debug level as `upsert.plan`. When none of the first two applies and duplicates matter, give the flow a watermark column, or remove them in the source view. Partitioning on the key columns carries a column that does not compare (`xml`, `geography`, `image`) along unpartitioned.
 
 ### System-column stamping
 
@@ -116,6 +124,12 @@ The change predicate, when present, is evaluated inside each window exactly as i
 
 The batched apply runs WITHOUT an enclosing transaction by design (`IngestionFlowRunner.ApplyLoadAsync`): each key window commits and releases its locks on its own, trading the single-transaction atomicity of the default apply for lock friendliness on large deltas. The run log announces this: `batched apply: key windows of N row(s), per-window commits (no enclosing transaction)`.
 
+**A batched load that stops half way is finished by the next run.** The windows commit in no order of the watermark, so what a stopped load leaves can hold the highest value of `incremental.columns` without the rows below it, and a read past that value would never meet them. An incremental flow therefore keeps where its read began in a one-row table, `[raw].[resume_<schema>_<table>_<flow id>]`, from before its first window to after its last. The next ordinary run, finding it, reads what the stopped one read beside what is past the target's highest value, and says so in its log and in the run detail's watermark source (`... and the unfinished load of run <id>`). A full load settles it too; a run given a window or a source filter leaves it for the next ordinary run. Where the record cannot be written, the run warns and applies the load in one transaction instead.
+
+Until that next run, the target holds part of the load: a flow reading it on a watermark of its own in between can move past the rows still to come, so keep such a flow behind this one in the lineage, which a failed run blocks.
+
+A history (`versioning.scd2`), a per-file replace and a run that truncates the target always apply in one transaction, batched or not.
+
 A batch size below 1 fails: `BatchRowCount must be at least 1, got N.` (checked only when batching is on).
 
 ## Dataset-partitioned loading (load.dataSetColumn)
@@ -124,7 +138,7 @@ When `load.dataSetColumn` is set, staging is applied to the target one dataset a
 
 The generated script (`UpsertGenerator.GenerateDataSetLoopStatement`) is ONE statement:
 
-1. Staging is collapsed to one row per (dataset, key) via `ROW_NUMBER()` into `#dsstg`.
+1. Staging is collapsed to one row per (dataset, key), the latest, into `#dsstg`.
 2. The distinct dataset values are numbered in ascending order into `#DataSets`.
 3. A `WHILE` loop walks the datasets by number; a NULL dataset value matches via `(src.[col] = ds._ds OR (src.[col] IS NULL AND ds._ds IS NULL))`.
 4. Per-branch counts accumulate in `#InsertUpdates`; the script's final `SELECT` reports the totals as a single result-set row with `Inserts` and `Updates` columns (`UpsertStatement.CountFromResultSet`, kind `Combined`).

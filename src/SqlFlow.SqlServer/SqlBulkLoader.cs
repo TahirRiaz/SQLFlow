@@ -24,7 +24,11 @@ public sealed class SqlBulkLoader : IBulkLoader
         }
 
         var targetColumns = await ReadTargetColumnsAsync(connection, target, ct).ConfigureAwait(false);
-        var destinations = MapColumns(sourceColumns, targetColumns, target.QualifiedName);
+        var destinations = MapColumns(sourceColumns, targetColumns.Select(c => c.Name).ToList(), target.QualifiedName);
+
+        // The engine owns the reader it handed over and disposes it: the wrapper only stands in for it during the copy.
+        var rows = OffsetPreservingDataReader.Wrap(
+            data, destinations, targetColumns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal), target.QualifiedName);
 
         var options = load.TableLock ? SqlBulkCopyOptions.TableLock : SqlBulkCopyOptions.Default;
         using var bulk = new SqlBulkCopy(connection, options, externalTransaction: null)
@@ -40,7 +44,7 @@ public sealed class SqlBulkLoader : IBulkLoader
             bulk.ColumnMappings.Add(i, destinations[i]);
         }
 
-        await bulk.WriteToServerAsync(data, ct).ConfigureAwait(false);
+        await bulk.WriteToServerAsync(rows, ct).ConfigureAwait(false);
         return bulk.RowsCopied64;
     }
 
@@ -110,21 +114,22 @@ public sealed class SqlBulkLoader : IBulkLoader
             + $"({string.Join(", ", candidates.Select(c => $"'{c}'"))}) and none exactly, so the load cannot tell which one it fills."),
     };
 
-    /// <summary>The target table's column names, as the table spells them, in column order.</summary>
-    private static async Task<IReadOnlyList<string>> ReadTargetColumnsAsync(SqlConnection connection, TargetSpec target, CancellationToken ct)
+    /// <summary>The target table's column names, as the table spells them, and their types, in column order.</summary>
+    private static async Task<IReadOnlyList<(string Name, string Type)>> ReadTargetColumnsAsync(SqlConnection connection, TargetSpec target, CancellationToken ct)
     {
-        const string sql = "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(@table) ORDER BY column_id;";
+        const string sql = "SELECT name, TYPE_NAME(system_type_id) FROM sys.columns WHERE object_id = OBJECT_ID(@table) ORDER BY column_id;";
 
         // A catalog read queues behind uncommitted DDL on the table, as the schema step's read does; the server
         // bounds the wait, never a client clock.
         await using var command = new SqlCommand(sql, connection) { CommandTimeout = 0 };
         command.Parameters.AddWithValue("@table", target.QualifiedName);
 
-        var columns = new List<string>();
+        var columns = new List<(string Name, string Type)>();
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            columns.Add(reader.GetString(0));
+            // A CLR type has no system type name of its own.
+            columns.Add((reader.GetString(0), await reader.IsDBNullAsync(1, ct).ConfigureAwait(false) ? string.Empty : reader.GetString(1)));
         }
 
         return columns;

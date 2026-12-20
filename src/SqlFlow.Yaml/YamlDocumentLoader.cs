@@ -33,6 +33,13 @@ public abstract record FlowDocument
     /// way whatever the kind. Left out of the serialized definition: the flow model carries the same list.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public virtual IReadOnlyList<Core.SqlModules.SqlModuleFile> SqlModules => [];
+
+    /// <summary>What the document says that the flow will not do, a sentence each: a key its loader reads past (misspelled,
+    /// or under the wrong section), and a setting another one leaves without effect. The document is valid and runs;
+    /// <c>validate</c> and every run show these as warnings. Left out of the serialized definition, which holds what the flow
+    /// does. A kind whose reader refuses such a key has none.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> Notices { get; init; } = [];
 }
 
 /// <summary>A file-source flow document (no <c>flowType</c> key, the original document shape).</summary>
@@ -579,7 +586,54 @@ public sealed class YamlDocumentLoader
         return Parse(File.ReadAllText(path), path);
     }
 
+    /// <summary>The model each built-in kind's loader deserializes into, for the check of the keys it reads past. The two
+    /// kinds whose readers are strict, a lineage description and a report, refuse such a key themselves.</summary>
+    private static readonly Dictionary<string, Type> Models = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["file"] = typeof(FlowYaml),
+        ["ing"] = typeof(IngestionYaml),
+        ["exp"] = typeof(ExportYaml),
+        ["sp"] = typeof(StoredProcedureYaml),
+        ["inv"] = typeof(InvokeDocumentYaml),
+        ["hc"] = typeof(HealthCheckYaml),
+        ["scm"] = YamlSourceControlFlowLoader.Model,
+        ["sch"] = YamlSchemaRegistrationFlowLoader.Model,
+        ["batch"] = YamlBatchFlowLoader.Model,
+        ["api"] = typeof(AcquireDocumentYaml),
+        ["cpy"] = typeof(CopyDocumentYaml),
+        ["sftp"] = typeof(SftpDocumentYaml),
+        ["cal"] = typeof(CalendarYaml),
+        ["trl"] = typeof(TranslateYaml),
+    };
+
+    /// <summary>Reads a flow document, with what it says that the flow will not do (<see cref="FlowDocument.Notices"/>).</summary>
     public FlowDocument Parse(string yaml, string source = "<inline>")
+    {
+        var document = ParseDocument(yaml, source);
+        var kind = document switch
+        {
+            RegisteredFlowDocument registered => registered.Kind,
+            FileFlowDocument => "file",
+            _ => Probe(yaml, source)?.FlowType?.Trim() ?? "file",
+        };
+        var notices = new List<string>();
+        if (Models.TryGetValue(kind, out var model))
+        {
+            notices.AddRange(UnreadKeys.Describe(yaml, kind, model, typeof(InlineScheduleYaml)));
+        }
+
+        if (document is IngestionFlowDocument { Document.Flow: { Versioning.Scd2.Enabled: true, Load: var load } })
+        {
+            var skips = new[] { load.SkipUpdateExisting ? "load.skipUpdateExisting" : null, load.SkipInsertNew ? "load.skipInsertNew" : null };
+            notices.AddRange(skips.OfType<string>().Select(skip =>
+                $"'{skip}' does nothing under 'versioning.scd2': a history always closes the version that changed and opens the next, and opens one " +
+                "for each new key. Remove it, or turn the history off."));
+        }
+
+        return notices.Count == 0 ? document : document with { Notices = notices };
+    }
+
+    private FlowDocument ParseDocument(string yaml, string source)
     {
         var probe = Probe(yaml, source);
         var flowType = probe?.FlowType?.Trim();

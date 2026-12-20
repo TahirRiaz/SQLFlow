@@ -133,6 +133,11 @@ public sealed record MatchKeyPolicy
     /// (legacy ActionThresholdPercent, default 20; legacy carried it but never enforced it).</summary>
     public int ActionThresholdPercent { get; init; } = 20;
 
+    /// <summary>Let a source whose key read lands no key mark or delete the target's rows, as far as the threshold allows.
+    /// Off, such a read withholds the action whatever the threshold is, 100 included: it is more often a broken read than
+    /// a source that removed everything.</summary>
+    public bool AllowEmptySource { get; init; }
+
     /// <summary>Tag only rows whose <see cref="DateColumn"/> is within this many months; older rows are left
     /// alone (legacy IgnoreDeletedRowsAfter, Tag mode only). Null applies the tag regardless of age.</summary>
     public int? IgnoreDeletedRowsAfterMonths { get; init; }

@@ -117,7 +117,7 @@ public sealed class IngestionFlowRunner
     public const string StagingSchemaName = StagingConventions.SchemaName;
 
     // SQL Server's identifier length cap (sysname), which the composed work-table name must respect.
-    private const int MaxIdentifierLength = 128;
+    private static readonly SqlServerUnfinishedLoadStore UnfinishedLoads = new();
 
     private static readonly IReadOnlySet<string> NoKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -185,12 +185,7 @@ public sealed class IngestionFlowRunner
         var runId = options.RunId ?? Guid.NewGuid();
         var startUtc = DateTime.UtcNow;
         var runToken = runId.ToString("N", CultureInfo.InvariantCulture)[..8];
-        var staging = new RelationalObject
-        {
-            Database = flow.Target.Table.Database,
-            Schema = StagingSchemaName,
-            Name = CanonicalWorkTableName(prefix: null, flow),
-        };
+        var staging = WorkTable(prefix: null, flow);
         var applyOptions = new SchemaApplyOptions();
 
         // An assertions-only run (RunParameters.AssertionsOnly) evaluates the flow's declared assertions against
@@ -406,6 +401,14 @@ public sealed class IngestionFlowRunner
                 Dbg("work.lease", $"work tables {workTables.WorkTable} leased");
             }
 
+            // 2d. The record an earlier run left when its load, committing in pieces, stopped part way. Only an incremental
+            //     read needs it: any other reads everything again. Read under the lease, so it is never the record of a load
+            //     still under way.
+            var resumeTable = WorkTable(UnfinishedLoad.TablePrefix, flow);
+            var unfinished = flow.Incremental.IsIncremental
+                ? await UnfinishedLoads.ReadAsync(targetConnectionString, resumeTable, ct).ConfigureAwait(false)
+                : null;
+
             // 3. Rebuild the flow's canonical staging table (data columns only). The raw schema is ensured
             //    first (it also hosts the match-key table below), then the previous incarnation is dropped so
             //    the create always yields a fresh table carrying THIS run's exact source shape: a kept or
@@ -450,7 +453,12 @@ public sealed class IngestionFlowRunner
                     Info("source.initload", $"init-load window overridden by run parameters: {options.Parameters.Describe()}");
                 }
 
-                window = new IncrementalWindow { SourceWhere = string.Empty, RunFullLoad = true };
+                window = new IncrementalWindow
+                {
+                    SourceWhere = string.Empty,
+                    RunFullLoad = true,
+                    Bound = InitLoadPlanner.DeclaredRange(initFlow, sourceDialect),
+                };
                 var segments = InitLoadPlanner.Plan(initFlow, initFlow.Source.Table, projections, sourceDialect);
                 sourceSelect = segments.Count > 0 ? segments[0].Sql : null;
                 Info("source.initload", $"init-load backfill: {segments.Count} segment(s), {Math.Max(1, flow.Load.Threads ?? 1)} concurrent");
@@ -463,7 +471,12 @@ public sealed class IngestionFlowRunner
             }
             else
             {
-                window = await incremental.ResolveAsync(flow, resolvedSource, targetConnectionString, sourceColumns, sourceDialect, options.Parameters, options.WatermarkSourceTable, ct).ConfigureAwait(false);
+                window = await incremental.ResolveAsync(flow, resolvedSource, targetConnectionString, sourceColumns, sourceDialect, options.Parameters, options.WatermarkSourceTable, unfinished, ct).ConfigureAwait(false);
+                if (window.Resumes && unfinished is not null)
+                {
+                    Info("incremental.window", $"{unfinished.Describe()}, so this run reads again what that run read, not only what is past the target's highest value");
+                }
+
                 if (!options.Parameters.IsDefault)
                 {
                     Info("incremental.window", $"run parameters applied: {options.Parameters.Describe()}");
@@ -485,6 +498,11 @@ public sealed class IngestionFlowRunner
             }
 
             Info("stage.copy", $"{rowsStaged} row(s) staged");
+            if (rowsStaged == 0
+                && await incremental.DescribeSourceBehindAsync(flow, window, resolvedSource, sourceDialect, ct).ConfigureAwait(false) is { } sourceBehind)
+            {
+                Warn("incremental.window", sourceBehind);
+            }
 
             // 4.5. Staging stays a HEAP for the plain set-based apply (one hash join reads it once; index
             //      maintenance would cost more than it buys). Only dataset processing indexes it: the ordered
@@ -654,14 +672,10 @@ public sealed class IngestionFlowRunner
             //      now, before any data moves.
             await DeployModulesAsync(sqlModules.Where(m => m.BindsAtCreate).ToList()).ConfigureAwait(false);
 
-            // 6. Optional full-reload truncate.
-            if (flow.Target.TruncateBeforeLoad)
-            {
-                var truncateSql = $"TRUNCATE TABLE {SchemaQualified(flow.Target.Table)};";
-                Info("target.truncate", $"target {flow.Target.Table.QualifiedName} truncated before load");
-                Trace("target.truncate", truncateSql);
-                await ExecuteAsync(targetConnectionString, truncateSql, ct).ConfigureAwait(false);
-            }
+            // 6. Optional full-reload truncate, decided here and run as the first statement of the load's transaction
+            //    (step 7), so a load that fails leaves the target holding what it held.
+            var truncateTarget = flow.Target.TruncateBeforeLoad
+                && await ReplacesTargetAsync(flow, window, rowsStaged, targetConnectionString, Info, Warn, ct).ConfigureAwait(false);
 
             // 7. Apply staging to the target: the keyed two-step upsert (anti-join safe), or a blind
             //    insert-all for a keyless flow. The default runs in one transaction; the batched
@@ -693,6 +707,11 @@ public sealed class IngestionFlowRunner
             }
 
             var loadStatements = BuildLoadStatements(flow, staging, dataColumnNames, stagingColumns, nameMap, targetColumnTypes, events);
+            if (truncateTarget)
+            {
+                loadStatements = [new LoadStatement(LoadKind.Truncate, $"TRUNCATE TABLE {SchemaQualified(flow.Target.Table)};"), .. loadStatements];
+            }
+
             foreach (var statement in loadStatements)
             {
                 Trace(statement.Kind switch
@@ -701,6 +720,7 @@ public sealed class IngestionFlowRunner
                     LoadKind.Insert => "upsert.insert",
                     LoadKind.UpsertLoop => "upsert.dataset-loop",
                     LoadKind.Purge => "upsert.purge",
+                    LoadKind.Truncate => "target.truncate",
                     _ => "upsert.insert-all",
                 }, statement.Sql);
             }
@@ -714,10 +734,65 @@ public sealed class IngestionFlowRunner
             });
             // Per-file replace always runs in one transaction so the purge and the insert are atomic (old rows
             // gone and new rows in, or neither); it never uses the per-window-commit batched apply.
+            // So does a replace of the whole target: the truncate holds the table until the commit, so there are no
+            // row locks for the batching to keep from escalating, and a reader never meets the table empty or half loaded.
+            // And so does a history (its statements are not windowed, so nothing is gained by letting a version close in one
+            // commit and its successor open in another), and a keyless append, one statement whatever the batching.
             var reloadReplace = !string.IsNullOrWhiteSpace(flow.Load.ReloadColumn);
+            var commitsInPieces = flow.Load.BatchUpsertToAvoidLockEscalation
+                && !reloadReplace && !truncateTarget && !flow.Versioning.Scd2.Enabled && EffectiveKeyColumns(flow).Count > 0;
+
+            // 7.0. A load that commits in pieces keeps where its read began until its last commit: stopped half way, it leaves a
+            //      target whose highest value says nothing about the rows below it that never arrived.
+            var kept = false;
+            if (commitsInPieces && flow.Incremental.IsIncremental && rowsStaged > 0)
+            {
+                var underWay = new UnfinishedLoad
+                {
+                    RunId = runId,
+                    AtUtc = DateTime.UtcNow,
+                    Columns = IncrementalWindowResolver.MarkColumns(flow),
+                    Bound = IncrementalWindowResolver.BoundToKeep(flow, window, unfinished),
+                };
+                try
+                {
+                    await UnfinishedLoads.WriteAsync(targetConnectionString, resumeTable, underWay, ct).ConfigureAwait(false);
+                    kept = true;
+                    Dbg("upsert.apply", $"where this load began is kept in {SchemaQualified(resumeTable)} until it ends");
+                }
+                catch (SqlException ex)
+                {
+                    // Without the record the pieces are not safe to commit, so the load commits as one.
+                    commitsInPieces = false;
+                    Warn("upsert.apply",
+                        $"where this load began could not be kept in {SchemaQualified(resumeTable)} ({SecretHygiene.RedactedMessage(ex)}), so it is applied in one " +
+                        "transaction, not in batches: stopped half way, batches would leave rows the next incremental run never reads. Grant the flow's " +
+                        $"target login CREATE TABLE in schema [{StagingSchemaName}], or set load.batchUpsert: false.");
+                }
+            }
+
             var (rowsInserted, rowsUpdated, rowsPurged) = await ApplyLoadAsync(
-                targetConnectionString, loadStatements,
-                useTransaction: reloadReplace || !flow.Load.BatchUpsertToAvoidLockEscalation, ct).ConfigureAwait(false);
+                targetConnectionString, loadStatements, useTransaction: !commitsInPieces, ct).ConfigureAwait(false);
+
+            // The load is whole. A run that read what the unfinished one did leaves nothing to read again; one that read its
+            // own slice (a window, a filter) puts the earlier record back for the next ordinary run.
+            if (unfinished is null || IncrementalWindowResolver.Covers(flow, window, unfinished))
+            {
+                if (kept || unfinished is not null)
+                {
+                    await UnfinishedLoads.ClearAsync(targetConnectionString, resumeTable, ct).ConfigureAwait(false);
+                }
+            }
+            else if (kept)
+            {
+                await UnfinishedLoads.WriteAsync(targetConnectionString, resumeTable, unfinished, ct).ConfigureAwait(false);
+            }
+
+            if (truncateTarget)
+            {
+                Info("target.truncate", $"target {flow.Target.Table.QualifiedName} truncated and loaded in one transaction");
+            }
+
             Info("upsert.apply", reloadReplace
                 ? $"per-file replace on [{flow.Load.ReloadColumn}]: {rowsPurged} purged, {rowsInserted} inserted"
                 : $"{rowsInserted} inserted, {rowsUpdated} updated");
@@ -732,7 +807,7 @@ public sealed class IngestionFlowRunner
                     TypeChangeTiming.AfterLoad, typePolicy, retypeOptions, Trace, ct).ConfigureAwait(false));
             }
 
-            var insertCmd = loadStatements.FirstOrDefault(s => s.Kind is not LoadKind.Update and not LoadKind.Purge)?.Sql;
+            var insertCmd = loadStatements.FirstOrDefault(s => s.Kind is not LoadKind.Update and not LoadKind.Purge and not LoadKind.Truncate)?.Sql;
             var updateCmd = loadStatements.FirstOrDefault(s => s.Kind == LoadKind.Update)?.Sql;
 
             // 7a. PostProcessOnTarget: raw T-SQL on the target, after the load commits, outside the load
@@ -771,12 +846,7 @@ public sealed class IngestionFlowRunner
             MatchKeyOutcome? matchKeys = null;
             if (flow.Load.MatchKeysInSourceAndTarget)
             {
-                matchKeyTable = new RelationalObject
-                {
-                    Database = flow.Target.Table.Database,
-                    Schema = StagingSchemaName,
-                    Name = CanonicalWorkTableName("mkey", flow),
-                };
+                matchKeyTable = WorkTable("mkey", flow);
                 matchKeys = await RunMatchKeysAsync(
                     flow, options, runId, resolvedSource, targetConnectionString, matchKeyTable, nameMap, projections, sourceDialect,
                     new MatchKeyLog(Info, Dbg, Warn, Trace), ct).ConfigureAwait(false);
@@ -1357,7 +1427,7 @@ public sealed class IngestionFlowRunner
             Action = policy.Action,
             ActionThresholdPercent = threshold,
             ActionThresholdRows = runRows,
-            WithholdWhenSourceEmpty = fromRun,
+            AllowEmptySource = policy.AllowEmptySource,
             IgnoreDeletedRowsAfterMonths = policy.IgnoreDeletedRowsAfterMonths,
             DateColumn = windowDateColumn,
             TargetFilter = policy.TargetFilter,
@@ -1369,11 +1439,11 @@ public sealed class IngestionFlowRunner
 
         var counters = await ExecuteMatchKeyScriptAsync(targetConnectionString, script, ct).ConfigureAwait(false);
         var action = policy.Action == MatchKeyAction.Delete ? "delete" : "tag";
-        // A run given its own threshold that read no source key was held by the empty read, whatever the share; any other
-        // withheld action was held by the threshold (its share, or its bound on rows).
+        // A run that read no source key was held by the empty read, whatever the share; any other withheld action was held by
+        // the threshold (its share, or its bound on rows).
         var withheld = !counters.ThresholdBreached
             ? null
-            : fromRun && counters.SourceEmpty
+            : counters.SourceEmpty && !policy.AllowEmptySource
                 ? MatchKeyWithheldReasons.EmptySource
                 : MatchKeyWithheldReasons.Threshold;
         var outcome = new MatchKeyOutcome
@@ -1397,12 +1467,12 @@ public sealed class IngestionFlowRunner
         {
             var whose = runThreshold is null ? "the" : "this run's own";
             var why = withheld == MatchKeyWithheldReasons.EmptySource
-                ? "the source's key read landed no key, which a run's own threshold never lets through: it is more often a broken read than a source that removed everything"
+                ? "the source's key read landed no key, which no threshold lets through: it is more often a broken read than a source that removed everything"
                 : runRows is { } allowed && counters.CandidateRows > allowed
                     ? string.Create(CultureInfo.InvariantCulture, $"above the {allowed} row(s) this run allowed")
                     : string.Create(CultureInfo.InvariantCulture, $"above {whose} {threshold}% threshold");
             var remedy = withheld == MatchKeyWithheldReasons.EmptySource
-                ? "check the source's read, then run again"
+                ? "check the source's read, then run again; if the source may be empty, set matchKeys.allowEmptySource: true"
                 : runRows is not null
                     ? "the source has lost more since the rows this run was allowed were counted: check the source's read, then approve this run's count (Approve, on its page)"
                     : "if the source did lose them, approve them on this run's page (Approve), which runs the flow again letting through exactly these rows; or raise matchKeys.thresholdPercent";
@@ -1640,6 +1710,47 @@ public sealed class IngestionFlowRunner
         }
     }
 
+    /// <summary>
+    /// Whether a run of a flow that replaces its target (<see cref="IngestionTarget.TruncateBeforeLoad"/>) empties it before
+    /// the load. A run that staged rows does. One that staged none keeps what the target holds, and warns: replacing a table
+    /// with nothing is more often a broken read than a source that emptied. Two cases are no fault of the read. A read past
+    /// the target's own watermark that found nothing new keeps the rows too, without a warning: emptying the target would
+    /// also take the watermark away. A read past a downstream table's watermark empties it: that target is a landing table,
+    /// which holds what one run read, and the rows it held are downstream already.
+    /// </summary>
+    private static async Task<bool> ReplacesTargetAsync(
+        IngestionFlow flow, IncrementalWindow window, long rowsStaged, string targetConnectionString,
+        Action<string, string> info, Action<string, string> warn, CancellationToken ct)
+    {
+        if (rowsStaged > 0 || flow.Target.AllowEmptySource || window.Anchor == WatermarkAnchor.Downstream)
+        {
+            return true;
+        }
+
+        var target = flow.Target.Table.QualifiedName;
+        if (window.Anchor == WatermarkAnchor.Target)
+        {
+            info("target.truncate", $"the source holds nothing past the target's own watermark, so {target} keeps the rows it holds");
+            return false;
+        }
+
+        await using var connection = new SqlConnection(targetConnectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = new SqlCommand(
+            $"SELECT CASE WHEN EXISTS (SELECT 1 FROM {SchemaQualified(flow.Target.Table)}) THEN 1 ELSE 0 END;", connection) { CommandTimeout = 0 };
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+        {
+            info("target.truncate", $"the source returned no rows and {target} holds none, so there is nothing to replace");
+            return false;
+        }
+
+        warn("target.truncate",
+            $"the source returned no rows, so {target} was NOT truncated and keeps the rows it holds: a source that suddenly " +
+            "holds nothing is more often a broken read than one that emptied. Check the source and source.filter; if the " +
+            "source may be empty, set target.allowEmptySource: true, and such a run empties the target.");
+        return false;
+    }
+
     private static IReadOnlyList<LoadStatement> BuildLoadStatements(
         IngestionFlow flow,
         RelationalObject staging,
@@ -1653,6 +1764,15 @@ public sealed class IngestionFlowRunner
         // batch. It supersedes the keyed upsert (nothing to update after the purge) and works with or without
         // key columns, so it is resolved before the keyless insert-all path below. The reload column is declared
         // with the SOURCE name; map it to the target name the same way the dataset column is.
+        var (excludeFromChecksum, checksumColumnTypes) = ChecksumRules(flow, stagingColumns, nameMap, targetColumnTypes);
+        var latestFirst = LatestFirstColumns(flow, stagingColumns, nameMap);
+        if (EffectiveKeyColumns(flow).Count > 0)
+        {
+            events.Log(RunLogLevel.Debug, "upsert.plan", latestFirst.Count > 0
+                ? $"of staged rows that share a key, the one with the highest {string.Join(", then ", latestFirst)} is applied"
+                : "no column says which of two staged rows that share a key is the later, so the same one is picked on each run by their content");
+        }
+
         if (!string.IsNullOrWhiteSpace(flow.Load.ReloadColumn))
         {
             var reloadColumn = MapNameOrNull(nameMap, flow.Load.ReloadColumn!) ?? flow.Load.ReloadColumn!;
@@ -1667,6 +1787,9 @@ public sealed class IngestionFlowRunner
                 UpdatedDateColumn = flow.SystemColumns.UpdatedDate ? "UpdatedDate_DW" : null,
                 RowStatusColumn = flow.SystemColumns.RowStatus ? "RowStatus_DW" : null,
                 HashAlgorithm = string.IsNullOrWhiteSpace(flow.Change.HashType) ? HashKey.DefaultAlgorithm : flow.Change.HashType!,
+                LatestFirstColumns = latestFirst,
+                ExcludeFromChecksum = excludeFromChecksum,
+                ChecksumColumnTypes = checksumColumnTypes,
             })
             .Select(ToLoadStatement)
             .ToList();
@@ -1677,51 +1800,6 @@ public sealed class IngestionFlowRunner
             // Keyless flow: there is no key to match on, so append every staged row (the legacy keyless
             // insert-all). A keyless flow is append-only by nature, exactly as legacy.
             return [new LoadStatement(LoadKind.InsertAll, BuildInsertAll(flow.Target.Table, staging, dataColumnNames, flow.SystemColumns))];
-        }
-
-        // Change-detection exclusions: the flow's declared IgnoreColumnsInHash (source names mapped to target
-        // names) plus every column whose type cannot be concatenated into the checksum. Excluded columns are
-        // still copied by the upsert; they just do not count as "changed".
-        var excludeFromChecksum = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ignored in flow.Change.IgnoreColumnsInHash)
-        {
-            if (MapNameOrNull(nameMap, ignored) is { } mapped)
-            {
-                excludeFromChecksum.Add(mapped);
-            }
-        }
-
-        // How each checksummed column is stored on both sides, so change detection can compare the value the
-        // target holds instead of two renderings of it.
-        var checksumColumnTypes = new Dictionary<string, ChecksumColumnType>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var column in stagingColumns)
-        {
-            // SqlFlow-generated columns (file provenance, audit stamps, the surrogate-key hashes, and the SCD2
-            // period columns) are rewritten on every load - a fresh FileName_DW, FileDate_DW, RowNumber_DW, and
-            // so on - so hashing them would make every matched row look changed and force a no-op UPDATE each
-            // run, needlessly dirtying pages and bloating differential and transaction-log backups. Exclude
-            // them, and any column whose type cannot be concatenated into the checksum, exactly as the legacy
-            // engine's IgnoreChecksumColumns / InvalidChecksumDataTypes rules did. The target's type disqualifies
-            // a column just as the staging type does: CONCAT reads BOTH sides, so a target column stored as text
-            // or xml cannot be hashed even when staging carries it as nvarchar.
-            targetColumnTypes.TryGetValue(column.Name, out var targetType);
-            if (IsSqlFlowSystemColumn(column.Name)
-                || NonChecksumTypes.Contains(column.DataType.BaseType)
-                || (targetType is not null && NonChecksumTypes.Contains(targetType.BaseType)))
-            {
-                excludeFromChecksum.Add(column.Name);
-                continue;
-            }
-
-            // Both sides' types drive the comparison: the staged value is converted to the target's type when
-            // the two differ (the pre-created target of a migrated source stores nchar(36) as uniqueidentifier,
-            // datetime2 as datetime), and a lossy family is rendered with an explicit style. Types SqlFlow does
-            // not model (CLR/UDT and friends) are left alone: CONVERT cannot express them.
-            if (targetType is not null && targetType.Family != SqlTypeFamily.Other)
-            {
-                checksumColumnTypes[column.Name] = new ChecksumColumnType { Staging = column.DataType, Target = targetType };
-            }
         }
 
         if (excludeFromChecksum.Count > 0)
@@ -1765,6 +1843,7 @@ public sealed class IngestionFlowRunner
             RowStatusColumn = flow.SystemColumns.RowStatus ? "RowStatus_DW" : null,
             ExcludeFromChecksum = excludeFromChecksum,
             ChecksumColumnTypes = checksumColumnTypes,
+            LatestFirstColumns = latestFirst,
             BatchToAvoidLockEscalation = flow.Load.BatchUpsertToAvoidLockEscalation,
             BatchRowCount = flow.Load.BatchUpsertRowCount,
             Scd2Enabled = scd2.Enabled,
@@ -1780,6 +1859,88 @@ public sealed class IngestionFlowRunner
         .Select(ToLoadStatement)
         .ToList();
     }
+
+    /// <summary>
+    /// The columns left out of change detection, and how each of the others is stored on both sides, so change detection can
+    /// compare the value the target holds instead of two renderings of it. Left out are the flow's declared
+    /// IgnoreColumnsInHash (source names mapped to target names) and every column whose type cannot be concatenated into the
+    /// checksum. They are still copied by the upsert; they just do not count as "changed".
+    /// </summary>
+    private static (HashSet<string> Excluded, Dictionary<string, ChecksumColumnType> Types) ChecksumRules(
+        IngestionFlow flow,
+        IReadOnlyList<SqlColumn> stagingColumns,
+        IReadOnlyDictionary<string, string> nameMap,
+        IReadOnlyDictionary<string, SqlDataType> targetColumnTypes)
+    {
+        var excludeFromChecksum = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ignored in flow.Change.IgnoreColumnsInHash)
+        {
+            if (MapNameOrNull(nameMap, ignored) is { } mapped)
+            {
+                excludeFromChecksum.Add(mapped);
+            }
+        }
+
+        var checksumColumnTypes = new Dictionary<string, ChecksumColumnType>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var column in stagingColumns)
+        {
+            // SqlFlow-generated columns (file provenance, audit stamps, the surrogate-key hashes, and the SCD2
+            // period columns) are rewritten on every load - a fresh FileName_DW, FileDate_DW, RowNumber_DW, and
+            // so on - so hashing them would make every matched row look changed and force a no-op UPDATE each
+            // run, needlessly dirtying pages and bloating differential and transaction-log backups. Exclude
+            // them, and any column whose type cannot be concatenated into the checksum, exactly as the legacy
+            // engine's IgnoreChecksumColumns / InvalidChecksumDataTypes rules did. The target's type disqualifies
+            // a column just as the staging type does: CONCAT reads BOTH sides, so a target column stored as text
+            // or xml cannot be hashed even when staging carries it as nvarchar.
+            targetColumnTypes.TryGetValue(column.Name, out var targetType);
+            if (IsSqlFlowSystemColumn(column.Name)
+                || NonChecksumTypes.Contains(column.DataType.BaseType)
+                || (targetType is not null && NonChecksumTypes.Contains(targetType.BaseType)))
+            {
+                excludeFromChecksum.Add(column.Name);
+                continue;
+            }
+
+            // Both sides' types drive the comparison: the staged value is converted to the target's type when
+            // the two differ (the pre-created target of a migrated source stores nchar(36) as uniqueidentifier,
+            // datetime2 as datetime), and a lossy family is rendered with an explicit style. Types SqlFlow does
+            // not model (CLR/UDT and friends) are left alone: CONVERT cannot express them.
+            if (targetType is not null && targetType.Family != SqlTypeFamily.Other)
+            {
+                checksumColumnTypes[column.Name] = new ChecksumColumnType { Staging = column.DataType, Target = targetType };
+            }
+        }
+
+        return (excludeFromChecksum, checksumColumnTypes);
+    }
+
+    /// <summary>
+    /// The staged columns that say which of several rows with one key is the latest, most telling first: the flow's date
+    /// watermark, its other watermark columns, then the file a landed row came from and its place in that file. A column of
+    /// the key itself tells no two such rows apart, and a row number landed as text does not order as a number.
+    /// </summary>
+    private static IReadOnlyList<string> LatestFirstColumns(
+        IngestionFlow flow, IReadOnlyList<SqlColumn> stagingColumns, IReadOnlyDictionary<string, string> nameMap)
+    {
+        var staged = stagingColumns.ToDictionary(c => c.Name, c => c.DataType, StringComparer.OrdinalIgnoreCase);
+        var keys = EffectiveKeyColumns(flow).Select(k => MapNameOrNull(nameMap, k)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return new[] { flow.Incremental.DateColumn }
+            .Concat(flow.Incremental.Columns)
+            .Select(c => MapNameOrNull(nameMap, c))
+            .Append("FileDate_DW")
+            .Append(staged.TryGetValue("RowNumber_DW", out var row) && row.Family != SqlTypeFamily.Text ? "RowNumber_DW" : null)
+            .OfType<string>()
+            .Where(c => staged.TryGetValue(c, out var type) && !UnorderableTypes.Contains(type.BaseType) && !keys.Contains(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    // The types SQL Server does not sort by.
+    private static readonly HashSet<string> UnorderableTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "xml", "geography", "geometry", "image", "text", "ntext",
+    };
 
     private static LoadStatement ToLoadStatement(UpsertStatement s)
         => new(
@@ -1974,6 +2135,12 @@ public sealed class IngestionFlowRunner
                     else
                     {
                         affected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    if (statement.Kind == LoadKind.Truncate)
+                    {
+                        // TRUNCATE TABLE reports no count: the rows it replaces are not counted as deleted.
+                        continue;
                     }
 
                     if (statement.Kind == LoadKind.Update)
@@ -2178,28 +2345,10 @@ public sealed class IngestionFlowRunner
     private static bool HasColumn(IReadOnlyList<SqlColumn> columns, string name)
         => columns.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
 
-    // The canonical work-table name for a flow: the target it feeds plus the flow id, e.g. arc_Orders_279975153
-    // (one table per flow, rebuilt by every run, so executions never accumulate per-run copies and the owner is
-    // readable off the name). The match-key table passes "mkey" so it stays distinguishable from the staging
-    // table beside it in the raw schema. Characters outside A-Z/a-z/0-9/_ fold to '_' so any bracketed target
-    // identifier yields a plain name, and the traceable middle is trimmed when the composed name would exceed
-    // the 128-character identifier cap; the flow-id suffix is what guarantees uniqueness, so it is never trimmed.
-    private static string CanonicalWorkTableName(string? prefix, IngestionFlow flow)
-    {
-        var lead = string.IsNullOrEmpty(prefix) ? string.Empty : prefix + "_";
-        var middle = new string(
-            $"{flow.Target.Table.Schema}_{flow.Target.Table.Name}"
-                .Select(c => char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_')
-                .ToArray());
-        var suffix = $"_{flow.FlowId}";
-        var budget = MaxIdentifierLength - lead.Length - suffix.Length;
-        if (middle.Length > budget)
-        {
-            middle = middle[..budget];
-        }
-
-        return $"{lead}{middle}{suffix}";
-    }
+    private static RelationalObject WorkTable(string? prefix, IngestionFlow flow)
+        => StagingConventions.WorkTable(
+            prefix, flow.Target.Table.Database, flow.Target.Table.Schema, flow.Target.Table.Name,
+            flow.FlowId.ToString(CultureInfo.InvariantCulture));
 
     private static string SchemaQualified(RelationalObject relationalObject)
         => $"[{Escape(relationalObject.Schema)}].[{Escape(relationalObject.Name)}]";
@@ -2371,6 +2520,10 @@ public sealed class IngestionFlowRunner
         /// <summary>The per-file replace purge (load.reloadColumn): a set-based DELETE of the batch's datasets
         /// whose affected-row count is attributed to rows deleted, not inserted or updated.</summary>
         Purge,
+
+        /// <summary>The whole-target replace (target.truncateBeforeLoad): the TRUNCATE that opens the load's
+        /// transaction. It reports no row count.</summary>
+        Truncate,
     }
 
     private sealed record LoadStatement(LoadKind Kind, string Sql, bool CountFromScalar = false, bool CountFromResultSet = false);

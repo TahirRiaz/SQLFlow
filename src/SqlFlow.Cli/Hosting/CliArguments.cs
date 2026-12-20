@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using SqlFlow.Core;
 
 namespace SqlFlow.Cli.Hosting;
 
@@ -180,7 +181,7 @@ public sealed class CliArguments
         ArgumentException.ThrowIfNullOrWhiteSpace(option);
         ArgumentNullException.ThrowIfNull(known);
         var nearest = known
-            .Select(candidate => (Option: candidate, Distance: Distance(option, candidate)))
+            .Select(candidate => (Option: candidate, Distance: EditDistance.Between(option, candidate)))
             .Where(candidate => candidate.Distance <= 2)
             .OrderBy(candidate => candidate.Distance)
             .ThenBy(candidate => candidate.Option, StringComparer.Ordinal)
@@ -195,36 +196,6 @@ public sealed class CliArguments
     /// <summary>True when a token is an option rather than a positional argument or a negative number.</summary>
     private static bool IsOption(string token)
         => token.Length > 1 && token[0] == '-' && !double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
-
-    /// <summary>The edit distance between two options, capped: only near misses are worth suggesting.</summary>
-    private static int Distance(string a, string b)
-    {
-        if (Math.Abs(a.Length - b.Length) > 2)
-        {
-            return int.MaxValue;
-        }
-
-        var previous = new int[b.Length + 1];
-        var current = new int[b.Length + 1];
-        for (var j = 0; j <= b.Length; j++)
-        {
-            previous[j] = j;
-        }
-
-        for (var i = 1; i <= a.Length; i++)
-        {
-            current[0] = i;
-            for (var j = 1; j <= b.Length; j++)
-            {
-                var substitution = previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
-                current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), substitution);
-            }
-
-            (previous, current) = (current, previous);
-        }
-
-        return previous[b.Length];
-    }
 
     internal static string[] ParsePositionals(IReadOnlyList<string> args, IReadOnlySet<string> valueOptions)
     {
