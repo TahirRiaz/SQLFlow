@@ -947,6 +947,10 @@ public sealed class IngestionFlowRunner
                 Info("transform.view", $"transformation view [{flow.Target.Table.Schema}].[{transformView.ViewName}] refreshed "
                     + $"({transformView.Columns.Count} column(s), {transformView.Columns.Count(c => c.Converted)} typed)");
                 Trace("transform.view", transformView.Ddl);
+                foreach (var notice in transformView.Notices)
+                {
+                    Warn("transform.view", notice);
+                }
             }
 
             // 8c. Consolidation-gated landing truncate (load.truncateSourceWhenConsolidated). Empty the upstream
@@ -1575,7 +1579,9 @@ public sealed class IngestionFlowRunner
     private async Task<TransformViewResult> GenerateTransformViewAsync(
         IngestionFlow flow, string targetConnectionString, IReadOnlyList<SqlColumn> targetColumns, CancellationToken ct)
     {
+        var viewName = $"v_{flow.Target.Table.Name}";
         IReadOnlyList<InferredColumn> inferred = [];
+        IReadOnlyList<string> notices = [];
         if (flow.Transform.Enabled)
         {
             if (_inference is null)
@@ -1591,7 +1597,9 @@ public sealed class IngestionFlowRunner
                 Schema = flow.Target.Table.Schema,
                 Table = flow.Target.Table.Name,
                 Policy = flow.Transform,
+                View = viewName,
             }, ct).ConfigureAwait(false);
+            notices = TransformViewResult.NoticesOf(flow.Target.Table.Schema, viewName, report.Columns, flow.Transform);
 
             inferred = report.Columns.Select(c => new InferredColumn
             {
@@ -1605,11 +1613,10 @@ public sealed class IngestionFlowRunner
         }
 
         var resolved = ColumnTransformResolver.Resolve(targetColumns.Select(c => c.Name).ToList(), flow.Transform, inferred);
-        var viewName = $"v_{flow.Target.Table.Name}";
         var ddl = TransformViewBuilder.Build(flow.Target.Table.Schema, viewName, flow.Target.Table.Schema, flow.Target.Table.Name, resolved);
         await ExecuteAsync(targetConnectionString, ddl, ct).ConfigureAwait(false);
 
-        return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved };
+        return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved, Notices = notices };
     }
 
     /// <summary>

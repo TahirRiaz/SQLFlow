@@ -83,7 +83,9 @@ All the loaders build their YamlDotNet deserializer the same way: camelCase nami
 WARN  orders.flow.yaml: line 14, column 3: 'load.truncateBeforeLoad' is not a key this flow reads, so it does nothing. 'target.truncateBeforeLoad' is: move it there if that is what was meant.
 ```
 
-On a run it is the trace's first warning (step `run.document`) and counts in the run's `warningCount`. A setting another one leaves without effect is said the same way: `load.skipUpdateExisting` or `load.skipInsertNew` under `versioning.scd2`. Names the author gives (`connections`, `schema.overrides`, a file source's `source.options`) are not checked, so a misspelled reader option is still read past without a word.
+On a run it is the trace's first warning (step `run.document`) and counts in the run's `warningCount`. A setting another one leaves without effect is said the same way: `load.skipUpdateExisting` or `load.skipInsertNew` under `versioning.scd2`. Names the author gives (`connections`, `schema.overrides`) are not checked.
+
+A file source's `source.options` are checked against what the reader of its `source.type` reads, and one it does not read is told the same way ([source.options](./source.md#sourceoptions)).
 
 The two kinds that are never run, `lin` and `rpt`, are read strictly instead: an unknown key keeps the document from loading, and every problem is reported with its line ([lineage description](./lin.md), [report](./rpt.md)).
 

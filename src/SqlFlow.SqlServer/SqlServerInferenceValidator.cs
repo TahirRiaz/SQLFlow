@@ -73,13 +73,15 @@ public sealed class SqlServerInferenceValidator : IInferenceValidator
 
     // Mirror the profiler's value normalization so counts line up: trim, treat empty as null.
     private static string Normalized(string column)
-        => $"NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(4000), [{Escape(column)}]))), '')";
+        => LocaleConversion.TextValue($"CONVERT(nvarchar(4000), [{Escape(column)}])");
 
     private static string TryConvert(ConversionCheck check, string value, ServerLocale locale)
     {
-        // Numeric columns are normalized the same way the transform will, so the validation counts the
-        // same conversion the load performs (no false silent-null on locale-formatted numbers).
-        var input = check.NumericFormat is { } format ? LocaleConversion.NumericInput(value, format, locale) : value;
+        // Every column is read the same way the transform will, so the validation counts the same conversion the load
+        // performs (no false silent-null on a locale-formatted number or a yes).
+        var input = check.NumericFormat is { } format
+            ? LocaleConversion.NumericInput(value, format, locale)
+            : LocaleConversion.TypedInput(value, check.DataType);
         var style = check.Style is { } s ? $", {s.ToString(CultureInfo.InvariantCulture)}" : string.Empty;
         return $"TRY_CONVERT({check.DataType}, {input}{style})";
     }

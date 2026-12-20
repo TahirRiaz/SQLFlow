@@ -2,11 +2,12 @@
 id: flow-load
 title: "File flow: load section and index handling"
 type: flow-reference
-summary: "load block of a file flow: mode (append or truncate-load), batchSize, tableLock, manageIndexes, plus desiredIndexes and the SqlBulkCopy path."
+summary: "load block of a file flow: mode (append or truncate-load), allowEmptySource, batchSize, tableLock, manageIndexes, plus desiredIndexes and the SqlBulkCopy path."
 keywords:
   - load.mode
   - append
   - truncate-load
+  - allowemptysource
   - batchsize
   - tablelock
   - manageindexes
@@ -57,6 +58,7 @@ load:
 | Key | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `load.mode` | string | no | `append` | `append` adds rows to the target; `truncate-load` empties the target (full refresh) before loading. |
+| `load.allowEmptySource` | bool | no | `false` | With `truncate-load`: let a source that holds no rows empty the target. |
 | `load.batchSize` | int | no | `50000` | Rows per SqlBulkCopy batch (`SqlBulkCopy.BatchSize`). |
 | `load.tableLock` | bool | no | `true` | Take a table lock during the bulk load (`SqlBulkCopyOptions.TableLock`). |
 | `load.manageIndexes` | bool | no | `false` | Disable non-clustered indexes on an existing target before the load and rebuild them after. |
@@ -79,7 +81,22 @@ Parsing first strips every `-` and `_` from the value, then matches the enum nam
 
 The `<value>` shown is the normalized token, with dashes and underscores already stripped.
 
-With `truncate-load`, the engine runs `TRUNCATE TABLE [schema].[table];` against the qualified target before opening the source (`SqlBulkLoader.TruncateAsync` in src/SqlFlow.SqlServer/SqlBulkLoader.cs). The table then always reflects only the current run's data.
+With `truncate-load`, the engine opens the source, reads its first row, and runs `TRUNCATE TABLE [schema].[table];` against the qualified target before loading (`SqlBulkLoader.TruncateAsync` in src/SqlFlow.SqlServer/SqlBulkLoader.cs). The table then reflects only the data of the last run that read any. A source that cannot be opened, or fails before its first row, leaves it as it was.
+
+### `load.allowEmptySource`
+
+Boolean, default `false`. **A source that holds no rows does not empty the target.** A file with only its header is more often a broken export than a source that emptied, so the run succeeds, keeps the rows the target holds, and warns (stage `target.truncate`):
+
+```text
+the source holds no rows, so [dbo].[Orders] was NOT truncated and keeps the rows it holds: a source that suddenly holds nothing is more often a broken export than one that emptied. Check what the flow reads; if it may be empty, set load.allowEmptySource: true, and such a run empties the target.
+```
+
+Set it to `true` when the source may really be empty (a file of open alarms, say). With any other `load.mode` it is refused, since nothing would read it. Two incremental reads that find nothing new are no such case, and neither warns:
+
+- A read past the target's own row watermark (`incremental.watermarkColumn`) keeps the rows.
+- A read past a downstream table's watermark empties the landing table, whose rows are downstream already.
+
+A table-to-table flow follows the same rule ([replacing the target](./ing.md#replacing-the-target-on-each-run)).
 
 ### `load.batchSize`
 
@@ -102,7 +119,7 @@ The reset is deliberately fail-closed. The node authorizes it from the catalog's
 - The flow appends (`load.mode: append`) and generates the typed view (`transform.generateView` with typing on): the chained landing contract. A `truncate-load` flow already replaces its data, and a flow with no view has no chained contract to honor.
 - The flow has at least one direct consumer in the lineage graph, and every one of them reads the typed view `[schema].[v_<Table>]`. A consumer that depends on the flow through some other object (the base table, a hand-written view) may rely on rows accumulating, so the reset is refused rather than guessed.
 - The flow has a prior successful run, and every direct consumer has a successful run that STARTED after that run ENDED. A run that started earlier may have read a partial table; a failed or missing consumer run proves nothing and blocks the reset indefinitely, loudly: growth is the correct failure mode when delivery cannot be shown, silent data loss is not.
-- The source read found files. The engine (`target.reset` in src/SqlFlow.Core/Engine/FlowRunner.cs) truncates after `source.open` succeeds, so a quiet incremental day (nothing newer than the watermark) never empties the table out from under a downstream consumer that full-reloads from it.
+- The source read found files, and they hold a row. The engine (`target.reset` in src/SqlFlow.Core/Engine/FlowRunner.cs) truncates after the first row has been read, so neither a quiet incremental day (nothing newer than the watermark) nor a file with only its header empties the table out from under a downstream consumer that full-reloads from it.
 - The run is not a bounded backfill of a flow that re-lands its whole selection. An operator backfill of a slice (`backfillFrom`/`backfillTo`, `--file-pattern`, `--source-filter`) re-lands only part of the source, and what that may do to the table turns on what a plain run leaves in it. A flow with no `incremental:` block (or `incremental.fullLoad: true`) reads everything on every run, so its landing table normally holds the whole dataset; resetting for a slice would leave only the slice for a consumer that rebuilds from it, so its bounded run never resets, and the next plain run (which always finds files) clears the doubled slice. An incremental flow lands only its delta on a plain run, so a bounded run is the same kind of load and takes the same gate as any other: when every consumer has caught up, the slice replaces the consolidated rows. Refusing it there would stack each backfill on rows the consumers already hold, and since a later plain run resets only when it finds new files, a source that has gone quiet would never clear them. A plain forced full load (`--full`, no window or filter) keeps the normal gate: when authorized it becomes a clean staging rebuild (the table holds the re-landed dataset exactly once) instead of doubling under append.
 - The target table existed before this run, and the run came through the control plane. A direct CLI run has no catalog and never resets.
 
@@ -120,13 +137,13 @@ Lists of raw SQL statements run on the target connection. `preProcess` runs afte
 
 ## Order of operations in a run
 
-For a file flow, `FlowRunner.RunAsync` executes the load-relevant stages in this order (src/SqlFlow.Core/Engine/FlowRunner.cs); other stages, such as the incremental probe, `source.open` (between the truncate and the load), and `source.complete`, interleave with them:
+For a file flow, `FlowRunner.RunAsync` executes the load-relevant stages in this order (src/SqlFlow.Core/Engine/FlowRunner.cs); other stages, such as the incremental probe, `source.open` and `source.read` (the first row, both before the truncate), and `source.complete`, interleave with them:
 
 1. `schema.apply-ddl`: create or evolve the target table.
 2. `target.preprocess`: run `preProcess` statements.
 3. `indexes.disable`: if `load.manageIndexes: true` and the table existed before this run.
-4. `target.truncate`: if `load.mode: truncate-load`.
-5. `target.reset`: if the control plane authorized the landing reset (`load.resetWhenConsolidated`); runs after `source.open` found files, so a no-file day never truncates.
+4. `target.truncate`: if `load.mode: truncate-load` and the source holds a row, or [may be empty](#loadallowemptysource).
+5. `target.reset`: if the control plane authorized the landing reset (`load.resetWhenConsolidated`) and the source holds a row, so neither a day without files nor a file without rows truncates.
 6. `target.load`: the SqlBulkCopy load.
 7. `indexes.rebuild`: rebuild the indexes disabled in step 3.
 8. `indexes.desired`: if the table was created by this run and `desiredIndexes` is set.
@@ -161,7 +178,8 @@ A value reaches a date and time column as the source wrote it, whatever the time
 | Any other offset (`...+05:00`) | stored as written | the load stops, naming the row, the column and the value |
 
 It is the rule a table-to-table load checks its staged values by, and it decides only where the column is typed: a landing
-column of text (the default for CSV, JSON and XML) holds the characters of the file. A DuckDB `TIMESTAMPTZ` is an instant
+column of text (the default for CSV, JSON and XML) holds the characters of the file, and the typed view over it
+[keeps the offset or says it does not](../concepts/type-inference.md#times-with-an-offset). A DuckDB `TIMESTAMPTZ` is an instant
 with no offset of its own, so it loads in UTC.
 
 ## Index handling around a load
@@ -242,6 +260,7 @@ schema:
 
 load:
   mode: truncate-load        # append | truncate-load
+  allowEmptySource: false    # true: a source that holds no rows empties the target
   batchSize: 50000
   tableLock: true
   manageIndexes: true        # disable non-clustered indexes before load, rebuild after

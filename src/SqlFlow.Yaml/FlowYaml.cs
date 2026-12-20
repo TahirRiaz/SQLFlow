@@ -82,6 +82,7 @@ internal sealed class OverrideYaml
 internal sealed class LoadYaml
 {
     public string? Mode { get; set; }
+    public bool? AllowEmptySource { get; set; }
     public int? BatchSize { get; set; }
     public bool? TableLock { get; set; }
     public bool? ManageIndexes { get; set; }

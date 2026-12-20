@@ -144,12 +144,12 @@ Trigger-time `RunParameters` override the probe entirely; the CLI surface is `sq
 
 - `batchBy: M` produces calendar-aligned month windows (snap to month-end, first and last clamped), `batchSize` months per chunk.
 - `batchBy: D` produces rolling fixed-width day windows of `batchSize` days.
-- `batchBy: K` produces inclusive integer key buckets `[lo, hi]` of `batchSize` values from 0 up to `keyMaxValue`, on `initLoad.keyColumn`.
+- `batchBy: K` produces integer key buckets of `batchSize` whole keys from 0 up to `keyMaxValue`, on `initLoad.keyColumn`, and one for the keys below 0.
 - An unknown unit and a `batchSize` below 1 are refused: either would read nothing.
 
 Only a declared bound leaves rows out. With `fromDate` unset the chunks start three years back, with `toDate` unset they end today, and with `keyMaxValue` unset the buckets end at 10,000,000; one more segment on each open side reads everything beyond. Keys below 0 are always read.
 
-Each date segment is a half-open interval `[start, end + 1 day)` rendered as `(col >= 'yyyy-MM-dd' AND col < 'yyyy-MM-dd')`; key segments are inclusive. A trailing `(col IS NULL)` segment is always appended so rows with a NULL date or key are not dropped. Every segment SELECT shares the same prefix: the quoted column list, the qualified source object, `WHERE 1=1`, and the raw-appended `source.filter`.
+Each date segment is a half-open interval `[start, end + 1 day)` rendered as `(col >= 'yyyy-MM-dd' AND col < 'yyyy-MM-dd')`, and so is each key bucket up to the last, which ends at `keyMaxValue` itself. A trailing `(col IS NULL)` segment is always appended so rows with a NULL date or key are not dropped. Every segment SELECT shares the same prefix: the quoted column list, the qualified source object, `WHERE 1=1`, and the raw-appended `source.filter`.
 
 The date column is `incremental.dateColumn`; there is no separate InitLoad date column. Missing prerequisites fail fast: `InitLoad by date requires Incremental.DateColumn to be set.` and `InitLoad by key requires InitLoad.KeyColumn to be set.`
 

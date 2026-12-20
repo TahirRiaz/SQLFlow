@@ -531,3 +531,11 @@ run, and why it is not an error. Updated [upsert-and-history](patterns/upsert-an
 run keeps its rows when the source returns none. What each load does now is documented in `flow-ing`,
 `flow-ing-schema-incremental`, `flow-ing-match-keys-threshold`, `flow-incremental`, `flow-load` and
 `concept-upsert-and-change-detection`.
+
+## [2026-12-20] ingest | Views, exports and options that lost values without saying so
+
+Sources: what the fixes of the entry above had left open, each reproduced against the code as it stood, and the fixes as
+built. Updated [ignored-yaml-keys](incidents/ignored-yaml-keys.md): the options of a file source are checked too, by
+running the reader's own binding rather than a second list, and why. What a typed view gives back, how a key export is
+split and when a file load replaces its target are documented in `concept-type-inference`, `concept-column-type-changes`,
+`flow-transform`, `flow-exp`, `flow-load` and `flow-source`.

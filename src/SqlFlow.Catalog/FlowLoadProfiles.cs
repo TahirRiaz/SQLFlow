@@ -447,6 +447,10 @@ public static class FlowLoadProfiles
         if (replaces)
         {
             write = $"truncates {target}, then loads the rows read";
+            if (!flow.Load.AllowEmptySource)
+            {
+                write += "; a source that holds no rows leaves the target as it is";
+            }
         }
         else
         {

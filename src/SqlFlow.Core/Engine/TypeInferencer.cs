@@ -31,7 +31,7 @@ public sealed class TypeInferencer
 
         bool Meets(long count) => (double)count / profile.NonNull >= policy.Threshold;
 
-        // Boolean is detected by token set, NOT TRY_CONVERT(bit) - which coerces any number to 1.
+        // Boolean is detected by token set, NOT a bare TRY_CONVERT(bit) - which coerces any number to 1.
         if (Meets(profile.AsBitTokens))
         {
             return Typed(profile, "bit", policy, profile.AsBitTokens);
@@ -57,16 +57,21 @@ public sealed class TypeInferencer
             return Typed(profile, "float", policy, asFloat.AsFloat, numeric: asFloat, locale: locale);
         }
 
-        var asDateTime = profile.DateTimeCandidates.FirstOrDefault(c => Meets(c.Count));
-        if (asDateTime is not null)
+        // A time with an offset converts to datetime2 and to date, and comes out without it: two values an hour apart read
+        // the same. So one such value keeps the column text, where the offset is.
+        if (profile.WithOffset == 0)
         {
-            return Typed(profile, "datetime2", policy, asDateTime.Count, style: asDateTime.Style);
-        }
+            var asDateTime = profile.DateTimeCandidates.FirstOrDefault(c => Meets(c.Count));
+            if (asDateTime is not null)
+            {
+                return Typed(profile, "datetime2", policy, asDateTime.Count, style: asDateTime.Style);
+            }
 
-        var asDate = profile.DateCandidates.FirstOrDefault(c => Meets(c.Count));
-        if (asDate is not null)
-        {
-            return Typed(profile, "date", policy, asDate.Count, style: asDate.Style);
+            var asDate = profile.DateCandidates.FirstOrDefault(c => Meets(c.Count));
+            if (asDate is not null)
+            {
+                return Typed(profile, "date", policy, asDate.Count, style: asDate.Style);
+            }
         }
 
         if (Meets(profile.AsGuid))
@@ -81,7 +86,8 @@ public sealed class TypeInferencer
     /// Infers a column that already has <paramref name="existingType"/> in the typed view, keeping that type: inference
     /// never re-types an existing column, so a declared type is the only thing that changes one. Text stays text (the
     /// raw value passed through), whatever its values look like now. A typed column keeps its type, widening within its
-    /// family when the values need it (an integer rank, a decimal's digits, a date becoming a date and time); when they
+    /// family when the values need it (an integer rank, a decimal's digits, a date becoming a date and time, a column of 0 and 1
+    /// becoming a number); when they
     /// no longer fit its family at all (a fraction in an integer column, a word in a date column) it still keeps its type,
     /// converted fail-loud, so the read of the view stops on the value rather than the column silently becoming
     /// something else. A null <paramref name="existingType"/> (a new column) is inferred as <see cref="Infer(ColumnProfile, TypeInferencePolicy, ServerLocale)"/> does.
@@ -113,8 +119,100 @@ public sealed class TypeInferencer
             return inferred; // a date becoming a date and time holds every date: a widening
         }
 
+        if (existing == Kind.Bit && proposed is Kind.Integer or Kind.Decimal or Kind.Float)
+        {
+            return inferred; // so is a column of 0 and 1 becoming a number when another number lands
+        }
+
         return As(profile, existingType, existing == Kind.DateTime && proposed == Kind.Date ? Kind.DateTime : existing, strict, locale);
     }
+
+    /// <summary>
+    /// Infers a column of a table some typed view reads, or is about to. Two things the values as text do not say decide
+    /// before they are asked:
+    /// <list type="bullet">
+    /// <item>The type the table stores the column under (<see cref="ColumnProfile.StoredType"/>). A column that is not text has
+    /// its type already, and is read as it is: its text form is not its value (a <c>float</c> prints six digits, and a
+    /// <c>datetimeoffset</c> takes no date style), so a type chosen from that could round it, or not read at all. A view that
+    /// already reads it as something else goes on doing so, except over a <c>datetimeoffset</c>, which no such conversion
+    /// reads.</item>
+    /// <item>What the view reads a column of offset times as. One that already has a time type keeps it, as it keeps dropping the
+    /// offsets, and says so; a column new to the view stays text.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="profile">The column's counts.</param>
+    /// <param name="policy">The flow's inference policy.</param>
+    /// <param name="locale">The server's locale.</param>
+    /// <param name="existingType">The type the column is held to (<see cref="Infer(ColumnProfile, TypeInferencePolicy, ServerLocale, string?)"/>), or null.</param>
+    /// <param name="viewType">The type the view reads the column as today; null for a column it does not have.</param>
+    public InferredColumn Infer(ColumnProfile profile, TypeInferencePolicy policy, ServerLocale locale, string? existingType, string? viewType)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        var view = string.IsNullOrWhiteSpace(viewType) ? null : viewType;
+        if (profile.StoredType is { } stored && Family(stored) != Kind.Text)
+        {
+            if (view is null || SameType(view, stored) || BaseType(stored) == "datetimeoffset")
+            {
+                return new InferredColumn
+                {
+                    ColumnName = profile.ColumnName,
+                    DataType = stored,
+                    SelectExpression = $"[{Escape(profile.ColumnName)}]",
+                    Converted = false,
+                };
+            }
+
+            var kept = Infer(profile, policy, locale, existingType);
+            return BaseType(stored) is "float" or "real" or "money" or "smallmoney" && Family(kept.DataType) is Kind.Decimal or Kind.Integer
+                ? kept with
+                {
+                    Notice = $"the table stores {stored.ToLowerInvariant()} and the view reads it as {kept.DataType.ToLowerInvariant()}, which rounds it. " +
+                             $"Declare the column under transform.columns with type: {stored.ToLowerInvariant()} to read it as it is.",
+                }
+                : kept;
+        }
+
+        if (profile.WithOffset == 0)
+        {
+            return Infer(profile, policy, locale, existingType);
+        }
+
+        var count = profile.WithOffset.ToString(CultureInfo.InvariantCulture);
+        if (view is not null && Family(view) is Kind.Date or Kind.DateTime)
+        {
+            var kept = Infer(profile with { WithOffset = 0 }, policy, locale, existingType);
+            return kept with
+            {
+                Notice = $"{count} landed value(s) carry an offset other than zero (2026-06-01T12:00:00+05:00, say), and the view goes on reading the " +
+                         $"column as {kept.DataType.ToLowerInvariant()}, which drops it. {OffsetRemedy}{(kept.Notice is null ? string.Empty : " " + kept.Notice)}",
+            };
+        }
+
+        var text = Infer(profile, policy, locale, existingType);
+        return view is null && !text.Converted
+            ? text with
+            {
+                Notice = $"{count} landed value(s) carry an offset other than zero (2026-06-01T12:00:00+05:00, say), which a date and time type without " +
+                         $"one would drop, so the column stays text. {OffsetRemedy}",
+            }
+            : text;
+    }
+
+    private const string OffsetRemedy =
+        "Declare the column under transform.columns: with type: datetimeoffset to keep the offset, or with an expr for the time you mean " +
+        "(in UTC: CONVERT(datetime2, SWITCHOFFSET(CONVERT(datetimeoffset, @ColName), 0))).";
+
+    /// <summary>Whether a type the catalog rendered is a text type.</summary>
+    public static bool IsText(string type)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+        return Family(type) == Kind.Text;
+    }
+
+    private static bool SameType(string a, string b) => string.Equals(Normal(a), Normal(b), StringComparison.Ordinal);
+
+    private static string Normal(string type)
+        => type.Replace(" ", string.Empty, StringComparison.Ordinal).ToLowerInvariant().Replace("numeric", "decimal", StringComparison.Ordinal);
 
     private enum Kind
     {
@@ -129,11 +227,15 @@ public sealed class TypeInferencer
         Other,
     }
 
-    private static Kind Family(string type)
+    private static string BaseType(string type)
     {
         var open = type.IndexOf('(', StringComparison.Ordinal);
-        var baseType = (open < 0 ? type : type[..open]).Trim().Trim('[', ']').ToLowerInvariant();
-        return baseType switch
+        return (open < 0 ? type : type[..open]).Trim().Trim('[', ']').ToLowerInvariant();
+    }
+
+    private static Kind Family(string type)
+    {
+        return BaseType(type) switch
         {
             "char" or "varchar" or "nchar" or "nvarchar" or "text" or "ntext" or "sysname" => Kind.Text,
             "tinyint" or "smallint" or "int" or "bigint" => Kind.Integer,
@@ -239,7 +341,7 @@ public sealed class TypeInferencer
             case Kind.Guid:
                 return Typed(p, type, policy, p.AsGuid);
             default:
-                return Typed(p, type, policy, 0);
+                return Typed(p, type, policy, convertibleCount: null);
         }
     }
 
@@ -270,7 +372,7 @@ public sealed class TypeInferencer
         ColumnProfile p,
         string type,
         TypeInferencePolicy policy,
-        long convertibleCount,
+        long? convertibleCount,
         int? style = null,
         NumericConversionCandidate? numeric = null,
         ServerLocale? locale = null)
@@ -282,13 +384,18 @@ public sealed class TypeInferencer
         }
 
         var function = policy.OnConvertError == ConvertErrorMode.Fail ? "CONVERT" : "TRY_CONVERT";
-        var bracketed = $"[{Escape(p.ColumnName)}]";
+        var input = $"[{Escape(p.ColumnName)}]";
 
-        // Numerics are normalized (strip grouping, decimal -> '.') so the locale's convention converts;
-        // every other family converts the raw column directly.
-        var input = numeric is not null && locale is not null
-            ? LocaleConversion.NumericInput(bracketed, numeric.Format, locale)
-            : bracketed;
+        // A text is converted as the profiler counted it: trimmed, a blank as no value, and as its type reads it (numerics
+        // have their grouping stripped and their decimal separator made '.', so the locale's convention converts). A column
+        // with a type of its own is converted as it is, since its text is not its value.
+        if (p.StoredType is null || Family(p.StoredType) == Kind.Text)
+        {
+            var value = Family(type) == Kind.Integer ? input : LocaleConversion.TextValue(input);
+            input = numeric is not null && locale is not null
+                ? LocaleConversion.NumericInput(value, numeric.Format, locale)
+                : LocaleConversion.TypedInput(value, type);
+        }
 
         var styleArgument = style is { } s ? $", {s.ToString(CultureInfo.InvariantCulture)}" : string.Empty;
 
@@ -300,6 +407,11 @@ public sealed class TypeInferencer
             Converted = true,
             Style = style,
             NumericFormat = numeric?.Format,
+            Notice = policy.OnConvertError == ConvertErrorMode.SilentNull && convertibleCount is { } fits && fits < p.NonNull
+                ? $"{(p.NonNull - fits).ToString(CultureInfo.InvariantCulture)} of {p.NonNull.ToString(CultureInfo.InvariantCulture)} landed value(s) " +
+                  $"do not convert to {type.ToLowerInvariant()} and read as NULL (transform.onConvertError: silentNull). Map them under transform.columns, declare a " +
+                  "type that holds them, or set onConvertError: fail to stop on them."
+                : null,
         };
     }
 

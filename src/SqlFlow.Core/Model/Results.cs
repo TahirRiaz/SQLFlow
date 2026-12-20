@@ -160,4 +160,21 @@ public sealed record TransformViewResult
     /// <summary>The declared types this refresh changed a view column to, or refused because landed values do not
     /// convert to them without loss (the column then keeps the type it had).</summary>
     public IReadOnlyList<TypeChangeReport> TypeChanges { get; init; } = [];
+
+    /// <summary>What an operator should know about the types inference gave the view's undeclared columns, a sentence each:
+    /// the run reports them as warnings.</summary>
+    public IReadOnlyList<string> Notices { get; init; } = [];
+
+    /// <summary>The notices of the inferred columns no author declared, each naming the view's column.</summary>
+    public static IReadOnlyList<string> NoticesOf(
+        string schema, string viewName, IReadOnlyList<InferredColumnReport> inferred, TypeInferencePolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(inferred);
+        ArgumentNullException.ThrowIfNull(policy);
+        var declared = policy.Columns.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return inferred
+            .Where(c => c.Notice is not null && !declared.Contains(c.ColumnName))
+            .Select(c => $"[{schema}].[{viewName}].[{c.ColumnName}]: {c.Notice}")
+            .ToList();
+    }
 }

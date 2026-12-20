@@ -159,13 +159,17 @@ to export. It types a column the first time the view sees it; after that the col
 (`TypeInferencer` (src/SqlFlow.Core/Engine/TypeInferencer.cs)): text stays text whatever its values look like
 now, and a typed column keeps its type, widening within its family when the values need it (an integer rank, a
 decimal's digits, a date becoming a date and time). When the values no longer fit its family at all (a fraction in an
-integer column, a word in a date column), the column still keeps its type, converted fail-loud, so the read of the view
-stops on the value instead of the column silently becoming something else. Only a declaration changes it.
+integer column, a word in a date column), the column still keeps its type instead of silently becoming something else:
+under `onConvertError: fail` the read of the view stops on the value, and under `silentNull` the value reads as NULL and
+the run warns with how many do. Only a declaration changes it, with two exceptions: a `bit` becomes a number once a number
+other than 0 and 1 lands, since every number but 0 would read as 1, and a column the table stores as `datetimeoffset` is
+read as one.
 
 ## A declared type in the view
 
 When a type-only declaration (`type` with no `expr`) changes the type an existing view column has, the landed values
-are checked first with the same lossless test. If any does not convert, the declaration is refused for that run: the
+are checked first with the same lossless test (an ISO time, with its offset or without, also converts to
+`datetimeoffset`). If any does not convert, the declaration is refused for that run: the
 column keeps the type it had, and the run reports the count and a sample at warning level (`view.typechange`), until
 the author maps the values with an expression (for example `expr: "NULLIF(@ColName, 'NA')"` beside the type, or a
 `CONVERT` with the style the text is written in) or declares a type that holds them. A declared expression is the

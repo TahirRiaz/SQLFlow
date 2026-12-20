@@ -5,8 +5,8 @@ namespace SqlFlow.Core.Engine;
 
 /// <summary>
 /// The one place that turns a resolved <see cref="ServerLocale"/> into SQL: the ordered date-style
-/// candidates to probe and the numeric-normalization expression that strips grouping and rewrites the
-/// decimal separator to '.'. Profiler (counting oracle), inferencer (emitted transform), and validator
+/// candidates to probe, the numeric-normalization expression that strips grouping and rewrites the
+/// decimal separator to '.', and the reading of a text every conversion starts from. Profiler (counting oracle), inferencer (emitted transform), and validator
 /// all build their SQL from here, so the probe, the load, and the validation are guaranteed identical.
 /// Pure and static - no database, fully testable.
 /// </summary>
@@ -37,6 +37,40 @@ public static class LocaleConversion
         DateOrder.Mdy => [101, 110, 121, 120, 103],
         _ => [121, 120, 102, 103, 101],
     };
+
+    /// <summary>A text column as its values are read: without the blanks around them, and no value where there is nothing
+    /// else. SQL Server converts a blank text to 0, to false and to 1900-01-01.</summary>
+    /// <param name="column">The column, bracketed, or any text expression.</param>
+    public static string TextValue(string column)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(column);
+        return $"NULLIF(LTRIM(RTRIM({column})), '')";
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> ready for a conversion to <paramref name="type"/>, so that it converts to what it says or not at
+    /// all. SQL Server's own conversion is more lenient: it knows no <c>yes</c>, reads every number but 0 as true and a lone
+    /// sign as 0, and cuts whatever follows a uniqueidentifier. A value that is none of the type's is given back with words
+    /// after it (before it, for a uniqueidentifier) that no conversion takes, so <c>CONVERT</c> stops on it, naming it, and
+    /// <c>TRY_CONVERT</c> gives NULL. Other types are converted as they are.
+    /// </summary>
+    /// <param name="value">The text, trimmed (<see cref="TextValue"/>); for an integer, the column itself will do, since that
+    /// conversion passes over the blanks around a number.</param>
+    /// <param name="type">The SQL type, with or without its length.</param>
+    public static string TypedInput(string value, string type)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value);
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+        return type.Trim().ToLowerInvariant() switch
+        {
+            "bit" => $"CASE WHEN {value} IN ('0', '1') THEN {value} WHEN LOWER({value}) IN ('true', 'yes', 'y') THEN '1' " +
+                     $"WHEN LOWER({value}) IN ('false', 'no', 'n') THEN '0' ELSE {value} + ' is neither true nor false' END",
+            "tinyint" or "smallint" or "int" or "bigint" => $"CASE WHEN {value} LIKE '%[0-9]%' THEN {value} ELSE NULLIF({value}, '') + ' is not a number' END",
+            "uniqueidentifier" => $"CASE WHEN LEN({value}) = 36 OR (LEN({value}) = 38 AND {value} LIKE '{{%}}') THEN {value} " +
+                                  $"ELSE 'not a uniqueidentifier: ' + {value} END",
+            _ => value,
+        };
+    }
 
     /// <summary>
     /// Wraps <paramref name="inner"/> so it becomes a '.'-decimal, no-grouping string ready for

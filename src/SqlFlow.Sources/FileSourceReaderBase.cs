@@ -163,6 +163,9 @@ public abstract class FileSourceReaderBase : ISourceReader
     /// <summary>Maps the format's rich metadata onto the common pipeline options.</summary>
     protected abstract FileSourceOptions ReadOptions(SourceSpec source);
 
+    /// <summary>Binds the source's options as a read does, for <see cref="SourceOptionNames"/> to see which it asks for.</summary>
+    internal void BindOptions(SourceSpec source) => _ = ReadOptions(source);
+
     /// <summary>Reads a single file's column names (header, generated, or recovered).</summary>
     protected abstract Task<IReadOnlyList<string>> ReadColumnNamesAsync(IFileStore store, FileRef file, SourceSpec source, CancellationToken ct);
 

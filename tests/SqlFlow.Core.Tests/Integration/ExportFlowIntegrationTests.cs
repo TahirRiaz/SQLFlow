@@ -98,6 +98,38 @@ public sealed class ExportFlowIntegrationTests
         }
     }
 
+    [SkippableTheory]
+    [InlineData("int", "(-7),(-1),(0),(9),(10),(25),(NULL)", "out_00-09,out_10-19,out_20-25,out_NegativeKeys,out_NullRows")]
+    [InlineData("decimal(10,2)", "(-0.50),(0),(9.50),(10),(25.40)", "out_00-09,out_10-19,out_20-25,out_NegativeKeys")] // keys between two whole ones, and past the rounded max
+    [InlineData("int", "(0),(25)", "out_00-09,out_20-25")] // no negative key, no null, no 10 to 19: no file
+    public async Task KeyChunking_WritesEveryRowToOneFile(string type, string keys, string files)
+    {
+        var cs = IntegrationDb.Require();
+        const string src = "_SfExpK_Src";
+        var dir = TempDir();
+        await Reset(cs, src, $"[Id] {type} NULL");
+        await IntegrationDb.ExecuteAsync(cs, $"INSERT INTO [dbo].[{src}] VALUES {keys};");
+
+        try
+        {
+            var runner = new ExportFlowRunner(RelationalIngestionHarness.BuildResolver());
+            var flow = await FlowAsync(cs, 76, src, dir) with { ExportBy = "K", ExportSize = 10, IncrementalColumn = "Id" };
+
+            var result = await runner.RunAsync(flow);
+
+            Assert.True(result.Success, result.Error);
+            var rows = keys.Split("),(").Length;
+            Assert.Equal(rows, result.TotalRows);
+            var written = Directory.GetFiles(dir, "*.csv");
+            Assert.Equal(files.Split(','), written.Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal));
+            Assert.Equal(rows, written.Sum(f => File.ReadAllLines(f).Length - 1));
+        }
+        finally
+        {
+            await Cleanup(cs, src, dir);
+        }
+    }
+
     [SkippableFact]
     public async Task FullExport_WithThreads_ChunksOnThePrimaryKey_AndCoversEveryRow()
     {

@@ -12,8 +12,8 @@ public sealed record InitLoadSegment(string WhereClause, string Sql);
 /// <summary>
 /// Plans the chunked source reads for a one-time InitLoad backfill, porting the legacy
 /// CommonDB.GetSrcSelectBatched plus Functions.BatchByMonth / BatchByDay / GetKeyRanges. It chunks by month
-/// ('M'), day ('D'), or integer key ('K'); date intervals are half-open <c>[start, end+1day)</c> and key
-/// intervals inclusive <c>[lo, hi]</c>; a trailing <c>IS NULL</c> segment is always appended so rows with a
+/// ('M'), day ('D'), or integer key ('K'); date intervals are half-open <c>[start, end+1day)</c>, as are key
+/// intervals <c>[lo, hi+1)</c> up to the last, which ends at the key max; a trailing <c>IS NULL</c> segment is always appended so rows with a
 /// NULL date/key are not dropped. Only a bound the flow declares leaves rows out. An unset one takes the legacy
 /// metadata-SP default as the edge of the chunking (three years back, today, key max 10,000,000; month chunks of
 /// size 1), and one more segment reads everything beyond that edge, so a first load that says nothing about its range
@@ -85,7 +85,8 @@ public static class InitLoadPlanner
             Add($"{key} < 0");
             foreach (var (lo, hi) in ChunkRanges.ByKey(0, keyMax, size))
             {
-                Add($"{key} >= {lo} AND {key} <= {hi}");
+                // Up to the next bucket, so a key of 99.5 is in the bucket of 99; the last ends at the key max itself.
+                Add(hi < keyMax ? $"{key} >= {lo} AND {key} < {hi + 1}" : $"{key} >= {lo} AND {key} <= {hi}");
             }
 
             if (flow.InitLoad.KeyMaxValue is null)

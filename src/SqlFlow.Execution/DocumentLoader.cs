@@ -23,7 +23,7 @@ public static class DocumentLoader
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
-        return Prepare(documents.LoadFile(file), file, onWarning);
+        return Prepare(documents.LoadFile(file), file, () => File.ReadAllText(file), onWarning);
     }
 
     /// <summary>Loads a flow document from <paramref name="yaml"/>, the text of <paramref name="file"/> as an editor holds
@@ -34,7 +34,7 @@ public static class DocumentLoader
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
         ArgumentNullException.ThrowIfNull(yaml);
-        return Prepare(documents.Parse(yaml, file), file, onWarning);
+        return Prepare(documents.Parse(yaml, file), file, () => yaml, onWarning);
     }
 
     /// <summary>The file-relative fixups and the secret-hygiene check every load applies to a parsed document, and the
@@ -42,13 +42,14 @@ public static class DocumentLoader
     /// procedure, function or view, so validate refuses a file a run would refuse, and a run deploys exactly what was
     /// checked.</summary>
     /// <exception cref="SqlFlow.Core.FlowValidationException">A module file is missing, unreadable, or not one module.</exception>
-    private static FlowDocument Prepare(FlowDocument parsed, string file, Action<string>? onWarning)
+    private static FlowDocument Prepare(FlowDocument parsed, string file, Func<string> yaml, Action<string>? onWarning)
     {
         var document = parsed switch
         {
             FileFlowDocument doc => doc with
             {
                 Flow = ResolveRelativeLocation(doc.Flow, file) with { SqlModules = SqlModuleFiles.Load(doc.Flow.SqlModules, file) },
+                Notices = [.. doc.Notices, .. UnreadSourceOptions.Describe(doc.Flow.Source, yaml)],
             },
             IngestionFlowDocument { Document.Flow.SqlModules.Count: > 0 } doc => doc with
             {

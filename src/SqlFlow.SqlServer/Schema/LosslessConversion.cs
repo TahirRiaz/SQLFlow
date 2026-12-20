@@ -80,6 +80,11 @@ public static class LosslessConversion
             return TextToTyped(to, $"LTRIM(RTRIM({value}))");
         }
 
+        if (from.Family == SqlTypeFamily.Text && to.BaseType == "datetimeoffset")
+        {
+            return TextToOffset(to, $"LTRIM(RTRIM({value}))");
+        }
+
         if (from.Family == SqlTypeFamily.Text && to.Family == SqlTypeFamily.Text)
         {
             return TextRoundTrip(from, to, value);
@@ -146,6 +151,19 @@ public static class LosslessConversion
             default:
                 throw new ArgumentOutOfRangeException(nameof(to), to.Render(), "Not a checked text target.");
         }
+    }
+
+    // An ISO date, or date and time, with or without an offset (one without reads as +00:00, as a datetime2 does), no more
+    // fractional digits than the type keeps, and none the declared scale would round away. The fraction ends where the
+    // offset begins, at the first character after the point that is no digit.
+    private static string TextToOffset(SqlDataType to, string trimmed)
+    {
+        var fraction = $"PATINDEX('%[^0-9]%', SUBSTRING({trimmed}, CHARINDEX('.', {trimmed}) + 1, 4000) + 'x') - 1";
+        return $"({trimmed} LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' " +
+               $"AND (LEN({trimmed}) = 10 OR SUBSTRING({trimmed}, 11, 1) IN (' ', 'T')) " +
+               $"AND TRY_CONVERT(datetimeoffset(7), {trimmed}) IS NOT NULL " +
+               $"AND (CHARINDEX('.', {trimmed}) = 0 OR {fraction} <= 7) " +
+               $"AND TRY_CONVERT({to.Render()}, {trimmed}) = TRY_CONVERT(datetimeoffset(7), {trimmed}))";
     }
 
     // yyyy-mm-dd, optionally followed by a space or 'T' and a time, with no 'Z', no '+' and no '-' after the date (an

@@ -241,6 +241,11 @@ public sealed class FlowRunner
                 Emit(context, change.Message, change.IsWarning ? FlowEventLevel.Warning : FlowEventLevel.Info, "view.typechange");
             }
 
+            foreach (var notice in refreshed.Notices)
+            {
+                Emit(context, notice, FlowEventLevel.Warning, "transform.view");
+            }
+
             return refreshed;
         }
 
@@ -354,25 +359,37 @@ public sealed class FlowRunner
                 await KeepUnfinishedAsync(context, connectionString, resumeTable, flow, effectiveFlow, unfinished, narrowed, ct).ConfigureAwait(false);
             }
 
-            if (flow.Load.Mode == LoadMode.TruncateLoad)
+            var read = await StageAsync("source.open", context, () => reader.OpenAsync(effectiveFlow.Source, plan.SourceColumns, ct)).ConfigureAwait(false);
+
+            // Row-level incremental: drop any row not past the watermark before it reaches the bulk loader.
+            // This is reader-agnostic (DuckDB also pushes the same bound into its scan; here it is a no-op
+            // pass-through), so every source kind gets the same row-level filter from one place. The first row is
+            // asked for here, before anything empties the table it would replace.
+            await using var data = await StageAsync(
+                "source.read", context, () => FirstRowDataReader.OpenAsync(WrapWatermarkFilter(effectiveFlow.Source, read.Reader), ct)).ConfigureAwait(false);
+
+            if (flow.Load.Mode == LoadMode.TruncateLoad
+                && await ReplacesTargetAsync(flow, incrementalSummary, data.HasRow, context, connectionString, ct).ConfigureAwait(false))
             {
                 await StageAsync("target.truncate", context, () => _loader.TruncateAsync(connectionString, flow.Target, ct)).ConfigureAwait(false);
             }
-
-            var read = await StageAsync("source.open", context, () => reader.OpenAsync(effectiveFlow.Source, plan.SourceColumns, ct)).ConfigureAwait(false);
 
             // Landing reset (load.resetWhenConsolidated): a chained landing (bronze) target is pure staging, so
             // once every direct consumer has merged its rows into the next phase (the control plane's verdict,
             // computed from lineage and the run ledger), this run starts the table empty instead of appending
             // forever. Deliberately AFTER source.open: a run that finds no files never reaches here (the no-op
-            // catch below fires first), so a quiet day keeps the landing rows and a downstream full-reload
-            // consumer never reloads from an emptied table. Only an append-mode flow that generates the typed
+            // catch below fires first), and one whose files hold no rows does not reset either, so a quiet day keeps
+            // the landing rows and a downstream full-reload consumer never reloads from an emptied table. Only an append-mode flow that generates the typed
             // view participates (truncate-load already replaces; no view means no chained landing contract),
             // and only when the table existed before this run (a just-created table has nothing to reset).
             if (landingReset is not null && flow.Load is { Mode: LoadMode.Append, ResetWhenConsolidated: true }
                 && flow.Inference.GeneratesView && !tableIsNew)
             {
-                if (landingReset.Authorized)
+                if (landingReset.Authorized && !data.HasRow)
+                {
+                    Emit(context, $"landing {flow.Target.QualifiedName} retained: the source holds no rows to land in its place", stage: "target.reset");
+                }
+                else if (landingReset.Authorized)
                 {
                     await StageAsync("target.reset", context, () => _loader.TruncateAsync(connectionString, flow.Target, ct)).ConfigureAwait(false);
                     Emit(context, $"landing {flow.Target.QualifiedName} reset before load: {landingReset.Reason}", stage: "target.reset");
@@ -383,10 +400,6 @@ public sealed class FlowRunner
                 }
             }
 
-            // Row-level incremental: drop any row not past the watermark before it reaches the bulk loader.
-            // This is reader-agnostic (DuckDB also pushes the same bound into its scan; here it is a no-op
-            // pass-through), so every source kind gets the same row-level filter from one place.
-            await using var data = WrapWatermarkFilter(effectiveFlow.Source, read.Reader);
             var rows = await StageAsync("target.load", context, () => _loader.LoadAsync(connectionString, flow.Target, data, flow.Load, ct), r => r).ConfigureAwait(false);
 
             if (keepsStart)
@@ -581,6 +594,43 @@ public sealed class FlowRunner
             return Failure(ex);
         }
     }
+
+    /// <summary>
+    /// Whether a run of a flow that replaces its target (<see cref="LoadMode.TruncateLoad"/>) empties it. A run whose source
+    /// holds a row does. One whose source holds none keeps the target, and warns: a file with no rows is more often a broken
+    /// export than a source that emptied. Two cases are no fault of the source, as for a table-to-table load: a read past the
+    /// target's own row watermark that finds nothing new keeps the rows without a warning, and a read past a downstream
+    /// table's watermark empties a landing table, whose rows are downstream already.
+    /// </summary>
+    private async Task<bool> ReplacesTargetAsync(
+        FlowDefinition flow, IncrementalSummary? incremental, bool hasRow, RunContext context, string connectionString, CancellationToken ct)
+    {
+        if (hasRow || flow.Load.AllowEmptySource
+            || incremental?.WatermarkSource?.StartsWith(DownstreamWatermark, StringComparison.Ordinal) == true)
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(flow.Incremental?.WatermarkColumn) && incremental is { Mode: IncrementalModes.Incremental })
+        {
+            Emit(context, $"the source holds nothing past the target's own watermark, so {flow.Target.QualifiedName} keeps the rows it holds", stage: "target.truncate");
+            return false;
+        }
+
+        if (await _loader.HoldsRowsAsync(connectionString, flow.Target, ct).ConfigureAwait(false))
+        {
+            Emit(context,
+                $"the source holds no rows, so {flow.Target.QualifiedName} was NOT truncated and keeps the rows it holds: a source that suddenly holds "
+                + "nothing is more often a broken export than one that emptied. Check what the flow reads; if it may be empty, set load.allowEmptySource: "
+                + "true, and such a run empties the target.",
+                FlowEventLevel.Warning, "target.truncate");
+        }
+
+        return false;
+    }
+
+    // How a summary names a watermark read from the table downstream.
+    private const string DownstreamWatermark = "downstream MAX";
 
     /// <summary>The source options the engine bounds an incremental read with: the file date, or the row watermark.</summary>
     private static readonly string[] BoundOptions =
@@ -860,7 +910,7 @@ public sealed class FlowRunner
             Mode = IncrementalModes.Incremental,
             Filter = $"files newer than {mark:u} (overlap {incremental.OverlapDays}d)",
             Watermark = mark.UtcDateTime.ToString("u", CultureInfo.InvariantCulture),
-            WatermarkSource = $"downstream MAX {watermarkTable.QualifiedName}",
+            WatermarkSource = $"{DownstreamWatermark} {watermarkTable.QualifiedName}",
         };
 
         return (flow with { Source = flow.Source with { Options = options } }, summary);
@@ -909,7 +959,7 @@ public sealed class FlowRunner
                     Mode = IncrementalModes.Incremental,
                     Filter = $"rows where {column} > {canonicalDownstream}",
                     Watermark = canonicalDownstream,
-                    WatermarkSource = $"downstream MAX {watermarkTable.QualifiedName}",
+                    WatermarkSource = $"{DownstreamWatermark} {watermarkTable.QualifiedName}",
                 };
 
                 return (flow with { Source = flow.Source with { Options = downstreamOptions } }, downstreamSummary);
@@ -992,6 +1042,7 @@ public sealed class FlowRunner
         var (policy, typeChanges) = await CheckDeclaredTypesAsync(flow, connectionString, viewName, table, liveTypes, ct).ConfigureAwait(false);
 
         IReadOnlyList<InferredColumn> inferred = [];
+        IReadOnlyList<string> notices = [];
         if (policy.Enabled)
         {
             // Inference never re-types a column the view already has: only a declared type changes it. The types the
@@ -1011,7 +1062,9 @@ public sealed class FlowRunner
                 Table = flow.Target.Table,
                 Policy = policy,
                 ExistingTypes = existing,
+                View = viewName,
             }, ct).ConfigureAwait(false);
+            notices = TransformViewResult.NoticesOf(flow.Target.Schema, viewName, report.Columns, policy);
 
             inferred = report.Columns.Select(c => new InferredColumn
             {
@@ -1027,7 +1080,7 @@ public sealed class FlowRunner
         var resolved = ColumnTransformResolver.Resolve(tableColumns, policy, inferred);
         var ddl = TransformViewBuilder.Build(flow.Target.Schema, viewName, flow.Target.Schema, flow.Target.Table, resolved);
 
-        return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved, TypeChanges = typeChanges };
+        return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved, TypeChanges = typeChanges, Notices = notices };
     }
 
     /// <summary>

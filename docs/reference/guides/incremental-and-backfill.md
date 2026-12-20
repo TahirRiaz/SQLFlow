@@ -196,7 +196,7 @@ initLoad:
 | `keyColumn` | unset | Integer key column; required when `batchBy: K`. |
 | `keyMaxValue` | no bound | Upper key bound for `K` chunking. Unset, every key above the last bucket is read too. |
 
-Date chunks are half-open `[start, end + 1 day)`, key chunks are inclusive `[lo, hi]`, and a trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Only a bound the flow sets leaves rows out: each open side gets a segment of its own reading everything beyond the chunks. Date chunking (`M`/`D`) uses the flow's `incremental.dateColumn` and requires it; `K` requires `initLoad.keyColumn`.
+Date chunks are half-open `[start, end + 1 day)`, key chunks read up to the next one (the last up to `keyMaxValue`), and a trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Only a bound the flow sets leaves rows out: each open side gets a segment of its own reading everything beyond the chunks. Date chunking (`M`/`D`) uses the flow's `incremental.dateColumn` and requires it; `K` requires `initLoad.keyColumn`.
 
 A trigger-time window re-windows the chunk plan for that run, so one `initLoad` definition serves any historical slice:
 

@@ -162,9 +162,13 @@ public sealed class DataverseIngestionIntegrationTests
             Assert.True(reload.Status == FlowStatus.Success, reload.Error);
             Assert.Equal(3, await IntegrationDb.RowCountAsync(cs, table));
 
-            // A table emptied in Power Apps empties the target too: an unbounded read of nothing is a load of nothing.
+            // A read of nothing keeps the target, until the flow says a table emptied in Power Apps is to empty it too.
             service.Rows.Clear();
             Assert.Equal(FlowStatus.Success, (await runner.RunAsync(flow)).Status);
+            Assert.Equal(3, await IntegrationDb.RowCountAsync(cs, table));
+
+            var emptied = flow with { Load = flow.Load with { AllowEmptySource = true } };
+            Assert.Equal(FlowStatus.Success, (await runner.RunAsync(emptied)).Status);
             Assert.Equal(0, await IntegrationDb.RowCountAsync(cs, table));
         }
         finally

@@ -60,7 +60,7 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
         var top = policy.SampleSize > 0 ? $"TOP ({policy.SampleSize.ToString(CultureInfo.InvariantCulture)}) " : string.Empty;
 
         // Per-column aggregate count (the shared COUNT_BIG(*) Total is emitted once per query, not per column).
-        var perColumn = 8 + dateTimeStyles.Count + dateStyles.Count + 4 * numericFormats.Length;
+        var perColumn = 9 + dateTimeStyles.Count + dateStyles.Count + 4 * numericFormats.Length;
         var columnsPerBatch = Math.Max(1, (MaxAggregatesPerQuery - 1) / perColumn);
         var batches = new List<List<(string Name, string Key)>>();
         for (var i = 0; i < columns.Count; i++)
@@ -118,6 +118,7 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
                     MaxLen = Int($"{key}_MaxLen"),
                     MinValue = NullableLong($"{key}_MinVal"),
                     MaxValue = NullableLong($"{key}_MaxVal"),
+                    WithOffset = Long($"{key}_Offset"),
                     DateTimeCandidates = dateTimeStyles
                         .Select(s => new DateConversionCandidate { Style = s, Count = Long($"{key}_T{s.ToString(CultureInfo.InvariantCulture)}") })
                         .ToList(),
@@ -197,13 +198,19 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
     {
         var x = $"[{key}]";
         aggregates.Add($"COUNT_BIG({x})                                                        AS [{key}_NonNull]");
-        aggregates.Add($"COUNT_BIG(TRY_CONVERT(bigint, {x}))                                   AS [{key}_AsBigInt]");
-        aggregates.Add($"COUNT_BIG(TRY_CONVERT(uniqueidentifier, {x}))                         AS [{key}_AsGuid]");
-        aggregates.Add($"COUNT_BIG(CASE WHEN LOWER({x}) IN ('0','1','true','false','yes','no','y','n') THEN 1 END) AS [{key}_AsBitTokens]");
+        // Counted through the input the transform converts, so what counts here is what reads there.
+        string Converts(string type) => $"COUNT_BIG(TRY_CONVERT({type}, {LocaleConversion.TypedInput(x, type)}))";
+        aggregates.Add($"{Converts("bigint")} AS [{key}_AsBigInt]");
+        aggregates.Add($"{Converts("uniqueidentifier")} AS [{key}_AsGuid]");
+        aggregates.Add($"{Converts("bit")} AS [{key}_AsBitTokens]");
         aggregates.Add($"COUNT_BIG(CASE WHEN {x} LIKE '0%' AND LEN({x}) > 1 AND TRY_CONVERT(bigint, {x}) IS NOT NULL THEN 1 END) AS [{key}_LeadingZeroInts]");
         aggregates.Add($"ISNULL(MAX(LEN({x})), 0)                                              AS [{key}_MaxLen]");
         aggregates.Add($"MIN(TRY_CONVERT(bigint, {x}))                                         AS [{key}_MinVal]");
         aggregates.Add($"MAX(TRY_CONVERT(bigint, {x}))                                         AS [{key}_MaxVal]");
+
+        // A time written with an offset other than zero. The conversion reads the ISO forms, the only ones the datetime2
+        // styles below accept an offset in; a time without one reads as +00:00 and does not count.
+        aggregates.Add($"COUNT_BIG(CASE WHEN {DateShapeGuard(x)} AND DATEPART(TZOFFSET, TRY_CONVERT(datetimeoffset, {x})) <> 0 THEN 1 END) AS [{key}_Offset]");
 
         // A genuine date carries a 4-digit year. This guard rejects short hyphen/slash codes such as
         // "11-800" that SQL Server's lenient parser would otherwise silently accept as a date.
@@ -236,7 +243,7 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
 
     // The shared normalization every aggregate reads: trimmed, empty-to-NULL nvarchar under a stable key alias.
     private static string Projection(string columnName, string key)
-        => $"NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(4000), [{Escape(columnName)}]))), '') AS [{key}]";
+        => $"{LocaleConversion.TextValue($"CONVERT(nvarchar(4000), [{Escape(columnName)}])")} AS [{key}]";
 
     // A date must contain four consecutive digits (a year); guards against short codes being read as dates.
     private static string DateShapeGuard(string x) => $"{x} LIKE '%[0-9][0-9][0-9][0-9]%'";

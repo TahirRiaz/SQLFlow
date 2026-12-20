@@ -170,6 +170,12 @@ public enum LoadMode
 public sealed record LoadPolicy
 {
     public LoadMode Mode { get; init; } = LoadMode.Append;
+
+    /// <summary>Let a source that holds no rows empty a target replaced on each run (<see cref="LoadMode.TruncateLoad"/>). Off,
+    /// such a run keeps the rows the target holds and warns, because a file that suddenly holds none is more often a broken
+    /// export than a source that emptied.</summary>
+    public bool AllowEmptySource { get; init; }
+
     public int BatchSize { get; init; } = 50_000;
     public bool TableLock { get; init; } = true;
 

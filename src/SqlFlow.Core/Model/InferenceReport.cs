@@ -43,6 +43,9 @@ public sealed record InferredColumnReport
     /// <summary>Numeric convention used to normalize the column (Locale / Invariant); null if non-numeric.</summary>
     public string? NumericFormat { get; init; }
 
+    /// <summary>What an operator should know about the choice (<see cref="InferredColumn.Notice"/>); null when nothing.</summary>
+    public string? Notice { get; init; }
+
     public long Sampled { get; init; }
     public long Total { get; init; }
 
@@ -89,6 +92,9 @@ public sealed record ColumnEvidence
     /// <summary>Values that convert to <c>date</c> under the date style that fits most of them.</summary>
     public long AsDate { get; init; }
 
+    /// <summary>Times written with an offset other than zero, which <c>datetime2</c> and <c>date</c> would drop.</summary>
+    public long WithOffset { get; init; }
+
     /// <summary>Values that convert to <c>uniqueidentifier</c>.</summary>
     public long AsGuid { get; init; }
 
@@ -112,6 +118,7 @@ public sealed record ColumnEvidence
             MaxIntegerDigits = numeric?.MaxIntegerDigits ?? 0,
             AsDateTime = profile.DateTimeCandidates.Select(c => c.Count).DefaultIfEmpty(0).Max(),
             AsDate = profile.DateCandidates.Select(c => c.Count).DefaultIfEmpty(0).Max(),
+            WithOffset = profile.WithOffset,
             AsGuid = profile.AsGuid,
             MaxLength = profile.MaxLen,
         };
@@ -143,8 +150,9 @@ public sealed record ColumnValidation
     public double FitPercent { get; init; }
 
     /// <summary>
-    /// ok (converts cleanly), lossy (some values would silently null out - flagged), kept-string (no
-    /// conversion applied), or empty (no values to evaluate).
+    /// ok (converts cleanly), lossy (some values would silently null out - flagged), kept-string (text, with no
+    /// conversion applied), kept-type (the type the table stores it under, with none applied either), or empty (no values
+    /// to evaluate).
     /// </summary>
     public required string Status { get; init; }
 }

@@ -69,6 +69,30 @@ public sealed class ColumnProfilerIntegrationTests
     }
 
     [SkippableFact]
+    public async Task Times_AtAnOffsetOtherThanZero_AreCounted()
+    {
+        var cs = IntegrationDb.Require();
+        var table = "IT_Profile_" + Guid.NewGuid().ToString("N")[..8];
+        await IntegrationDb.ExecuteAsync(cs, $"CREATE TABLE [dbo].[{table}] ([At] varchar(50) NULL);");
+        try
+        {
+            // Three at an offset; then UTC, none, a date, a code a lenient parser takes for a date, text and NULL.
+            await IntegrationDb.ExecuteAsync(cs,
+                $"INSERT INTO [dbo].[{table}] VALUES ('2026-06-01T12:00:00+05:00'), ('2026-06-01 12:00:00 -03:30'), ('2026-06-01T12:00:00.1234567+01:00'), " +
+                "('2026-06-01T12:00:00Z'), ('2026-06-01T12:00:00+00:00'), ('2026-06-01T12:00:00'), ('2026-06-01'), ('11-800'), ('x'), (NULL);");
+
+            var profile = Assert.Single(await new SqlServerColumnProfiler().ProfileAsync(
+                cs, IntegrationDb.Schema, table, ["At"], new TypeInferencePolicy { Enabled = true }, ServerLocale.Invariant));
+
+            Assert.Equal(3, profile.WithOffset);
+        }
+        finally
+        {
+            await IntegrationDb.DropTableAsync(cs, table);
+        }
+    }
+
+    [SkippableFact]
     public async Task WeirdColumnNames_AreEscaped_AndNullsCounted()
     {
         var cs = IntegrationDb.Require();

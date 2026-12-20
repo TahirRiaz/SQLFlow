@@ -235,9 +235,9 @@ A single-character unit, uppercased and trimmed by the planner; null is treated 
 
 - `M`: calendar-aligned month chunks (snapped to month end, first and last chunk clamped to the window), `batchSize` months per chunk.
 - `D`: rolling fixed-width day windows, `batchSize` days per chunk.
-- `K`: inclusive integer key buckets `[lo, hi]` from 0 up to `keyMaxValue`, `batchSize` key values per bucket.
+- `K`: integer key buckets from 0 up to `keyMaxValue`, `batchSize` whole keys per bucket, and one for the keys below 0.
 
-Date segments are half-open (`>= start AND < end + 1 day`); key segments are inclusive. A trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Any other unit, and a `batchSize` below 1, fails validation: either would plan a read of nothing.
+Date segments are half-open (`>= start AND < end + 1 day`), and a key bucket reads up to the next one (the last up to `keyMaxValue` itself), so a key with a fraction falls in one too. A trailing `IS NULL` segment is always appended so rows with a NULL date or key are not dropped. Any other unit, and a `batchSize` below 1, fails validation: either would plan a read of nothing.
 
 Date-based plans chunk on `incremental.dateColumn`; there is no separate initLoad date column. Missing prerequisites fail fast:
 

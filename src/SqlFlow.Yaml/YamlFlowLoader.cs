@@ -292,9 +292,20 @@ public sealed class YamlFlowLoader
             return new LoadPolicy();
         }
 
+        // Only a target replaced on each run can be emptied by a source that holds no rows, so on any other flow the key would
+        // say something the run never does.
+        var mode = ParseEnum(NormalizeToken(y.Mode), LoadMode.Append, "load.mode", source);
+        if ((y.AllowEmptySource ?? false) && mode != LoadMode.TruncateLoad)
+        {
+            throw new FlowValidationException(
+                $"{source}: 'load.allowEmptySource' applies only with 'load.mode: truncateLoad': it lets a source that holds no rows empty a " +
+                "target that is replaced on each run. Remove it, or set both.");
+        }
+
         return new LoadPolicy
         {
-            Mode = ParseEnum(NormalizeToken(y.Mode), LoadMode.Append, "load.mode", source),
+            Mode = mode,
+            AllowEmptySource = y.AllowEmptySource ?? false,
             BatchSize = y.BatchSize ?? 50_000,
             TableLock = y.TableLock ?? true,
             ManageIndexes = y.ManageIndexes ?? false,

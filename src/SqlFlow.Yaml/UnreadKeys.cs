@@ -7,13 +7,16 @@ using YamlDotNet.Serialization;
 
 namespace SqlFlow.Yaml;
 
+/// <summary>A key of a document, and where it is written (from 1).</summary>
+public sealed record DocumentKey(string Name, long Line, long Column);
+
 /// <summary>
 /// The keys of a flow document its loader reads past. The loaders bind a document to a model and leave alone what the model
 /// has no property for, so that a flow written for a newer engine still runs on an older one; the price was that a misspelled
 /// key, or one under the wrong section, did nothing and said nothing. This names each of them, with its line and what was
 /// probably meant, for <c>validate</c> and for every run to show as a warning.
 /// </summary>
-internal static class UnreadKeys
+public static class UnreadKeys
 {
     /// <summary>The envelope keys the document loader reads for every kind, before the kind's own model does.</summary>
     private static readonly string[] Envelope = ["flowType", "documentType", "schedule", "mode", "lifecycle"];
@@ -46,24 +49,13 @@ internal static class UnreadKeys
     /// <param name="kind">The flow kind (<c>file</c> for a document without a <c>flowType</c>).</param>
     /// <param name="model">The model the kind's loader deserializes into.</param>
     /// <param name="schedule">The model of an inline <c>schedule:</c> block.</param>
-    public static IReadOnlyList<string> Describe(string yaml, string kind, Type model, Type schedule)
+    internal static IReadOnlyList<string> Describe(string yaml, string kind, Type model, Type schedule)
     {
         ArgumentNullException.ThrowIfNull(yaml);
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(schedule);
 
-        var stream = new YamlStream();
-        try
-        {
-            stream.Load(new StringReader(yaml));
-        }
-        catch (YamlException)
-        {
-            // The loader read the first document of the file; what follows it and does not parse is read by nobody.
-            return [];
-        }
-
-        if (stream.Documents.Count == 0 || stream.Documents[0].RootNode is not YamlMappingNode root)
+        if (Root(yaml) is not { } root)
         {
             return [];
         }
@@ -84,6 +76,37 @@ internal static class UnreadKeys
 
         walk.Visit(root, model, string.Empty);
         return walk.Found;
+    }
+
+    /// <summary>The keys of the mapping at <paramref name="path"/> of a document, as written, with the place of each; none when
+    /// the document has no mapping there.</summary>
+    public static IReadOnlyList<DocumentKey> KeysAt(string yaml, params string[] path)
+    {
+        ArgumentNullException.ThrowIfNull(yaml);
+        ArgumentNullException.ThrowIfNull(path);
+        var at = Root(yaml);
+        foreach (var name in path)
+        {
+            at = at is null ? null : Entries(at).FirstOrDefault(e => e.Key.Value == name).Value as YamlMappingNode;
+        }
+
+        return at is null ? [] : Entries(at).Select(e => new DocumentKey(e.Key.Value!, e.Key.Start.Line, e.Key.Start.Column)).ToList();
+    }
+
+    private static YamlMappingNode? Root(string yaml)
+    {
+        var stream = new YamlStream();
+        try
+        {
+            stream.Load(new StringReader(yaml));
+        }
+        catch (YamlException)
+        {
+            // The loader read the first document of the file; what follows it and does not parse is read by nobody.
+            return null;
+        }
+
+        return stream.Documents.Count == 0 ? null : stream.Documents[0].RootNode as YamlMappingNode;
     }
 
     private static IEnumerable<(YamlScalarNode Key, YamlNode Value)> Entries(YamlMappingNode mapping)
@@ -145,14 +168,7 @@ internal static class UnreadKeys
         /// <summary>What to do about a key nothing reads: the sibling it is a slip of, or where a key of that name is read.</summary>
         private string Meant(string name, string path, IEnumerable<string> siblings)
         {
-            var near = siblings
-                .Where(s => !_elsewhere.Contains(Join(path, s), StringComparer.Ordinal))
-                .Select(s => (Key: s, Distance: EditDistance.Between(name.ToLowerInvariant(), s.ToLowerInvariant())))
-                .Where(s => s.Distance <= 2 && s.Distance < s.Key.Length / 2.0)
-                .OrderBy(s => s.Distance).ThenBy(s => s.Key, StringComparer.Ordinal)
-                .Select(s => s.Key)
-                .FirstOrDefault();
-            if (near is not null)
+            if (EditDistance.Nearest(name, siblings.Where(s => !_elsewhere.Contains(Join(path, s), StringComparer.Ordinal))) is { } near)
             {
                 return $"Did you mean '{Join(path, near)}'?";
             }
