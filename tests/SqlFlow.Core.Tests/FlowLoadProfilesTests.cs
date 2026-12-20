@@ -154,6 +154,7 @@ public sealed class FlowLoadProfilesTests
         Assert.True(profile.ReplacesTargetEachRun);
         Assert.Empty(profile.KeyColumns);
         Assert.StartsWith("truncates [dw].[arc].[Dim] first, then inserts every row read", profile.Write, StringComparison.Ordinal);
+        Assert.Contains("a read that returns no rows leaves the target as it is", profile.Write, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -10,6 +10,20 @@ using SqlFlow.SqlServer.Schema;
 
 namespace SqlFlow.SqlServer.Ingestion;
 
+/// <summary>The table whose highest values bounded an incremental read.</summary>
+public enum WatermarkAnchor
+{
+    /// <summary>None: the read was not bounded by a watermark's maximum (a full read, a bound the run was given, or a
+    /// read from the source's own minimum).</summary>
+    None,
+
+    /// <summary>The flow's own target.</summary>
+    Target,
+
+    /// <summary>The durable table downstream of the flow's target, which lineage resolved.</summary>
+    Downstream,
+}
+
 /// <summary>The computed incremental window: the source WHERE fragment to append to <c>WHERE 1=1</c> (it
 /// begins with <c>" AND "</c> or is empty), and whether the run should take the full-load / insert-all apply
 /// path (an empty or absent target, or a keyless flow with no predicate).</summary>
@@ -34,6 +48,9 @@ public sealed record IncrementalWindow
     /// <summary>Where the resolved watermark came from, including the probed object: <c>target MAX
     /// [schema].[table]</c> or <c>source MIN [schema].[table]</c>. Null when there is no watermark.</summary>
     public string? WatermarkSource { get; init; }
+
+    /// <summary>The table whose maximum bounded the read; <see cref="WatermarkAnchor.None"/> when none did.</summary>
+    public WatermarkAnchor Anchor { get; init; }
 }
 
 /// <summary>
@@ -164,6 +181,7 @@ public sealed class IncrementalWindowResolver
         string? minProbeSql = null;
         string? watermark = null;
         string? watermarkSource = null;
+        var anchor = WatermarkAnchor.None;
 
         if (!flow.Incremental.IsIncremental)
         {
@@ -205,6 +223,7 @@ public sealed class IncrementalWindowResolver
                 var effective = maxMarks;
                 var op = ">";
                 watermarkSource = $"{probeLabel} MAX {SchemaQualified(probeObject)}";
+                anchor = ReferenceEquals(probeObject, watermarkTable) ? WatermarkAnchor.Downstream : WatermarkAnchor.Target;
 
                 // The flow's declared fetchMinValuesFromSource, OR a per-run override (a group backfill sets this on
                 // the anchor's descendants so back-dated rows already in the source are re-pulled instead of being
@@ -228,6 +247,7 @@ public sealed class IncrementalWindowResolver
                         effective = minMarks;
                         op = ">=";
                         watermarkSource = $"source MIN {sourceDialect.QualifyObject(flow.Source.Table)}";
+                        anchor = WatermarkAnchor.None;
                     }
                 }
 
@@ -252,6 +272,7 @@ public sealed class IncrementalWindowResolver
             SourceMinProbeSql = minProbeSql,
             Watermark = predicateApplied ? watermark : null,
             WatermarkSource = predicateApplied ? watermarkSource : null,
+            Anchor = predicateApplied ? anchor : WatermarkAnchor.None,
         };
     }
 

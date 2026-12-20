@@ -160,12 +160,30 @@ target:
 |---|---|---|---|---|
 | `server` / `connection` | string | exactly one | none | Connection resolution as above; the resolved connection must be SQL Server. |
 | `object` | string | yes | none | Three-part `Database.Schema.Table` name; `table` is an accepted alias. Same parsing rules as `source.object`. |
-| `truncateBeforeLoad` | bool | no | `false` | Truncate the target before applying staging (full reload semantics). Not combinable with `versioning.scd2`, nor with `versioning.temporal` (SQL Server does not allow TRUNCATE on a system-versioned table). |
+| `truncateBeforeLoad` | bool | no | `false` | Replace the target on each run: truncate it and apply staging, in one transaction ([Replacing the target](#replacing-the-target-on-each-run)). Not combinable with `versioning.scd2`, nor with `versioning.temporal` (SQL Server does not allow TRUNCATE on a system-versioned table). |
+| `allowEmptySource` | bool | no | `false` | With `truncateBeforeLoad`: let a read that returns no rows empty the target. |
 | `columnStoreIndex` | bool | no | `false` | Create a clustered columnstore index when the target is first created. |
 | `identityColumn` | string | no | unset | Identity column on the target. An identity primary key suppresses the columnstore index (the identity PK wins). |
 | `desiredIndexes` | string | no | unset | CREATE INDEX statements applied when the target is created. |
 
 The target must resolve to a SQL Server connection (`mssql` or `azdb`): staging, schema evolution, and the upsert are T-SQL. A foreign target is rejected at parse time: `the target connection '<name>' is '<kind>'; an ingestion flow's target must be SQL Server (mssql or azdb).`
+
+### Replacing the target on each run
+
+With `truncateBeforeLoad: true` a run truncates the target and loads what it read in **one transaction**: a load that fails leaves the rows the target held, and a reader waits for the commit rather than finding the table empty or half loaded. `load.batchUpsert` does not split this load into commits of its own.
+
+A run whose read returned **no rows keeps the target as it is** and warns, because a source that suddenly holds nothing is more often a broken read than one that emptied:
+
+```text
+the source returned no rows, so [DW].[raw].[Orders] was NOT truncated and keeps the rows it holds: ...
+```
+
+Set `allowEmptySource: true` when the source may really be empty (a table of open alarms, say), and such a run empties the target. Two incremental reads that find nothing new are no such case, and neither warns:
+
+| The read was bounded by | A run that finds nothing new |
+|---|---|
+| the target's own watermark | keeps the rows: emptying the target would take the watermark with it |
+| the table downstream ([anchoring](ing-schema-incremental.md#downstream-watermark-anchoring-automatic)) | empties the target: it is a landing table, whose rows are downstream already |
 
 ### Canonical indexes on target create
 
@@ -183,6 +201,7 @@ The loader enforces these at parse time (src/SqlFlow.Yaml/YamlIngestionFlowLoade
 
 - `versioning.temporal.enabled: true` (or the `versioning.temporalHistory: true` shorthand) cannot combine with `versioning.scd2.enabled: true`: `'versioning.temporal' and 'versioning.scd2' cannot both be enabled. ... Choose one.`
 - `versioning.temporal.enabled: true` cannot combine with `target.truncateBeforeLoad: true`: `'versioning.temporal' cannot be combined with 'target.truncateBeforeLoad'. SQL Server does not allow TRUNCATE TABLE on a system-versioned table ...`
+- `target.allowEmptySource: true` requires `target.truncateBeforeLoad: true`: `'target.allowEmptySource' applies only with 'target.truncateBeforeLoad: true' ...`
 - `versioning.temporalHistory: false` alongside `versioning.temporal.enabled: true` is rejected as a contradiction; `temporalHistory` is the shorthand for `temporal.enabled`.
 - `versioning.temporal.historySchema` / `historyTable` must be plain undotted names (SQL Server requires the history table to live in the target's own database); `periodPrecision` must be 0-7; `retentionDays` must be positive.
 - `versioning.insertUnknownDimensionRow: true` is rejected: `'versioning.insertUnknownDimensionRow' is not yet implemented; seed the unknown-member row explicitly for now.`

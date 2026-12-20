@@ -99,6 +99,7 @@ internal sealed class IngestionEndpointYaml
 
     // Target-only refinements.
     public bool? TruncateBeforeLoad { get; set; }
+    public bool? AllowEmptySource { get; set; }
     public bool? ColumnStoreIndex { get; set; }
     public string? IdentityColumn { get; set; }
     public string? DesiredIndexes { get; set; }

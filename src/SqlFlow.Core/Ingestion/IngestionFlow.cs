@@ -31,6 +31,12 @@ public sealed record IngestionTarget
     public required RelationalObject Table { get; init; }             // trgDBSchTbl
 
     public bool TruncateBeforeLoad { get; init; }                     // TruncateTrg
+
+    /// <summary>Let a read of the source that returns no rows empty a target replaced on each run
+    /// (<see cref="TruncateBeforeLoad"/>). Off, such a run keeps the rows the target holds and warns, because a source
+    /// that suddenly holds nothing is more often a broken read than one that emptied.</summary>
+    public bool AllowEmptySource { get; init; }
+
     public string? DesiredIndexes { get; init; }                      // trgDesiredIndex
     public bool ColumnStoreIndex { get; init; }                       // ColumnStoreIndexOnTrg
     public string? IdentityColumn { get; init; }                      // IdentityColumn

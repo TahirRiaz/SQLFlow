@@ -51,7 +51,7 @@ public sealed class KeyCensusModelTests
         // the source and the target-only keys on the target (YamlIngestionFlowLoader.Map).
         ["ing"] =
         [
-            "source.truncateBeforeLoad", "source.columnStoreIndex", "source.identityColumn", "source.desiredIndexes",
+            "source.truncateBeforeLoad", "source.allowEmptySource", "source.columnStoreIndex", "source.identityColumn", "source.desiredIndexes",
             "target.filter", "target.filterIsAppend", "target.incrementalClause", "target.ignoreColumns", "target.dataSetColumn",
         ],
         // A copy's source and target share CopyEndpointYaml; a target is written, never listed, so its selection keys

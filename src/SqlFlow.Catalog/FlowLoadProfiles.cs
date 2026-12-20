@@ -345,6 +345,10 @@ public static class FlowLoadProfiles
         if (flow.Target.TruncateBeforeLoad)
         {
             write = $"truncates {target} first, then " + write;
+            if (!flow.Target.AllowEmptySource)
+            {
+                write += "; a read that returns no rows leaves the target as it is";
+            }
         }
         else
         {

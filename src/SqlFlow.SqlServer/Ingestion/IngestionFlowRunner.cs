@@ -654,14 +654,10 @@ public sealed class IngestionFlowRunner
             //      now, before any data moves.
             await DeployModulesAsync(sqlModules.Where(m => m.BindsAtCreate).ToList()).ConfigureAwait(false);
 
-            // 6. Optional full-reload truncate.
-            if (flow.Target.TruncateBeforeLoad)
-            {
-                var truncateSql = $"TRUNCATE TABLE {SchemaQualified(flow.Target.Table)};";
-                Info("target.truncate", $"target {flow.Target.Table.QualifiedName} truncated before load");
-                Trace("target.truncate", truncateSql);
-                await ExecuteAsync(targetConnectionString, truncateSql, ct).ConfigureAwait(false);
-            }
+            // 6. Optional full-reload truncate, decided here and run as the first statement of the load's transaction
+            //    (step 7), so a load that fails leaves the target holding what it held.
+            var truncateTarget = flow.Target.TruncateBeforeLoad
+                && await ReplacesTargetAsync(flow, window, rowsStaged, targetConnectionString, Info, Warn, ct).ConfigureAwait(false);
 
             // 7. Apply staging to the target: the keyed two-step upsert (anti-join safe), or a blind
             //    insert-all for a keyless flow. The default runs in one transaction; the batched
@@ -693,6 +689,11 @@ public sealed class IngestionFlowRunner
             }
 
             var loadStatements = BuildLoadStatements(flow, staging, dataColumnNames, stagingColumns, nameMap, targetColumnTypes, events);
+            if (truncateTarget)
+            {
+                loadStatements = [new LoadStatement(LoadKind.Truncate, $"TRUNCATE TABLE {SchemaQualified(flow.Target.Table)};"), .. loadStatements];
+            }
+
             foreach (var statement in loadStatements)
             {
                 Trace(statement.Kind switch
@@ -701,6 +702,7 @@ public sealed class IngestionFlowRunner
                     LoadKind.Insert => "upsert.insert",
                     LoadKind.UpsertLoop => "upsert.dataset-loop",
                     LoadKind.Purge => "upsert.purge",
+                    LoadKind.Truncate => "target.truncate",
                     _ => "upsert.insert-all",
                 }, statement.Sql);
             }
@@ -714,10 +716,17 @@ public sealed class IngestionFlowRunner
             });
             // Per-file replace always runs in one transaction so the purge and the insert are atomic (old rows
             // gone and new rows in, or neither); it never uses the per-window-commit batched apply.
+            // So does a replace of the whole target: the truncate holds the table until the commit, so there are no
+            // row locks for the batching to keep from escalating, and a reader never meets the table empty or half loaded.
             var reloadReplace = !string.IsNullOrWhiteSpace(flow.Load.ReloadColumn);
             var (rowsInserted, rowsUpdated, rowsPurged) = await ApplyLoadAsync(
                 targetConnectionString, loadStatements,
-                useTransaction: reloadReplace || !flow.Load.BatchUpsertToAvoidLockEscalation, ct).ConfigureAwait(false);
+                useTransaction: reloadReplace || truncateTarget || !flow.Load.BatchUpsertToAvoidLockEscalation, ct).ConfigureAwait(false);
+            if (truncateTarget)
+            {
+                Info("target.truncate", $"target {flow.Target.Table.QualifiedName} truncated and loaded in one transaction");
+            }
+
             Info("upsert.apply", reloadReplace
                 ? $"per-file replace on [{flow.Load.ReloadColumn}]: {rowsPurged} purged, {rowsInserted} inserted"
                 : $"{rowsInserted} inserted, {rowsUpdated} updated");
@@ -732,7 +741,7 @@ public sealed class IngestionFlowRunner
                     TypeChangeTiming.AfterLoad, typePolicy, retypeOptions, Trace, ct).ConfigureAwait(false));
             }
 
-            var insertCmd = loadStatements.FirstOrDefault(s => s.Kind is not LoadKind.Update and not LoadKind.Purge)?.Sql;
+            var insertCmd = loadStatements.FirstOrDefault(s => s.Kind is not LoadKind.Update and not LoadKind.Purge and not LoadKind.Truncate)?.Sql;
             var updateCmd = loadStatements.FirstOrDefault(s => s.Kind == LoadKind.Update)?.Sql;
 
             // 7a. PostProcessOnTarget: raw T-SQL on the target, after the load commits, outside the load
@@ -1640,6 +1649,47 @@ public sealed class IngestionFlowRunner
         }
     }
 
+    /// <summary>
+    /// Whether a run of a flow that replaces its target (<see cref="IngestionTarget.TruncateBeforeLoad"/>) empties it before
+    /// the load. A run that staged rows does. One that staged none keeps what the target holds, and warns: replacing a table
+    /// with nothing is more often a broken read than a source that emptied. Two cases are no fault of the read. A read past
+    /// the target's own watermark that found nothing new keeps the rows too, without a warning: emptying the target would
+    /// also take the watermark away. A read past a downstream table's watermark empties it: that target is a landing table,
+    /// which holds what one run read, and the rows it held are downstream already.
+    /// </summary>
+    private static async Task<bool> ReplacesTargetAsync(
+        IngestionFlow flow, IncrementalWindow window, long rowsStaged, string targetConnectionString,
+        Action<string, string> info, Action<string, string> warn, CancellationToken ct)
+    {
+        if (rowsStaged > 0 || flow.Target.AllowEmptySource || window.Anchor == WatermarkAnchor.Downstream)
+        {
+            return true;
+        }
+
+        var target = flow.Target.Table.QualifiedName;
+        if (window.Anchor == WatermarkAnchor.Target)
+        {
+            info("target.truncate", $"the source holds nothing past the target's own watermark, so {target} keeps the rows it holds");
+            return false;
+        }
+
+        await using var connection = new SqlConnection(targetConnectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = new SqlCommand(
+            $"SELECT CASE WHEN EXISTS (SELECT 1 FROM {SchemaQualified(flow.Target.Table)}) THEN 1 ELSE 0 END;", connection) { CommandTimeout = 0 };
+        if (Convert.ToInt32(await command.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) == 0)
+        {
+            info("target.truncate", $"the source returned no rows and {target} holds none, so there is nothing to replace");
+            return false;
+        }
+
+        warn("target.truncate",
+            $"the source returned no rows, so {target} was NOT truncated and keeps the rows it holds: a source that suddenly " +
+            "holds nothing is more often a broken read than one that emptied. Check the source and source.filter; if the " +
+            "source may be empty, set target.allowEmptySource: true, and such a run empties the target.");
+        return false;
+    }
+
     private static IReadOnlyList<LoadStatement> BuildLoadStatements(
         IngestionFlow flow,
         RelationalObject staging,
@@ -1974,6 +2024,12 @@ public sealed class IngestionFlowRunner
                     else
                     {
                         affected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
+
+                    if (statement.Kind == LoadKind.Truncate)
+                    {
+                        // TRUNCATE TABLE reports no count: the rows it replaces are not counted as deleted.
+                        continue;
                     }
 
                     if (statement.Kind == LoadKind.Update)
@@ -2371,6 +2427,10 @@ public sealed class IngestionFlowRunner
         /// <summary>The per-file replace purge (load.reloadColumn): a set-based DELETE of the batch's datasets
         /// whose affected-row count is attributed to rows deleted, not inserted or updated.</summary>
         Purge,
+
+        /// <summary>The whole-target replace (target.truncateBeforeLoad): the TRUNCATE that opens the load's
+        /// transaction. It reports no row count.</summary>
+        Truncate,
     }
 
     private sealed record LoadStatement(LoadKind Kind, string Sql, bool CountFromScalar = false, bool CountFromResultSet = false);

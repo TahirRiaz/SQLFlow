@@ -123,6 +123,15 @@ public sealed class YamlIngestionFlowLoader
                 $"{source}: 'versioning.insertUnknownDimensionRow' is not yet implemented; seed the unknown-member row explicitly for now.");
         }
 
+        // Only a target replaced on each run can be emptied by a source that returns no rows, so on any other flow the key
+        // would say something the run never does.
+        if ((targetYaml.AllowEmptySource ?? false) && !(targetYaml.TruncateBeforeLoad ?? false))
+        {
+            throw new FlowValidationException(
+                $"{source}: 'target.allowEmptySource' applies only with 'target.truncateBeforeLoad: true': it lets a source " +
+                "that returns no rows empty a target that is replaced on each run. Remove it, or set both.");
+        }
+
         // TRUNCATE TABLE is not a supported operation on a system-versioned table: SQL Server refuses it
         // outright. Legacy silently skipped the truncate when trgVersioning was on, which left the flow author
         // believing a full reload had happened when the load had in fact appended. Reject the contradiction
@@ -212,6 +221,7 @@ public sealed class YamlIngestionFlowLoader
                 Server = targetServer,
                 Table = ParseObject(targetYaml, "target", source),
                 TruncateBeforeLoad = targetYaml.TruncateBeforeLoad ?? false,
+                AllowEmptySource = targetYaml.AllowEmptySource ?? false,
                 ColumnStoreIndex = targetYaml.ColumnStoreIndex ?? false,
                 IdentityColumn = NullIfBlank(targetYaml.IdentityColumn),
                 DesiredIndexes = NullIfBlank(targetYaml.DesiredIndexes),
