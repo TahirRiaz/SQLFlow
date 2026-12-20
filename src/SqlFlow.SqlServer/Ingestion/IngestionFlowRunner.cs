@@ -498,6 +498,11 @@ public sealed class IngestionFlowRunner
             }
 
             Info("stage.copy", $"{rowsStaged} row(s) staged");
+            if (rowsStaged == 0
+                && await incremental.DescribeSourceBehindAsync(flow, window, resolvedSource, sourceDialect, ct).ConfigureAwait(false) is { } sourceBehind)
+            {
+                Warn("incremental.window", sourceBehind);
+            }
 
             // 4.5. Staging stays a HEAP for the plain set-based apply (one hash join reads it once; index
             //      maintenance would cost more than it buys). Only dataset processing indexes it: the ordered

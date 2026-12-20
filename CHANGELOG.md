@@ -129,6 +129,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **A run warns when an incremental source fell below its watermark.** A table recreated with its ids or dates counting
+  from the start again read as one with nothing new, on every run
+  ([a source that fell below the watermark](docs/reference/flow/ing-schema-incremental.md#a-source-that-fell-below-the-watermark)).
 - **Every sign-in and access change is kept in an access audit,** read on Admin > Access audit, at
   `GET /api/v1/access-audit` and with the VS Code extension's Open Access Audit, and removed after
   `ControlPlane:AccessAudit:RetentionDays` (400) ([Access audit](docs/reference/concepts/access-audit.md)).

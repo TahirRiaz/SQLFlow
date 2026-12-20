@@ -190,6 +190,16 @@ sqlflow run orders-ingestion.flow.yaml --full
 
 Default `false`. When on, the resolver additionally probes `MIN` of the watermark columns on the source (the date mark shifted back by the same `overlapDays`, so the comparison is symmetric). If the source MIN is below the target MAX, the window widens back to the source minimum with a `>=` comparison, reprocessing the whole source through the upsert. Use it when history in the source can be restated.
 
+### A source that fell below the watermark
+
+A run whose incremental read finds nothing asks the source for its own highest value of the watermark column. When that is below the watermark, the run warns: the source's newest rows were deleted, another flow raised the target's maximum, or the table was recreated and counts from the start again, and no incremental run reads rows below the watermark.
+
+```text
+the source holds nothing past the watermark, and its own highest [Id] is 2, below 1001 (target MAX [raw].[Orders]). ...
+```
+
+For a source that was recreated, empty the target and run again: the rows it holds from the old source keep the watermark where it is, and share their keys with the new ones. A source whose new rows already reach past the old maximum reads as any other, so a planned recreation is best followed by emptying the target at once.
+
 ### Downstream watermark anchoring (automatic)
 
 In a chained `pre -> ods` topology the landing (pre) flow's durable record of "what has already been ingested end to end" effectively lives in the ods (silver) table it feeds, not in the pre table it writes. So by default, whenever lineage resolves a single downstream table for an incremental flow, the high-water `MAX` is probed from that downstream (silver) table instead of the flow's own target. Deleting rows from the ods table lowers the watermark and the corresponding source rows are re-pulled on the next run: a self-healing backfill triggered by a downstream delete rather than a manual reload. There is no YAML key to enable this; bronze is driven by what silver holds. It applies to both `ing` flows (`IncrementalWindowResolver`) and file flows (`FlowRunner`).

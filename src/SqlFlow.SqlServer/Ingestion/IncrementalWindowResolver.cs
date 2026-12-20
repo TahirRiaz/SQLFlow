@@ -58,6 +58,10 @@ public sealed record IncrementalWindow
 
     /// <summary>The read took in what an earlier run's unfinished load read (<see cref="UnfinishedLoad"/>).</summary>
     public bool Resumes { get; init; }
+
+    /// <summary>The maxima whose predicate bounded the read; empty when <see cref="Anchor"/> is
+    /// <see cref="WatermarkAnchor.None"/>.</summary>
+    internal IReadOnlyList<IncrementalWindowResolver.Watermark> Maxima { get; init; } = [];
 }
 
 /// <summary>
@@ -192,6 +196,7 @@ public sealed class IncrementalWindowResolver
         string? watermark = null;
         string? watermarkSource = null;
         var anchor = WatermarkAnchor.None;
+        IReadOnlyList<Watermark> maxima = NoMarks;
 
         if (!flow.Incremental.IsIncremental)
         {
@@ -263,6 +268,7 @@ public sealed class IncrementalWindowResolver
 
                 (incExp, dateExp) = BuildPredicates(effective, op, sourceDialect);
                 watermark = DescribeMarks(effective);
+                maxima = effective.Where(m => m.Value is not null && m.IsDate == (incExp.Length == 0)).ToList();
 
                 // An earlier run's load stopped part way, so the target's maximum may stand above rows that never arrived:
                 // read what that run read as well. Both bounds are kept rather than the earlier one alone, because rows
@@ -295,8 +301,87 @@ public sealed class IncrementalWindowResolver
             Anchor = predicateApplied ? anchor : WatermarkAnchor.None,
             Bound = predicateApplied && !targetEmpty ? incExp.Length > 0 ? incExp : dateExp : string.Empty,
             Resumes = unfinished is not null,
+            Maxima = predicateApplied && anchor != WatermarkAnchor.None ? maxima : NoMarks,
         };
     }
+
+    /// <summary>
+    /// Why an incremental read that found nothing may never find anything, or null when it is only that nothing is new. The
+    /// read kept rows past the highest value its anchor holds. A source whose own highest value is the same has nothing new;
+    /// one whose highest value is below it holds rows no run reads: its newest rows were deleted, or the table was recreated
+    /// and counts from the start again. One probe of the source, asked only of a read that came back empty.
+    /// </summary>
+    public async Task<string?> DescribeSourceBehindAsync(
+        IngestionFlow flow, IncrementalWindow window, ResolvedConnection source, ISourceSqlDialect dialect, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+        ArgumentNullException.ThrowIfNull(window);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(dialect);
+        if (window.Maxima.Count == 0 || window.Resumes)
+        {
+            return null;
+        }
+
+        // Over the rows the flow selects, so one its own filter leaves out never hides that the rest fell behind.
+        var projections = window.Maxima.Select(m => $"MAX({dialect.QuoteIdentifier(m.Column)}) AS {dialect.QuoteIdentifier(m.Column)}");
+        var selected = AssembleWhere(flow.Source, fullLoadFlag: true, string.Empty, string.Empty, targetEmpty: true);
+        var sql = $"SELECT {string.Join(", ", projections)} FROM {dialect.QualifyObject(flow.Source.Table)} WHERE 1=1{selected}";
+        await using var connection = await _factory.OpenAsync(source, ct).ConfigureAwait(false);
+        var highest = await ReadMarksAsync(connection, sql, window.Maxima, ct).ConfigureAwait(false);
+
+        var behind = highest.Zip(window.Maxima).Where(p => p.First.Value is not null && IsBelow(p.First.Value, p.Second.Value!)).ToList();
+        if (behind.Count == 0)
+        {
+            return null;
+        }
+
+        var values = string.Join(" and ", behind.Select(p => $"[{p.First.Column}] is {FormatValue(p.First.Value!)}, below {FormatValue(p.Second.Value!)}"));
+        return $"the source holds nothing past the watermark, and its own highest {values} ({window.WatermarkSource}). Its newest rows were deleted, the table " +
+               "was recreated and counts from the start again, or another flow loads the same target (source.incrementalClause scopes the watermark to this " +
+               "one's rows). No run reads the rows below the watermark. A full load reads them once; if the source was recreated, empty the target first, " +
+               "since the rows it holds from the old source keep the watermark where it is.";
+    }
+
+    /// <summary>Whether the source's highest value is below the watermark by more than storing one value under two types can
+    /// account for. It is asked of a read that found nothing past the watermark, so the value is at most equal to it; a target
+    /// column that rounds (<c>datetime</c>, <c>smalldatetime</c>, a shorter decimal) can hold the same one a little higher.</summary>
+    private static bool IsBelow(object highest, object watermark)
+    {
+        if (AsDecimal(highest) is { } a && AsDecimal(watermark) is { } b)
+        {
+            return b - a >= 1;
+        }
+
+        if (highest is DateTimeOffset or DateTime && watermark is DateTimeOffset or DateTime)
+        {
+            return AsInstant(watermark) - AsInstant(highest) > TimeSpan.FromMinutes(1);
+        }
+
+        return highest is string text && watermark is string mark
+            ? !string.Equals(text.TrimEnd(), mark.TrimEnd(), StringComparison.OrdinalIgnoreCase)
+            : CompareScalar(highest, watermark) < 0;
+    }
+
+    private static decimal? AsDecimal(object value)
+    {
+        if (value is string text)
+        {
+            return decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+        }
+
+        try
+        {
+            return IsNumeric(value) ? Convert.ToDecimal(value, CultureInfo.InvariantCulture) : null;
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
+    }
+
+    private static DateTimeOffset AsInstant(object value)
+        => value is DateTimeOffset offset ? offset : new DateTimeOffset(DateTime.SpecifyKind((DateTime)value, DateTimeKind.Utc));
 
     private const string PredicateKey = "where";
 
@@ -697,7 +782,7 @@ public sealed class IncrementalWindowResolver
 
     private static string Escape(string identifier) => identifier.Replace("]", "]]", StringComparison.Ordinal);
 
-    private sealed record Watermark
+    internal sealed record Watermark
     {
         public required string Column { get; init; }
 
