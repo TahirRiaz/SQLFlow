@@ -149,6 +149,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **A host narrows SQLFlow's census to what it offers.** A census file whose top level is `narrow`, registered as a
+  module's census is, withholds values of a key, withholds keys with everything below them, and rewords a key's
+  description, for a product that has no reader for a source type, say; the editor, the language server and the MCP
+  server then neither offer nor document what it names. An MCP host leaves pages of SQLFlow's documentation out the
+  same way (`McpHost::without_docs`) ([module census files](tools/README.md#module-census-files)).
 - **A key that does nothing says so.** `sqlflow validate` and every run of a flow warn about a key its loader reads past,
   misspelled or under the wrong section, with its line and what was probably meant, about an option under a file source's
   `source.options` its reader does not read or whose value it cannot (`maxRows: ten`, `header: yes`), and about `load.skipUpdateExisting` and `load.skipInsertNew` under a history,
@@ -395,6 +400,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   durations too ([How long a run took](docs/reference/concepts/shadow-catalog.md#how-long-a-run-took)).
 
 ### Security
+- **A browser's Entra session ends one token lifetime after Entra last confirmed the account.** The session token
+  carries that moment (`idp_time`), a roll with a fresh ID token sets it again, and a roll without one keeps it, so an
+  account blocked or removed in Entra keeps its browser session at most `AccessTokenMinutes` rather than to
+  `SessionMaxDays`. A device token rolls as before
+  ([sessions roll](docs/reference/concepts/authentication-and-identity.md#sessions-roll-they-do-not-expire-under-the-user)).
+- **`landing.protect` reads XML without a document type declaration,** as the XML source reader and the acquire reader
+  do, so a payload that declares one is refused rather than having its entities expanded
+  ([data protection at the landing boundary](docs/reference/flow/api.md#data-protection-at-the-landing-boundary)).
 - **A session acts with its account as it stands, at every request.** Deactivating or deleting a user, or deleting
   their role, refuses their session, device and assistant tokens at the next request, and a demotion narrows them at
   once, as for a personal access token, rather than at the session's next renewal

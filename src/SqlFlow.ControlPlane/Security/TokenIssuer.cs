@@ -15,6 +15,12 @@ namespace SqlFlow.ControlPlane.Security;
 /// </summary>
 public sealed class TokenIssuer
 {
+    /// <summary>
+    /// The claim a session the external identity provider vouches for carries: when the provider last confirmed the account,
+    /// in Unix seconds (<see cref="Issue"/>).
+    /// </summary>
+    public const string ConfirmedClaim = "idp_time";
+
     private readonly JwtOptions _options;
     private readonly SigningCredentials _credentials;
 
@@ -36,10 +42,14 @@ public sealed class TokenIssuer
     /// is measured from the real sign-in rather than from the newest token. A device grant inherits the approving
     /// session's value, so approving a device never extends the approver's own cap. Leave it null for a credential
     /// that must not roll (the break-glass bootstrap token, or a device approved by a credential that does not roll
-    /// itself). <c>/auth/renew</c> refuses anything without this claim.</para></summary>
+    /// itself). <c>/auth/renew</c> refuses anything without this claim.</para>
+    /// <para><paramref name="confirmedUtc"/> marks a session the external identity provider vouches for (a browser's
+    /// Entra sign-in): when it last confirmed the account, carried as <see cref="ConfirmedClaim"/>. The token then lives no
+    /// later than one access-token lifetime past that moment, so a session the provider stops confirming (a blocked or
+    /// removed account) ends within that lifetime however it rolls.</para></summary>
     public TokenResult Issue(
         string subject, IReadOnlyList<string> scopes, DateTime nowUtc, string? role = null, Guid? userId = null,
-        DateTime? authTimeUtc = null)
+        DateTime? authTimeUtc = null, DateTime? confirmedUtc = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(subject);
         ArgumentNullException.ThrowIfNull(scopes);
@@ -47,14 +57,38 @@ public sealed class TokenIssuer
         var claims = SubjectClaims(subject, scopes, role, userId);
         if (authTimeUtc is { } authTime)
         {
-            var seconds = new DateTimeOffset(DateTime.SpecifyKind(authTime, DateTimeKind.Utc)).ToUnixTimeSeconds();
-            claims.Add(new Claim(
-                JwtRegisteredClaimNames.AuthTime,
-                seconds.ToString(CultureInfo.InvariantCulture),
-                ClaimValueTypes.Integer64));
+            claims.Add(UnixTimeClaim(JwtRegisteredClaimNames.AuthTime, authTime));
         }
 
-        return Sign(claims, nowUtc, nowUtc.AddMinutes(_options.AccessTokenMinutes));
+        var expiresUtc = nowUtc.AddMinutes(_options.AccessTokenMinutes);
+        if (confirmedUtc is { } confirmed)
+        {
+            var confirmedUntil = ConfirmedUntil(confirmed);
+            if (confirmedUntil <= nowUtc)
+            {
+                throw new InvalidOperationException(
+                    $"The identity provider last confirmed this account at {confirmed:O}, more than a token's lifetime ago; a session can no longer be issued on it.");
+            }
+
+            claims.Add(UnixTimeClaim(ConfirmedClaim, confirmed));
+            if (confirmedUntil < expiresUtc)
+            {
+                expiresUtc = confirmedUntil;
+            }
+        }
+
+        return Sign(claims, nowUtc, expiresUtc);
+    }
+
+    /// <summary>The latest moment a session whose account the provider last confirmed at <paramref name="confirmedUtc"/>
+    /// may run to: one access-token lifetime later.</summary>
+    public DateTime ConfirmedUntil(DateTime confirmedUtc)
+        => DateTime.SpecifyKind(confirmedUtc, DateTimeKind.Utc).AddMinutes(_options.AccessTokenMinutes);
+
+    private static Claim UnixTimeClaim(string type, DateTime utc)
+    {
+        var seconds = new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        return new Claim(type, seconds.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64);
     }
 
     /// <summary>

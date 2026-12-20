@@ -74,6 +74,7 @@
     "src/lib/paging.ts",
     "src/lib/runTiming.ts",
     "src/lib/runValues.ts",
+    "src/lib/traceText.ts",
     "src/features/runs/runCountColumns.ts",
     "src/features/runs/runInputs.ts",
     "src/features/runs/keyMatch.ts",

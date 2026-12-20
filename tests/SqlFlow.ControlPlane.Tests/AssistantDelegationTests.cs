@@ -134,7 +134,8 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
         using var client = _factory.CreateClient();
         var nowUtc = DateTime.UtcNow;
         var signedIn = nowUtc.AddDays(-3);
-        var approver = Issuer().Issue("approver", ["read", "operate"], nowUtc, "Operator", Guid.NewGuid(), signedIn).Token;
+        var approver = Issuer().Issue(
+            "approver", ["read", "operate"], nowUtc, "Operator", Guid.NewGuid(), signedIn, confirmedUtc: nowUtc.AddMinutes(-1)).Token;
 
         var deviceToken = await ApprovedDeviceTokenAsync(client, approver);
 
@@ -144,6 +145,10 @@ public sealed class AssistantDelegationTests : IClassFixture<ControlPlaneAppFact
         Assert.Equal(
             new DateTimeOffset(signedIn).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
             authTime.Value);
+
+        // It does not take the time Entra last confirmed the approver's browser session: its client holds no Microsoft
+        // sign-in to confirm the account again, so it rolls to the cap, as a device always has.
+        Assert.False(jwt.TryGetClaim(TokenIssuer.ConfirmedClaim, out _));
     }
 
     [Fact]

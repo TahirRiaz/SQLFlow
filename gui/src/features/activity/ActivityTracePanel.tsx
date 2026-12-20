@@ -1,19 +1,8 @@
 import { useMemo } from "react";
 import { TraceLog, type TraceLine } from "@/components/TraceLog";
 import { downloadFileName } from "@/lib/download";
-import { parseUtc } from "../../lib/time";
-import type { ActivityEvent } from "../../api/types";
+import { traceLinesText } from "@/lib/traceText";
 import { useActivityTraceStream } from "./useActivityTraceStream";
-
-/** The whole trace as one plain-text block, for Copy trace and Download (the panel's terminal-log layout). */
-function traceToText(entries: ActivityEvent[]): string {
-  return entries
-    .map((e) => {
-      const time = parseUtc(e.timestampUtc).toISOString().slice(11, 23);
-      return `${time}  ${(e.step ?? e.level).toUpperCase().padEnd(10)} ${e.message ?? ""}`;
-    })
-    .join("\n");
-}
 
 /**
  * The bottom-panel trace view for one control-plane operation (a repository sync, a lineage computation, ...):
@@ -60,7 +49,7 @@ export function ActivityTracePanel({
       ended={ended}
       failed={failed}
       currentGroup={latest?.activityId}
-      text={() => traceToText(entries)}
+      text={() => traceLinesText(lines)}
       fileName={downloadFileName([kind, subject, "trace"], "log")}
       emptyLive="Waiting for the operation to start…"
       emptyEnded="No trace to show."

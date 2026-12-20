@@ -16,6 +16,16 @@ namespace SqlFlow.Acquire.Runtime.Protection;
 /// </summary>
 internal static class XmlProtection
 {
+    /// <summary>
+    /// A landed payload is a remote system's: no DTD, so no entity it declares is expanded, and nothing resolved from
+    /// outside it, as <see cref="XmlPathReader"/> reads the same payloads.
+    /// </summary>
+    private static readonly XmlReaderSettings Settings = new()
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+    };
+
     public static byte[] Apply(
         ReadOnlyMemory<byte> content,
         IReadOnlyList<AcquireProtectRule> rules,
@@ -24,7 +34,9 @@ internal static class XmlProtection
         XDocument document;
         try
         {
-            document = XDocument.Parse(Encoding.UTF8.GetString(content.Span), LoadOptions.PreserveWhitespace);
+            using var text = new StringReader(Encoding.UTF8.GetString(content.Span));
+            using var reader = XmlReader.Create(text, Settings);
+            document = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
         }
         catch (XmlException ex)
         {

@@ -155,6 +155,15 @@ impl DocsIndex {
         Ok(())
     }
 
+    /// Takes the page `id` out of the index: it is no longer listed, searched or fetched, and a related list naming it
+    /// leaves it out. True when the index held it.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.docs.len();
+        self.docs.retain(|d| d.id != id);
+        let body = self.bodies.remove(id).is_some();
+        body || self.docs.len() != before
+    }
+
     pub fn len(&self) -> usize {
         self.docs.len()
     }

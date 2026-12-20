@@ -54,6 +54,26 @@ block a loader would ignore is reported rather than accepted. `KeyCensusModelTes
 loader reads: each key the model binds is documented, each documented key is bound, `sharedBlocks` names what the model
 binds, and a number or a boolean is typed so.
 
+A host that does not offer part of what SQLFlow's own flow kinds document (a source type it has no reader for) narrows
+SQLFlow's census with a file whose top level is `narrow`, registered through the same calls as a module's census:
+
+```json
+{
+  "narrow": {
+    "values": { "source.type": ["sqlite"] },
+    "keys": ["source.options.sqliteMode"],
+    "descriptions": { "source.type": "The readers this host has: ..." }
+  }
+}
+```
+
+- `values` withholds values of a key that takes values, `keys` withholds keys with every key below each, and
+  `descriptions` gives a key the description it reads with instead of SQLFlow's, for one whose text names what was left
+  out. The editor then neither completes nor documents what was withheld, and flags it where an author writes it.
+- Every path and value must be one SQLFlow's flow censuses document, so a key renamed upstream stops the registration
+  rather than going on being offered. The file names no `flowType` or `documentType` and documents no key; registered
+  again, it replaces the one before (`census::register` answers `CensusKind::Narrowing`).
+
 `sqlflow-lsp` registers every `*.json` file of the directories its client names in the initialization options
 (`{ "censusDirectories": ["..."] }`) and logs what it registered and what it skipped; the WebAssembly engine takes a file
 through `register_census(json)`, which the GUI calls for each census a GUI module contributes. A document whose
@@ -338,7 +358,10 @@ access token it mints), the name `install` registers it under, and the prefix of
 A host also says which of SQLFlow's own tools it does not offer (`McpHost::without_tools`): a product that answers from
 metadata alone leaves out the tools that read rows (`prepare_query`, `run_query` and the rest of the data-operations
 surface). A tool left out is neither listed nor callable, and the instructions end by naming what is not offered, since
-other tools' descriptions still refer to it.
+other tools' descriptions still refer to it. In the same way it leaves out pages of SQLFlow's documentation
+(`McpHost::without_docs`), such as the page of a source type it has no reader for: a page left out is neither listed,
+searched nor fetched, a related list naming it leaves it out, and a module may index a page of its own under its id. An
+id that is not one of SQLFlow's pages stops the host at start.
 
 Everything a module declares is checked when the host starts, and a problem stops the server with a message naming the
 module: a name another module took, a tool SQLFlow's server already has, a page id already indexed, a census that does

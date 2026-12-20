@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -5,6 +6,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
 using SqlFlow.Catalog;
 using SqlFlow.ControlPlane.Api;
 using SqlFlow.ControlPlane.Configuration;
@@ -490,6 +492,75 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
     }
 
     [SkippableFact]
+    public async Task Renew_OfAnEntraSession_WithoutAFreshIdToken_EndsOneTokenLifetimeAfterEntraLastConfirmedTheAccount()
+    {
+        var cs = CatalogTestDb.Require();
+        await CatalogDatabase.MigrateAsync(cs);
+        var objectId = Guid.NewGuid().ToString("N");
+        var username = $"sso-confirm-{Guid.NewGuid():N}@example.test";
+
+        try
+        {
+            using var factory = EntraEnabledFactory(cs, new FakeTokenValidator(token =>
+                token == "valid-entra-token" ? new ExternalUserProfile(objectId, username, null, null, ["SqlFlow.Viewer"]) : null));
+            using var client = factory.CreateClient();
+            var issuer = factory.Services.GetRequiredService<TokenIssuer>();
+            var lifetime = TimeSpan.FromMinutes(
+                factory.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ControlPlaneOptions>>().Value.Jwt.AccessTokenMinutes);
+
+            // The sign-in's session carries when Entra confirmed the account.
+            var signedIn = new JsonWebTokenHandler().ReadJsonWebToken((await ExchangeAsync(client)).AccessToken);
+            Assert.True(signedIn.TryGetClaim(TokenIssuer.ConfirmedClaim, out _));
+            var userId = Guid.Parse(signedIn.GetClaim("uid").Value);
+            var nowUtc = DateTime.UtcNow;
+            string Session(DateTime? confirmedUtc)
+                => issuer.Issue(username, ["read"], nowUtc, RoleNames.Viewer, userId, nowUtc.AddDays(-1), confirmedUtc).Token;
+
+            // Confirmed half a lifetime ago, the session rolls without a fresh ID token, but only to the end of that lifetime,
+            // and keeps the time Entra confirmed it.
+            var halfway = nowUtc - (lifetime / 2);
+            using (var rolled = await SendAsync(client, Session(halfway), HttpMethod.Post, "/api/v1/auth/renew", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, rolled.StatusCode);
+                var session = (await rolled.Content.ReadFromJsonAsync<SessionResponse>())!;
+                Assert.InRange(session.ExpiresIn, (lifetime / 2).TotalSeconds - 120, (lifetime / 2).TotalSeconds + 1);
+                Assert.Equal(
+                    new DateTimeOffset(halfway).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
+                    new JsonWebTokenHandler().ReadJsonWebToken(session.AccessToken).GetClaim(TokenIssuer.ConfirmedClaim).Value);
+            }
+
+            // With under a minute of it left, the roll is refused: the person signs in with Microsoft again, which a
+            // blocked or removed account cannot.
+            var spent = Session(nowUtc - lifetime + TimeSpan.FromSeconds(50));
+            using (var refused = await SendAsync(client, spent, HttpMethod.Post, "/api/v1/auth/renew", null))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+                Assert.Contains("Sign in with Microsoft again", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            }
+
+            // A fresh ID token confirms the account again, and the session runs a whole lifetime from now.
+            using (var confirmed = await SendAsync(client, spent, HttpMethod.Post, "/api/v1/auth/renew", new RenewRequest("valid-entra-token")))
+            {
+                Assert.Equal(HttpStatusCode.OK, confirmed.StatusCode);
+                var session = (await confirmed.Content.ReadFromJsonAsync<SessionResponse>())!;
+                Assert.InRange(session.ExpiresIn, lifetime.TotalSeconds - 120, lifetime.TotalSeconds + 1);
+            }
+
+            // A session Entra does not vouch for (a device grant, whose client holds no Microsoft sign-in) rolls as before.
+            using (var device = await SendAsync(client, Session(confirmedUtc: null), HttpMethod.Post, "/api/v1/auth/renew", null))
+            {
+                Assert.Equal(HttpStatusCode.OK, device.StatusCode);
+                var session = (await device.Content.ReadFromJsonAsync<SessionResponse>())!;
+                Assert.False(new JsonWebTokenHandler().ReadJsonWebToken(session.AccessToken).TryGetClaim(TokenIssuer.ConfirmedClaim, out _));
+            }
+        }
+        finally
+        {
+            await CleanupUsersAsync(cs, username);
+        }
+    }
+
+    [SkippableFact]
     public async Task Renew_RollsALiveSessionOntoAFreshToken_ThatOpensTheSameSurface()
     {
         var cs = CatalogTestDb.Require();
@@ -842,6 +913,8 @@ public sealed class IdentityApiTests : IClassFixture<ControlPlaneAppFactory>
         }
 
         public HttpClient CreateClient() => _host.CreateClient();
+
+        public IServiceProvider Services => _host.Services;
 
         public void Dispose()
         {
