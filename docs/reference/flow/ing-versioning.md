@@ -213,7 +213,7 @@ Accepted by the schema and carried on the parsed model for fidelity with the leg
   'versioning.scd2' validFromColumn, validToColumn, and currentFlagColumn must be three distinct names (got '<validFrom>', '<validTo>', '<currentFlag>').
   ```
 
-Additionally, the SQL generator (src/SqlFlow.SqlServer/Schema/UpsertGenerator.cs) refuses to combine SCD2 with a dataset-partitioned load: `A dataset-column load (DataSetColumn) cannot be combined with SCD2 versioning.` Under SCD2, `load.skipUpdateExisting` and `load.skipInsertNew` do not apply; the SCD2 statement set replaces the plain UPDATE/INSERT branches entirely.
+Additionally, the SQL generator (src/SqlFlow.SqlServer/Schema/UpsertGenerator.cs) refuses to combine SCD2 with a dataset-partitioned load: `A dataset-column load (DataSetColumn) cannot be combined with SCD2 versioning.` Under SCD2, `load.skipUpdateExisting` and `load.skipInsertNew` do not apply: the SCD2 statement set replaces the plain UPDATE/INSERT branches entirely, and `sqlflow validate` and every run warn when one is set.
 
 ### Period columns and schema evolution
 

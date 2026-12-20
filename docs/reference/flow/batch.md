@@ -64,7 +64,7 @@ sqlflow run samples/seed/seed-batch.flow.yaml
 | `maxParallel` | integer | no | `0` | Concurrency cap within a wave; `0` means unbounded (the whole wave at once). |
 | `connect` | string | no | `auto` | `auto`, `always`, or `never`: whether lineage connects to the databases to derive ordering. |
 
-Unknown keys are ignored by the loader (`IgnoreUnmatchedProperties`). Blank list entries are trimmed and dropped.
+An unknown key does nothing and is named in a warning ([loading and error contract](./overview.md#loading-and-error-contract)). Blank list entries are trimmed and dropped.
 
 ### name
 

@@ -77,6 +77,11 @@ public sealed record DocumentExecutionOptions
     /// which runs the file it was given) adds nothing.</summary>
     public string? Origin { get; init; }
 
+    /// <summary>What the executed document says that the run will not do (<c>FlowDocument.Notices</c>): each is a warning at
+    /// the head of the run's trace, so a key its loader reads past is seen on the run it did nothing for. Set by the document
+    /// executor from the document it runs.</summary>
+    public IReadOnlyList<string> Notices { get; init; } = [];
+
     /// <summary>The git commit of the repository the executed document was read at, when the run is pinned to one: set by
     /// the node worker from the run's pin, whether it ran the catalog's snapshot of that commit's flow file or a checkout
     /// of the commit. An executor that records what a run did can name the version of the estate it did it under without
@@ -99,6 +104,15 @@ public sealed record DocumentExecutionOptions
             events.Publish(new SqlFlow.Core.Model.FlowEvent { RunId = RunId ?? Guid.Empty, FlowName = FlowName, Message = Origin, Stage = "run.origin" });
         }
 
+        foreach (var notice in Notices)
+        {
+            events.Publish(new SqlFlow.Core.Model.FlowEvent
+            {
+                RunId = RunId ?? Guid.Empty, FlowName = FlowName, Message = notice, Stage = NoticeStage,
+                Level = SqlFlow.Core.Model.FlowEventLevel.Warning,
+            });
+        }
+
         // A run that carries supplied references says on its trace where each reference it resolves takes its value: the
         // configuration the control plane supplied, or the node's own environment. Names only, once each, bounded.
         SuppliedReferences.ReportTo(use => events.Publish(new SqlFlow.Core.Model.FlowEvent
@@ -108,6 +122,9 @@ public sealed record DocumentExecutionOptions
 
         return events;
     }
+
+    /// <summary>The stage of the trace lines that say what the document asks for and the run will not do.</summary>
+    public const string NoticeStage = "run.document";
 
     /// <summary>The stage of the trace lines that say where a run's references take their values.</summary>
     public const string ReferenceStage = "run.reference";

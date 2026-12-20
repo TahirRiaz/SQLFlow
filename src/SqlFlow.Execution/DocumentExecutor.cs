@@ -123,6 +123,8 @@ public sealed class DocumentExecutor : IDocumentRunner
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(options);
 
+        options = options with { Notices = document.Notices };
+
         // The run resolves its references with the values the control plane supplied, ahead of this process's environment,
         // for its whole execution, whatever its kind (an embedded health check included): one scope here rather than one
         // resolver per runner, so a file flow's target, an ingestion flow's connections and a module kind's endpoints all

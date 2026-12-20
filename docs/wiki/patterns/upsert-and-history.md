@@ -59,8 +59,8 @@ history is not wanted. A read that returns no rows keeps the table and warns: an
 source that always has rows is nearly always a broken read, and replacing the table with it would lose
 the one copy. `target.allowEmptySource: true` is for a source that can really be empty.
 
-`truncateBeforeLoad` goes under `target:`. Put it under `load:` and it is silently ignored, because
-the loader ignores unmatched properties; see [ignored-yaml-keys](../incidents/ignored-yaml-keys.md).
+`truncateBeforeLoad` goes under `target:`. Put it under `load:` and it does nothing but warn, because
+the loader reads past unmatched properties; see [ignored-yaml-keys](../incidents/ignored-yaml-keys.md).
 
 **Truncate-reload plus a paused schedule loses data permanently** when the source only exposes
 current state. There is no window to re-read: whatever was current while the schedule was off is

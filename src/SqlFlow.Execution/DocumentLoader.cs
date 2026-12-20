@@ -17,24 +17,24 @@ public static class DocumentLoader
     /// and an export flow's target path resolve against the document's directory, and the <c>.sql</c> files a file,
     /// ingestion or stored-procedure flow lists under <c>sqlModules:</c> are read from beside it and checked. Every
     /// load also runs the secret-hygiene check, so an embedded credential warns on validate AND run, before it reaches a
-    /// commit. The warning is
-    /// surfaced through <paramref name="onSecretWarning"/>; a null sink loads silently.</summary>
-    public static FlowDocument Load(YamlDocumentLoader documents, string file, Action<string>? onSecretWarning = null)
+    /// commit, and passes on what the document says that the flow will not do (<see cref="FlowDocument.Notices"/>). Both are
+    /// surfaced through <paramref name="onWarning"/>; a null sink loads silently.</summary>
+    public static FlowDocument Load(YamlDocumentLoader documents, string file, Action<string>? onWarning = null)
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
-        return Prepare(documents.LoadFile(file), file, onSecretWarning);
+        return Prepare(documents.LoadFile(file), file, onWarning);
     }
 
     /// <summary>Loads a flow document from <paramref name="yaml"/>, the text of <paramref name="file"/> as an editor holds
     /// it (saved or not), exactly as <see cref="Load(YamlDocumentLoader, string, Action{string}?)"/> loads the file: the
-    /// same file-relative fixups against the file's folder, and the same secret-hygiene check.</summary>
-    public static FlowDocument Load(YamlDocumentLoader documents, string file, string yaml, Action<string>? onSecretWarning = null)
+    /// same file-relative fixups against the file's folder, and the same warnings.</summary>
+    public static FlowDocument Load(YamlDocumentLoader documents, string file, string yaml, Action<string>? onWarning = null)
     {
         ArgumentNullException.ThrowIfNull(documents);
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
         ArgumentNullException.ThrowIfNull(yaml);
-        return Prepare(documents.Parse(yaml, file), file, onSecretWarning);
+        return Prepare(documents.Parse(yaml, file), file, onWarning);
     }
 
     /// <summary>The file-relative fixups and the secret-hygiene check every load applies to a parsed document, and the
@@ -42,7 +42,7 @@ public static class DocumentLoader
     /// procedure, function or view, so validate refuses a file a run would refuse, and a run deploys exactly what was
     /// checked.</summary>
     /// <exception cref="SqlFlow.Core.FlowValidationException">A module file is missing, unreadable, or not one module.</exception>
-    private static FlowDocument Prepare(FlowDocument parsed, string file, Action<string>? onSecretWarning)
+    private static FlowDocument Prepare(FlowDocument parsed, string file, Action<string>? onWarning)
     {
         var document = parsed switch
         {
@@ -70,9 +70,13 @@ public static class DocumentLoader
             var other => other,
         };
 
-        if (onSecretWarning is not null)
+        if (onWarning is not null)
         {
-            WarnOnEmbeddedSecrets(document, file, onSecretWarning);
+            WarnOnEmbeddedSecrets(document, file, onWarning);
+            foreach (var notice in document.Notices)
+            {
+                onWarning($"WARN  {file}: {notice}");
+            }
         }
 
         return document;
@@ -116,7 +120,7 @@ public static class DocumentLoader
 
     /// <summary>The source-control guard: a connection literal that embeds a credential gets a loud warning
     /// naming the canonical alternatives, routed to the supplied sink. The value itself is never echoed.</summary>
-    private static void WarnOnEmbeddedSecrets(FlowDocument document, string file, Action<string> onSecretWarning)
+    private static void WarnOnEmbeddedSecrets(FlowDocument document, string file, Action<string> onWarning)
     {
         var connections = document switch
         {
@@ -137,7 +141,7 @@ public static class DocumentLoader
         {
             if (SecretHygiene.LooksLikeEmbeddedSecret(reference))
             {
-                onSecretWarning(SecretHygiene.Warning(alias, file));
+                onWarning(SecretHygiene.Warning(alias, file));
             }
         }
     }

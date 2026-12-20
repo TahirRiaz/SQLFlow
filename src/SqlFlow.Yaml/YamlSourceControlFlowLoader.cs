@@ -31,6 +31,9 @@ public sealed class YamlSourceControlFlowLoader
 {
     private const string SourceConnectionName = "source";
 
+    /// <summary>The model the loader deserializes into, for the check of the keys it reads past (<see cref="UnreadKeys"/>).</summary>
+    internal static Type Model => typeof(SourceControlYaml);
+
     private readonly IDeserializer _deserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .IgnoreUnmatchedProperties()

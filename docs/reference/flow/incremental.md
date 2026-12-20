@@ -61,7 +61,7 @@ incremental:
 | `watermarkOverlap` | double | no | `0` | Overlap subtracted from the row-level watermark: days for date/datetime columns, raw units for numeric columns, ignored for text. |
 | `fullLoad` | bool | no | `false` | Ignore the watermark and reload everything, in either mode. |
 
-The block is parsed by `MapIncremental` in src/SqlFlow.Yaml/YamlFlowLoader.cs into the `IncrementalSpec` record in src/SqlFlow.Core/Model/FlowDefinition.cs. Keys are camelCase; unknown keys are ignored by the YAML deserializer.
+The block is parsed by `MapIncremental` in src/SqlFlow.Yaml/YamlFlowLoader.cs into the `IncrementalSpec` record in src/SqlFlow.Core/Model/FlowDefinition.cs. Keys are camelCase; an unknown key does nothing and is named in a warning.
 
 ### `table`
 

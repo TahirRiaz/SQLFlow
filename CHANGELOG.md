@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **A key that does nothing says so.** `sqlflow validate` and every run of a flow warn about a key its loader reads past,
+  misspelled or under the wrong section, with its line and what was probably meant, and about `load.skipUpdateExisting`
+  and `load.skipInsertNew` under a history, which ignores them
+  ([loading and error contract](docs/reference/flow/overview.md#loading-and-error-contract)).
 - **A run warns when an incremental source fell below its watermark.** A table recreated with its ids or dates counting
   from the start again read as one with nothing new, on every run
   ([a source that fell below the watermark](docs/reference/flow/ing-schema-incremental.md#a-source-that-fell-below-the-watermark)).

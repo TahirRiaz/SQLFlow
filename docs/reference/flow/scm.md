@@ -92,7 +92,7 @@ This scripts the connection's default catalog into a local git repository at `./
 | `scripting.excludeSchemas` | list of string | no | `[raw]` | Schemas skipped whole, the schema itself and every object in it. Defaults to the engine's staging schema. |
 | `scripting.parallelism` | integer | no | `8` | How many connections script objects concurrently, 1 to 32. Changes wall-clock only, never the snapshot. |
 
-Unmatched YAML keys are ignored (the loader is built with `IgnoreUnmatchedProperties`), so a typo in an optional key silently drops it; `sqlflow validate` confirms what actually parsed.
+An unknown key does nothing and is named in a warning by `sqlflow validate` and by every run ([loading and error contract](./overview.md#loading-and-error-contract)).
 
 ## name
 

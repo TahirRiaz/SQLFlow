@@ -112,7 +112,7 @@ The business key the upsert matches on. The apply is an explicit staged UPDATE t
 
 ### load.skipUpdateExisting and load.skipInsertNew
 
-`skipUpdateExisting: true` drops the UPDATE branch (insert-only). `skipInsertNew: true` drops the INSERT branch (update-only). Both default false.
+`skipUpdateExisting: true` drops the UPDATE branch (insert-only). `skipInsertNew: true` drops the INSERT branch (update-only). Both default false. Neither applies to a history (`versioning.scd2`), which warns when one is set.
 
 ### load.matchKeysInSourceAndTarget
 

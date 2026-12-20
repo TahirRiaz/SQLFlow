@@ -20,6 +20,9 @@ public sealed record BatchDocument
 /// </summary>
 public sealed class YamlBatchFlowLoader
 {
+    /// <summary>The model the loader deserializes into, for the check of the keys it reads past (<see cref="UnreadKeys"/>).</summary>
+    internal static Type Model => typeof(BatchYaml);
+
     private readonly IDeserializer _deserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .IgnoreUnmatchedProperties()

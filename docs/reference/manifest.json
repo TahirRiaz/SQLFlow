@@ -2819,6 +2819,7 @@
       "summary": "A key match withheld above matchKeys.thresholdPercent: the share it weighs, the run warning, run.json's matchKeys, the note on the target, a run's own thresh...",
       "keywords": [
         "thresholdPercent",
+        "allowEmptySource",
         "matchKeysThresholdPercent",
         "matchKeysThresholdRows",
         "match-keys-threshold",
@@ -5443,9 +5444,9 @@
       "id": "wiki-ignored-yaml-keys",
       "corpus": "wiki",
       "path": "incidents/ignored-yaml-keys.md",
-      "title": "A misspelled or misplaced YAML key does nothing, and says nothing",
+      "title": "A misspelled or misplaced YAML key does nothing, and said nothing until it was made a warning",
       "type": "incident",
-      "summary": "Loaders ignore unmatched properties, so a wrong or misplaced key is dropped in silence; a live production flow sets a retry knob that does not exist.",
+      "summary": "A wrong or misplaced key binds to nothing, so the flow runs without it; a live flow set a knob that does not exist. Validate and every run now warn.",
       "keywords": [
         "ignoreUnmatchedProperties",
         "silent",
@@ -5461,6 +5462,7 @@
         "wiki-census-drift"
       ],
       "sourceRefs": [
+        "src/SqlFlow.Yaml/UnreadKeys.cs",
         "src/SqlFlow.Yaml/YamlAcquireFlowLoader.cs",
         "src/SqlFlow.Core/Acquire/AcquireFlow.cs"
       ]

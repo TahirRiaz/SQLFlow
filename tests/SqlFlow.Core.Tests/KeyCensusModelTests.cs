@@ -44,25 +44,6 @@ public sealed class KeyCensusModelTests
     /// no kind's model needs to bind it. The engine merges it from keys.json into every kind that runs.</summary>
     private static readonly string[] Envelope = ["flowType", "documentType", "schedule", "mode"];
 
-    /// <summary>Keys a model binds because it serves two places, which the loader reads in one of them only.</summary>
-    private static readonly Dictionary<string, string[]> BoundButNotRead = new(StringComparer.Ordinal)
-    {
-        // An ingestion flow's source and target share IngestionEndpointYaml; the loader reads the source-only keys on
-        // the source and the target-only keys on the target (YamlIngestionFlowLoader.Map).
-        ["ing"] =
-        [
-            "source.truncateBeforeLoad", "source.allowEmptySource", "source.columnStoreIndex", "source.identityColumn", "source.desiredIndexes",
-            "target.filter", "target.filterIsAppend", "target.incrementalClause", "target.ignoreColumns", "target.dataSetColumn",
-        ],
-        // A copy's source and target share CopyEndpointYaml; a target is written, never listed, so its selection keys
-        // are not read (AzureBlobCopyEndpoint.TargetHashIndexAsync lists the whole target).
-        ["cpy"] =
-        [
-            "target.pattern", "target.recursive", "target.modifiedWithinDays",
-            "items[].target.pattern", "items[].target.recursive", "items[].target.modifiedWithinDays",
-        ],
-    };
-
     private static readonly string[] SharedBlocks = ["connections", "invokes", "servicePrincipals", "preProcess", "postProcess", "preInvoke", "postInvoke", "sqlModules"];
 
     public static TheoryData<string> KindNames => new(Kinds.Keys);
@@ -73,7 +54,7 @@ public sealed class KeyCensusModelTests
     {
         var census = Census(kind);
         var model = ModelPaths.Of(Model(kind));
-        var exempt = BoundButNotRead.GetValueOrDefault(kind, []);
+        var exempt = UnreadKeys.BoundButNotRead.GetValueOrDefault(kind, []);
         var missing = model.Paths.Keys
             .Where(p => !p.EndsWith("[]", StringComparison.Ordinal) && !IsEnvelope(p) && !exempt.Contains(p))
             .Where(p => !Resolves(census, Segments(p)))
