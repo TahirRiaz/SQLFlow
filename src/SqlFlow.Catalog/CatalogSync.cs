@@ -367,6 +367,7 @@ public sealed class CatalogSync
             // so it is a single retriable unit. The control plane enables connection resiliency
             // (EnableRetryOnFailure); EF then forbids a user-initiated transaction unless wrapped this way. A
             // retried attempt re-stages its rows from the phase-one artifacts, never from half-tracked state.
+            EstateFollowUp? followUp = null;
             var synced = await CatalogTransaction.InSerializableAsync(context, async () =>
             {
                 // The repo's schedule-name lock comes first, before this transaction takes any other lock, so the
@@ -385,7 +386,7 @@ public sealed class CatalogSync
                 var pipelineTally = await ApplyPipelinesAsync(context, repoId, nowUtc, pipelines, presentIds, stageable, excludedFlowPaths, brokenPaths, ct).ConfigureAwait(false);
                 var runTally = await ApplyRunsAsync(context, repoId, runs, runsSkipped, runsFailed, report, nowUtc, ct).ConfigureAwait(false);
 
-                (int Objects, int Superseded, int Columns, int Edges, int FlowDeps, int Waves, bool Connected, int PreservedDerived) lineage;
+                (int Objects, int Columns, int Edges, int FlowDeps, int Waves, bool Connected, int PreservedDerived, EstateFollowUp? FollowUp) lineage;
                 if (report is not null)
                 {
                     lineage = await ApplyLineageAsync(
@@ -416,8 +417,10 @@ public sealed class CatalogSync
                     // else: no lineage input changed since the stored state (same content hashes, no additions or
                     // removals, no new runs, offline): the stored objects, edges, waves, and dependencies are
                     // already current, so the recompute is skipped and nothing lineage-related is written.
-                    lineage = (0, 0, 0, 0, 0, 0, false, 0);
+                    lineage = (0, 0, 0, 0, 0, false, 0, null);
                 }
+
+                followUp = lineage.FollowUp;
 
                 // The document families registered modules add reconcile in the same transaction, so a sync is one
                 // atomic view of the repository. Their warnings are collected per attempt, so a retried transaction
@@ -455,7 +458,6 @@ public sealed class CatalogSync
                     SchemaChangesAdded = runTally.SchemaChanges,
                     TypeChangesAdded = runTally.TypeChanges,
                     ObjectsUpserted = lineage.Objects,
-                    ObjectsSuperseded = lineage.Superseded,
                     ObjectColumns = lineage.Columns,
                     LineageEdges = lineage.Edges,
                     LineageEdgesPreserved = lineage.PreservedDerived,
@@ -466,12 +468,14 @@ public sealed class CatalogSync
                 };
             }, ct).ConfigureAwait(false);
 
-            // ---- Phase three, once the pass has committed: forget the database objects nothing knows any more. It
+            // ---- Phase three, once the pass has committed: settle what every repository shares (the objects' order in the
+            // estate, the objects this pass superseded), and forget the database objects nothing knows any more. It
             // reads the whole registry, so it runs outside the serializable transaction rather than hold range locks
             // over every object and edge while other repositories sync; each of its statements re-checks what it
             // deletes, so a reference committed meanwhile keeps its object. It reports its own failure as a warning,
             // so the extensions' committed work below runs whatever it found.
-            var result = report is null ? synced : await ForgetUnknownObjectsAsync(context, report, nowUtc, synced, ct).ConfigureAwait(false);
+            var settled = followUp is null ? synced : await SettleEstateAsync(context, followUp, synced, ct).ConfigureAwait(false);
+            var result = report is null ? settled : await ForgetUnknownObjectsAsync(context, report, nowUtc, settled, ct).ConfigureAwait(false);
             return await CommittedAsync(context, repoId, root, nowUtc, result, ct).ConfigureAwait(false);
         }
         finally
@@ -1003,10 +1007,12 @@ public sealed class CatalogSync
         // flow (the source of truth for "which transforms are set"). Rebuilt wholesale for this repo so a removed
         // or edited transform does not linger; detected rows (from runs) are a different kind and are left
         // untouched. The rows project from the documents parsed in phase one, fresh per attempt.
-        // Written as a seek for the same reason as the read of the pipelines: the plan of a small table scans it, and holds
-        // the rows of every other repo until this sync commits.
+        // It locks no more than DeleteOwnAsync does, and for its reason.
         await context.Database.ExecuteSqlAsync(
-            $"DELETE c FROM [catalog].[PipelineColumn] AS c WITH (FORCESEEK) WHERE c.[RepoId] = {repoId} AND c.[Kind] = {PipelineColumnKinds.Declared}",
+            $"""
+             DELETE c FROM [catalog].[PipelineColumn] AS c WITH (READCOMMITTEDLOCK, FORCESEEK)
+             WHERE c.[RepoId] = {repoId} AND c.[Kind] = {PipelineColumnKinds.Declared}
+             """,
             ct).ConfigureAwait(false);
         foreach (var prepared in pipelines)
         {
@@ -1797,6 +1803,12 @@ public sealed class CatalogSync
         return PipelineChange.Added;
     }
 
+    /// <summary>The object registry for a read whose rows the pass does not go on to write: each row as committed, and let go of
+    /// at once. The pass's transaction is serializable, so a plain read would hold every object it looked at, other
+    /// repositories' among them, against the syncs that write them.</summary>
+    private static IQueryable<CatalogObject> CommittedObjects(CatalogDbContext context)
+        => context.Objects.FromSqlRaw("SELECT * FROM [catalog].[Object] WITH (READCOMMITTEDLOCK)").AsNoTracking();
+
     /// <summary>
     /// The offline half of identity healing: rewrites a report so each database-less object identity adopts the
     /// registry's database-qualified row when exactly one candidate exists for the same server reference and
@@ -1821,7 +1833,7 @@ public sealed class CatalogSync
         var serverRefs = weakNodes.Select(o => o.ServerRef).Distinct(StringComparer.Ordinal).ToList();
         var candidates = await SelectByKeysAsync(
                 serverRefs,
-                chunk => context.Objects.AsNoTracking()
+                chunk => CommittedObjects(context)
                     .Where(o => chunk.Contains(o.ServerRef) && o.Database != null)
                     .Select(o => new { o.Key, o.ServerRef, o.Database, o.Schema, o.Name })
                     .ToListAsync(ct))
@@ -1909,11 +1921,19 @@ public sealed class CatalogSync
         // Objects are GLOBAL (shared across repos by their canonical key): upserted here, and forgotten only once
         // nothing knows them (RemoveUnknownObjectsAsync, after the pass commits). Load only the keys this report
         // mentions, so the working set scales with the report, not the whole catalog.
-        var keys = nodes.Select(o => o.Key).Distinct().ToList();
+        var keys = nodes.Select(o => o.Key).Distinct().Order(StringComparer.Ordinal).ToList();
         // AsTracking so the object-metadata updates below persist under a NoTracking host context (see the pipeline
-        // query in ApplyPipelinesAsync); harmless on a tracking context.
+        // query in ApplyPipelinesAsync); harmless on a tracking context. Read under update locks, and every pass in the same
+        // order, because the pass goes on to write these rows: under shared ones two passes over the same objects each wait
+        // for the other to let go.
         var existingObjects = (await SelectByKeysAsync(
-                keys, chunk => context.Objects.Where(o => chunk.Contains(o.Key)).AsTracking().ToListAsync(ct))
+                keys,
+                chunk => context.Objects
+                    .FromSql($"""
+                        SELECT * FROM [catalog].[Object] WITH (UPDLOCK, FORCESEEK)
+                        WHERE [Key] IN (SELECT [value] FROM OPENJSON({JsonSerializer.Serialize(chunk)}) WITH ([value] nvarchar(900) '$'))
+                        """)
+                    .AsTracking().ToListAsync(ct))
             .ConfigureAwait(false)).ToDictionary(o => o.Key);
         // Every row this report touches (updated or inserted), so the level stamping below reaches both.
         var touchedObjects = new Dictionary<string, CatalogObject>(StringComparer.Ordinal);
@@ -2218,7 +2238,13 @@ public sealed class CatalogSync
 
         await ExecuteByKeysAsync(
                 rewrite.Select(r => r.Key).ToList(),
-                chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
+                // A seek on the object's index, so it holds these objects' columns and not every object's.
+                chunk => context.Database.ExecuteSqlAsync(
+                    $"""
+                     DELETE c FROM [catalog].[ObjectColumn] AS c WITH (FORCESEEK)
+                     WHERE c.[ObjectKey] IN (SELECT [value] FROM OPENJSON({JsonSerializer.Serialize(chunk)}) WITH ([value] nvarchar(900) '$'))
+                     """,
+                    ct))
             .ConfigureAwait(false);
         context.ObjectColumns.AddRange(rewrite.SelectMany(r => r.Rows));
         return columns;
@@ -2257,10 +2283,10 @@ public sealed class CatalogSync
     private const string EndpointDatasetKind = nameof(Core.Lineage.LineageNodeKind.Dataset);
 
     /// <summary>Writes a precomputed lineage report into the catalog: the global object registry, the data
-    /// dictionary, this repo's edges and flow dependencies, the execution waves, and the identity healing. Runs
-    /// inside the sync's transaction and performs only database work; the report itself was computed before the
-    /// transaction opened.</summary>
-    private static async Task<(int Objects, int Superseded, int Columns, int Edges, int FlowDeps, int Waves, bool Connected, int PreservedDerived)> ApplyLineageAsync(
+    /// dictionary, this repo's edges and flow dependencies, and the execution waves. Runs inside the sync's transaction and
+    /// performs only database work; the report itself was computed before the transaction opened. What reads or changes the
+    /// rows of other repositories is left for <see cref="SettleEstateAsync"/>, once this has committed.</summary>
+    private static async Task<(int Objects, int Columns, int Edges, int FlowDeps, int Waves, bool Connected, int PreservedDerived, EstateFollowUp? FollowUp)> ApplyLineageAsync(
         CatalogDbContext context, Guid repoId, LineageReport report, bool includeDerived,
         IReadOnlySet<string> registrationFlows, bool repoSyncedBefore, DateTime nowUtc, CancellationToken ct)
     {
@@ -2355,12 +2381,12 @@ public sealed class CatalogSync
         var previousEndpoints = await context.LineageEdges.AsNoTracking()
             .Where(e => e.RepoId == repoId)
             .Join(
-                context.Objects.AsNoTracking().Where(o => o.Kind == EndpointFileKind || o.Kind == EndpointDatasetKind),
+                CommittedObjects(context).Where(o => o.Kind == EndpointFileKind || o.Kind == EndpointDatasetKind),
                 e => e.ObjectKey, o => o.Key, (e, o) => o.Key)
             .Distinct()
             .ToListAsync(ct).ConfigureAwait(false);
 
-        await context.LineageEdges.Where(e => e.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.LineageEdges, repoId, ct).ConfigureAwait(false);
         var objectNames = report.Objects.ToDictionary(o => o.Key, o => o.Name, StringComparer.Ordinal);
         var edges = 0;
         var freshIdentities = new HashSet<(string, string, string, string)>();
@@ -2410,7 +2436,7 @@ public sealed class CatalogSync
         }
 
         // The optional column level of the described lineage, replaced per repository like the edges.
-        await context.LineageColumnMappings.Where(m => m.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.LineageColumnMappings, repoId, ct).ConfigureAwait(false);
         foreach (var mapping in report.Described.Columns)
         {
             foreach (var row in CatalogProjection.ColumnMappings(mapping, repoId))
@@ -2421,7 +2447,7 @@ public sealed class CatalogSync
 
         // The interpreted data model is this repo's view too (its code exhibited the joins), so it is
         // replaced per repo the same way; a dossier deduplicates the same relationship across repos at read.
-        await context.ObjectRelationships.Where(r => r.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.ObjectRelationships, repoId, ct).ConfigureAwait(false);
         foreach (var relationship in report.Relationships)
         {
             context.ObjectRelationships.Add(CatalogProjection.Relationship(relationship, repoId));
@@ -2436,18 +2462,18 @@ public sealed class CatalogSync
             .ToListAsync(ct).ConfigureAwait(false);
         var firstSeenByKey = subscriberFirstSeen.ToDictionary(s => s.ObjectKey, s => s.FirstSeenUtc, StringComparer.Ordinal);
 
-        await context.SubscriberQueries.Where(q => q.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberQueries, repoId, ct).ConfigureAwait(false);
         // The report structure goes with the subscriber for the same reason its queries do: a page or visual
         // deleted from the report must stop being listed. Deleted deepest-first so no row outlives its parent.
-        await context.SubscriberReportFields.Where(f => f.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await context.SubscriberReportVisuals.Where(v => v.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await context.SubscriberReportPages.Where(p => p.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberReportFields, repoId, ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberReportVisuals, repoId, ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberReportPages, repoId, ct).ConfigureAwait(false);
         // The semantic model behind each report goes the same way: a measure or relationship removed from the report
         // must stop being served.
-        await context.SubscriberModelFields.Where(f => f.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await context.SubscriberModelRelationships.Where(r => r.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await context.SubscriberModelTables.Where(t => t.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        await context.Subscribers.Where(s => s.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberModelFields, repoId, ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberModelRelationships, repoId, ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.SubscriberModelTables, repoId, ct).ConfigureAwait(false);
+        await DeleteOwnAsync(context, context.Subscribers, repoId, ct).ConfigureAwait(false);
         foreach (var subscriber in report.Subscribers)
         {
             context.Subscribers.Add(new CatalogSubscriber
@@ -2601,51 +2627,165 @@ public sealed class CatalogSync
             }
         }
 
-        // Object levels: each object's depth in the ESTATE-WIDE data-movement graph, so the explorer lists and
-        // sorts objects in dependency order (sources first, then everything derived from them, row by row).
-        // The graph merges this report's edges (pending in the change tracker; this repo's stored edges were
-        // deleted above) with every other repo's stored edges, so a table produced in one repo keeps its depth
-        // when this repo only reads it. Report objects are stamped on their tracked/added rows; objects outside
-        // the report whose depth shifted through a cross-repo chain are updated in place, grouped by level (the
-        // distinct level count is small). An object that leaves the movement graph entirely keeps its last
-        // level until its own repo resyncs, or until a pass forgets it once nothing references it.
-        var otherRepoFacts = await context.LineageEdges.AsNoTracking()
-            .Where(e => e.RepoId != repoId)
-            .Select(e => new MovementFact(e.RepoId, e.Flow, e.ViaModule, e.Relation, e.ObjectKey))
-            .ToListAsync(ct).ConfigureAwait(false);
-        var levels = ComputeObjectLevels(otherRepoFacts.Concat(report.Edges.Select(e =>
-            new MovementFact(repoId, NullIfBlank(e.Flow), NullIfBlank(e.ViaModule), e.Relation.ToString(), e.ObjectKey))));
-        foreach (var (key, row) in touchedObjects)
+        // The execution plan - lineage's primary output. Stamp each pipeline with its wave (its batch and order)
+        // and replace this repo's flow-level dependency edges, so a GUI/orchestrator reads the runnable order.
+        foreach (var wave in report.ExecutionPlan.Waves)
         {
-            row.Level = levels.TryGetValue(key, out var level) ? level : null;
+            foreach (var flow in wave.Flows)
+            {
+                var pipeline = await context.Pipelines.FindAsync([CatalogIdentity.Pipeline(repoId, flow)], ct).ConfigureAwait(false);
+                if (pipeline is not null)
+                {
+                    pipeline.Wave = wave.Wave;
+                }
+            }
         }
 
-        foreach (var group in levels.Where(kv => !touchedObjects.ContainsKey(kv.Key)).GroupBy(kv => kv.Value))
+        await DeleteOwnAsync(context, context.FlowDependencies, repoId, ct).ConfigureAwait(false);
+        var dependencies = 0;
+        foreach (var dependency in report.FlowDependencies)
         {
-            var levelValue = group.Key;
-            await ExecuteByKeysAsync(
-                    group.Select(kv => kv.Key).ToList(),
-                    chunk => context.Objects
-                        .Where(o => chunk.Contains(o.Key) && o.Level != levelValue)
-                        .ExecuteUpdateAsync(s => s.SetProperty(o => o.Level, levelValue), ct))
-                .ConfigureAwait(false);
+            var via = string.Join(", ", dependency.ViaObjects.Select(k => objectNames.TryGetValue(k, out var n) ? n : k));
+            context.FlowDependencies.Add(CatalogProjection.FlowDependency(dependency, repoId, via));
+            dependencies++;
         }
+
+        var followUp = new EstateFollowUp(
+            report.Objects, previousEndpoints.Except(preserve.Select(e => e.ObjectKey), StringComparer.Ordinal).ToList());
+        return (report.Objects.Count, columns, edges, dependencies, report.ExecutionPlan.Waves.Count, includeDerived, preservedEdges, followUp);
+    }
+
+    /// <summary>What a committed pass leaves to do on rows every repository shares.</summary>
+    /// <param name="Objects">The objects the pass recorded, under the identities it adopted.</param>
+    /// <param name="DroppedEndpoints">The file and dataset nodes the repository's edges named before the pass, less those an
+    /// edge it preserved still names.</param>
+    private sealed record EstateFollowUp(IReadOnlyList<Core.Lineage.LineageObjectNode> Objects, IReadOnlyList<string> DroppedEndpoints);
+
+    /// <summary>Deletes a repository's own rows of one table, locking no others. The transaction is serializable, under which a
+    /// delete also holds the space beside its rows, all of it when the repository has none, and so every other sync's insert
+    /// there. Nothing needs that: one sync of a repository runs at a time (its schedule-name lock). It is written as a seek, so
+    /// a table without an index on the repository fails here rather than being scanned.</summary>
+    private static Task<int> DeleteOwnAsync<T>(CatalogDbContext context, DbSet<T> rows, Guid repoId, CancellationToken ct)
+        where T : class
+    {
+        var table = rows.EntityType.GetTableName()
+            ?? throw new InvalidOperationException($"{typeof(T).Name} is not stored in a table.");
+#pragma warning disable EF1002 // The table is the model's own name; the repository is a parameter.
+        return context.Database.ExecuteSqlRawAsync(
+            $"DELETE t FROM [{CatalogDbContext.SchemaName}].[{table}] AS t WITH (READCOMMITTEDLOCK, FORCESEEK) WHERE t.[RepoId] = @repoId",
+            [new Microsoft.Data.SqlClient.SqlParameter("@repoId", repoId)], ct);
+#pragma warning restore EF1002
+    }
+
+    /// <summary>
+    /// The half of a pass that works on what every repository shares, once the pass has committed: the depth of each object in
+    /// the estate's data movement, and the objects this pass superseded. Both read the edges of every repository, which inside
+    /// the pass's transaction meant waiting for each sync that had written its own, while that one waited for this. Out here
+    /// each statement holds its locks no longer than it runs, and each delete re-checks what it deletes, so a reference
+    /// committed meanwhile keeps its object. A failure is a warning: the pass itself stands.
+    /// </summary>
+    private static async Task<CatalogSyncResult> SettleEstateAsync(
+        CatalogDbContext context, EstateFollowUp followUp, CatalogSyncResult synced, CancellationToken ct)
+    {
+        try
+        {
+            var superseded = await RemoveSupersededObjectsAsync(context, followUp, ct).ConfigureAwait(false);
+            await StampObjectLevelsAsync(context, followUp, ct).ConfigureAwait(false);
+            return synced with { ObjectsSuperseded = superseded };
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or DbUpdateException
+                                       or Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException or TimeoutException)
+        {
+            return synced with
+            {
+                Warnings =
+                [
+                    .. synced.Warnings,
+                    $"the objects' order in the estate was not settled this time ({SecretHygiene.RedactedMessage(ex)}); the next sync that reads the lineage again settles it.",
+                ],
+            };
+        }
+    }
+
+    /// <summary>The lock <see cref="StampObjectLevelsAsync"/> runs under, and how long it waits for it.</summary>
+    private const string ObjectLevelsLock = "sqlflow/catalog/object-levels";
+
+    private const int ObjectLevelsLockTimeoutMs = 60_000;
+
+    /// <summary>
+    /// Stamps each object with its depth in the ESTATE-WIDE data-movement graph, so the explorer lists and sorts objects in
+    /// dependency order (sources first, then everything derived from them, row by row). The graph is every repository's stored
+    /// edges, so a table produced in one repository keeps its depth when another only reads it. An object this pass recorded
+    /// that is not in the graph has no depth; one another repository recorded that left the graph keeps its last until its own
+    /// repository syncs, or until a pass forgets it once nothing references it. One pass stamps at a time, so the last to
+    /// commit its edges is the last to read them all, and no pass writes a depth worked out before another's edges.
+    /// </summary>
+    private static Task StampObjectLevelsAsync(CatalogDbContext context, EstateFollowUp followUp, CancellationToken ct)
+        => context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
+            var granted = new Microsoft.Data.SqlClient.SqlParameter("@granted", System.Data.SqlDbType.Int) { Direction = System.Data.ParameterDirection.Output };
+            await context.Database.ExecuteSqlRawAsync(
+                "EXEC @granted = sys.sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = @timeout;",
+                [
+                    granted,
+                    new Microsoft.Data.SqlClient.SqlParameter("@resource", ObjectLevelsLock),
+                    new Microsoft.Data.SqlClient.SqlParameter("@timeout", ObjectLevelsLockTimeoutMs),
+                ],
+                ct).ConfigureAwait(false);
+            if ((int)granted.Value! < 0)
+            {
+                throw new TimeoutException($"another sync was still ordering the objects after {ObjectLevelsLockTimeoutMs / 1000} seconds");
+            }
+
+            var levels = ComputeObjectLevels(await context.LineageEdges.AsNoTracking()
+                .Select(e => new MovementFact(e.RepoId, e.Flow, e.ViaModule, e.Relation, e.ObjectKey))
+                .ToListAsync(ct).ConfigureAwait(false));
+            await ExecuteByKeysAsync(
+                    followUp.Objects.Select(o => o.Key).Distinct(StringComparer.Ordinal).Where(key => !levels.ContainsKey(key)).ToList(),
+                    chunk => context.Objects
+                        .Where(o => chunk.Contains(o.Key) && o.Level != null)
+                        .ExecuteUpdateAsync(s => s.SetProperty(o => o.Level, (int?)null), ct))
+                .ConfigureAwait(false);
+
+            // Grouped by level: there are few distinct ones, and an object whose depth did not change is not written.
+            foreach (var group in levels.GroupBy(kv => kv.Value))
+            {
+                var levelValue = group.Key;
+                await ExecuteByKeysAsync(
+                        group.Select(kv => kv.Key).ToList(),
+                        chunk => context.Objects
+                            .Where(o => chunk.Contains(o.Key) && o.Level != levelValue)
+                            .ExecuteUpdateAsync(s => s.SetProperty(o => o.Level, levelValue), ct))
+                    .ConfigureAwait(false);
+            }
+
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+        });
+
+
+    /// <summary>Removes the objects a pass superseded: the weaker spelling of one it recorded under its full identity, one
+    /// left under a server reference nothing spells any more, and a file or dataset node its repository let go of. Each goes
+    /// only when no repository's edges name it. Returns how many went.</summary>
+    private static async Task<int> RemoveSupersededObjectsAsync(CatalogDbContext context, EstateFollowUp followUp, CancellationToken ct)
+    {
+        var recorded = followUp.Objects.Select(o => o.Key).ToHashSet(StringComparer.Ordinal);
 
         // Identity healing: a key that now carries its database (or schema) supersedes the weaker key an
         // earlier sync recorded for the SAME object (a file-flow target keyed '<server>||<schema>|<name>'
         // before default-database resolution, for example). Objects are global and upsert-only for
         // cross-repo identity, but a weaker twin is not another repo's object, it is this object under a
         // partial key; delete it once no repo's edges reference it, so the explorer stops listing a
-        // columnless duplicate. This repo's replacement edges above only reference report keys, which are
+        // columnless duplicate. This pass's own edges only reference the keys it recorded, which are
         // excluded here, so a twin still live in THIS report is never deleted.
-        var weakerTwins = report.Objects
+        var weakerTwins = followUp.Objects
             .SelectMany(o => new[]
             {
                 string.IsNullOrWhiteSpace(o.Database) ? null : NodeKey.For(o.ServerRef, null, o.Schema, o.Name),
                 string.IsNullOrWhiteSpace(o.Schema) ? null : NodeKey.For(o.ServerRef, o.Database, null, o.Name),
             })
             .OfType<string>()
-            .Where(twin => !objectNames.ContainsKey(twin))
+            .Where(twin => !recorded.Contains(twin))
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var superseded = 0;
@@ -2663,10 +2803,14 @@ public sealed class CatalogSync
             if (deletable.Count > 0)
             {
                 superseded = await ExecuteByKeysAsync(
-                        deletable, chunk => context.Objects.Where(o => chunk.Contains(o.Key)).ExecuteDeleteAsync(ct))
+                        deletable, chunk => context.Objects
+                            .Where(o => chunk.Contains(o.Key) && !context.LineageEdges.Any(e => e.ObjectKey == o.Key))
+                            .ExecuteDeleteAsync(ct))
                     .ConfigureAwait(false);
                 await ExecuteByKeysAsync(
-                        deletable, chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
+                        deletable, chunk => context.ObjectColumns
+                            .Where(c => chunk.Contains(c.ObjectKey) && !context.Objects.Any(o => o.Key == c.ObjectKey))
+                            .ExecuteDeleteAsync(ct))
                     .ConfigureAwait(false);
             }
         }
@@ -2683,7 +2827,7 @@ public sealed class CatalogSync
                 .Where(o => o.Database == null && o.Kind != "File")
                 .Select(o => o.Key)
                 .ToListAsync(ct).ConfigureAwait(false))
-            .Where(key => !objectNames.ContainsKey(key))
+            .Where(key => !recorded.Contains(key))
             .ToList();
         if (staleWeakKeys.Count > 0)
         {
@@ -2721,10 +2865,14 @@ public sealed class CatalogSync
             if (sweepable.Count > 0)
             {
                 superseded += await ExecuteByKeysAsync(
-                        sweepable, chunk => context.Objects.Where(o => chunk.Contains(o.Key)).ExecuteDeleteAsync(ct))
+                        sweepable, chunk => context.Objects
+                            .Where(o => chunk.Contains(o.Key) && !context.LineageEdges.Any(e => e.ObjectKey == o.Key))
+                            .ExecuteDeleteAsync(ct))
                     .ConfigureAwait(false);
                 await ExecuteByKeysAsync(
-                        sweepable, chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
+                        sweepable, chunk => context.ObjectColumns
+                            .Where(c => chunk.Contains(c.ObjectKey) && !context.Objects.Any(o => o.Key == c.ObjectKey))
+                            .ExecuteDeleteAsync(ct))
                     .ConfigureAwait(false);
             }
         }
@@ -2735,10 +2883,7 @@ public sealed class CatalogSync
         // renamed, a location anchored differently, a mapping that fills another type): delete it, or the explorer keeps
         // listing a source nothing uses. Only nodes this repository let go of are considered, so a node another sync is
         // writing concurrently is never touched; an edge this pass preserved keeps its node.
-        var droppedEndpoints = previousEndpoints
-            .Where(key => !objectNames.ContainsKey(key))
-            .Except(preserve.Select(e => e.ObjectKey), StringComparer.Ordinal)
-            .ToList();
+        var droppedEndpoints = followUp.DroppedEndpoints.Where(key => !recorded.Contains(key)).ToList();
         if (droppedEndpoints.Count > 0)
         {
             var stillReferenced = await SelectByKeysAsync(
@@ -2753,38 +2898,19 @@ public sealed class CatalogSync
             if (sweepable.Count > 0)
             {
                 superseded += await ExecuteByKeysAsync(
-                        sweepable, chunk => context.Objects.Where(o => chunk.Contains(o.Key)).ExecuteDeleteAsync(ct))
+                        sweepable, chunk => context.Objects
+                            .Where(o => chunk.Contains(o.Key) && !context.LineageEdges.Any(e => e.ObjectKey == o.Key))
+                            .ExecuteDeleteAsync(ct))
                     .ConfigureAwait(false);
                 await ExecuteByKeysAsync(
-                        sweepable, chunk => context.ObjectColumns.Where(c => chunk.Contains(c.ObjectKey)).ExecuteDeleteAsync(ct))
+                        sweepable, chunk => context.ObjectColumns
+                            .Where(c => chunk.Contains(c.ObjectKey) && !context.Objects.Any(o => o.Key == c.ObjectKey))
+                            .ExecuteDeleteAsync(ct))
                     .ConfigureAwait(false);
             }
         }
 
-        // The execution plan - lineage's primary output. Stamp each pipeline with its wave (its batch and order)
-        // and replace this repo's flow-level dependency edges, so a GUI/orchestrator reads the runnable order.
-        foreach (var wave in report.ExecutionPlan.Waves)
-        {
-            foreach (var flow in wave.Flows)
-            {
-                var pipeline = await context.Pipelines.FindAsync([CatalogIdentity.Pipeline(repoId, flow)], ct).ConfigureAwait(false);
-                if (pipeline is not null)
-                {
-                    pipeline.Wave = wave.Wave;
-                }
-            }
-        }
-
-        await context.FlowDependencies.Where(d => d.RepoId == repoId).ExecuteDeleteAsync(ct).ConfigureAwait(false);
-        var dependencies = 0;
-        foreach (var dependency in report.FlowDependencies)
-        {
-            var via = string.Join(", ", dependency.ViaObjects.Select(k => objectNames.TryGetValue(k, out var n) ? n : k));
-            context.FlowDependencies.Add(CatalogProjection.FlowDependency(dependency, repoId, via));
-            dependencies++;
-        }
-
-        return (report.Objects.Count, superseded, columns, edges, dependencies, report.ExecutionPlan.Waves.Count, includeDerived, preservedEdges);
+        return superseded;
     }
 
     /// <summary>The object kinds the forgetting pass never touches: file and dataset nodes have the endpoint sweep, and a
@@ -2886,9 +3012,10 @@ public sealed class CatalogSync
             .Select(q => q.ServerRef)
             .Distinct()
             .ToListAsync(ct).ConfigureAwait(false));
-        named.UnionWith(await context.Objects.AsNoTracking()
-            .Where(o => context.LineageEdges.Any(e => e.ObjectKey == o.Key))
-            .Select(o => o.ServerRef)
+        // A key begins with its server reference (NodeKey), so the edges alone say it, from their index. Asking the objects
+        // whether an edge names them held one table while reading the other, in the opposite order to a pass's writes.
+        named.UnionWith(await context.LineageEdges.AsNoTracking()
+            .Select(e => e.ObjectKey.Substring(0, e.ObjectKey.IndexOf('|')))
             .Distinct()
             .ToListAsync(ct).ConfigureAwait(false));
 
