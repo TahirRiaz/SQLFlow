@@ -39,7 +39,8 @@ public sealed record SqlTypeResolutionResult
 /// Decides how a target column should evolve to accept an incoming type, using monotonic widening: the
 /// target only ever grows, so data already present always still fits (this fixes the legacy behavior, which
 /// made the target match the source exactly and would narrow a column). Two types in the same family merge
-/// to the wider of the two; a cross-family change is reported Incompatible rather than forced.
+/// to the wider of the two; a cross-family change is reported Incompatible rather than forced, but for a bit, whose
+/// every value is a number: it grows into one, and a number column takes a bit as it is.
 /// </summary>
 public static class SqlTypeResolution
 {
@@ -54,6 +55,16 @@ public static class SqlTypeResolution
         }
 
         var family = existing.Family;
+        if (family == SqlTypeFamily.Bit && IsNumber(desired))
+        {
+            return SqlTypeResolutionResult.Alter(desired);
+        }
+
+        if (IsNumber(existing) && desired.Family == SqlTypeFamily.Bit)
+        {
+            return SqlTypeResolutionResult.Keep;
+        }
+
         if (family != desired.Family)
         {
             return SqlTypeResolutionResult.Incompatible(
@@ -69,6 +80,11 @@ public static class SqlTypeResolution
 
         return merged == existing ? SqlTypeResolutionResult.Keep : SqlTypeResolutionResult.Alter(merged);
     }
+
+    // A number that holds 1: a decimal whose every digit is a fraction (decimal(2,2)) does not.
+    private static bool IsNumber(SqlDataType type)
+        => type.Family is SqlTypeFamily.Integer or SqlTypeFamily.Approximate or SqlTypeFamily.Money
+           || (type.Family == SqlTypeFamily.Decimal && (type.Precision ?? 18) > (type.Scale ?? 0));
 
     private static SqlDataType? WidenWithinFamily(SqlDataType a, SqlDataType b, SqlTypeFamily family) => family switch
     {

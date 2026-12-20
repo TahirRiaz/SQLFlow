@@ -38,7 +38,7 @@ export function shownValues(member: ScheduleMemberParameters): ResolvedRunValue[
   return member.values.filter((value) => value.origin !== "Unset");
 }
 
-/** A member's values as one line: `logSource=STAT_COMP`, a default marked `(default)`, a missing one `?`. */
+/** A member's values as one line: `logSource=COMPOSITE`, a default marked `(default)`, a missing one `?`. */
 export function memberValuesLine(member: ScheduleMemberParameters): string {
   const parts = shownValues(member).map((value) => {
     switch (value.origin) {
@@ -58,7 +58,7 @@ export function refusedMembers(members: readonly ScheduleMemberParameters[]): nu
   return members.filter((member) => member.problems.length > 0).length;
 }
 
-/** A schedule's own values as assignments, a list in brackets: `logSource=STAT_COMP`, `region=[north, south]`. */
+/** A schedule's own values as assignments, a list in brackets: `logSource=COMPOSITE`, `region=[north, south]`. */
 export function scheduleValueAssignments(values: Readonly<Record<string, RunValue>>): string[] {
   return Object.entries(values)
     .sort(([a], [b]) => a.localeCompare(b))

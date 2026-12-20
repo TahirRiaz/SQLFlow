@@ -461,7 +461,7 @@ public sealed class TypeSystemEdgeCaseTests
     }
 
     [Theory]
-    [InlineData("bit", "int")]                  // bit vs integer crosses families
+    [InlineData("bit", "varchar(5)")]           // bit vs text crosses families
     [InlineData("uniqueidentifier", "varchar(36)")] // guid vs text
     [InlineData("xml", "sql_variant")]          // two distinct Other types cannot merge
     [InlineData("money", "decimal(18,2)")]      // money vs decimal are separate families

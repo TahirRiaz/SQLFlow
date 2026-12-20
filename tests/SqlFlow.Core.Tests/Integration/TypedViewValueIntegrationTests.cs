@@ -5,6 +5,7 @@ using SqlFlow.Core.Model;
 using SqlFlow.SqlServer;
 using SqlFlow.SqlServer.Catalog;
 using SqlFlow.SqlServer.Ingestion;
+using SqlFlow.SqlServer.Schema;
 using Xunit;
 
 namespace SqlFlow.Tests.Integration;
@@ -254,6 +255,57 @@ public sealed class TypedViewValueIntegrationTests : IDisposable
         await LandAsync(cs, table, "csv", "Id,Value\n10,1\n11,0\n12,2\n13,7\n");
         Assert.Equal("tinyint", await TypeAsync(cs, table, "Value"));
         Assert.Equal("1,0,2,7", await ValuesAsync(cs, table));
+    });
+
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task The_target_behind_the_view_follows_a_bit_that_became_a_number(bool allowed) => WithTableAsync(async (cs, table) =>
+    {
+        var flowId = allowed ? 7413 : 7414;
+        var target = table + "_arc";
+        var flow = new IngestionFlow
+        {
+            FlowId = flowId,
+            Source = new IngestionSource { Server = "sink", Table = new RelationalObject { Database = new SqlConnectionStringBuilder(cs).InitialCatalog, Schema = "dbo", Name = "v_" + table } },
+            Target = new IngestionTarget { Server = "sink", Table = new RelationalObject { Database = new SqlConnectionStringBuilder(cs).InitialCatalog, Schema = "dbo", Name = target } },
+            Load = new IngestionLoadPolicy { KeyColumns = ["Id"] },
+            SchemaSync = new SchemaSyncPolicy { AllowTableRewrite = allowed },
+        };
+        try
+        {
+            // A column is rewritten by the rows' identity, so the target has one, as a target with a surrogate key does.
+            await IntegrationDb.ExecuteAsync(cs, $"CREATE TABLE [dbo].[{target}] ([RecId] int IDENTITY(1,1) NOT NULL PRIMARY KEY, [Id] tinyint NULL, [Value] bit NULL);");
+            await LandAsync(cs, table, "csv", "Id,Value\n10,1\n11,0\n");
+            var first = await RelationalIngestionHarness.BuildRunner().RunAsync(flow);
+            Assert.True(first.Success, first.Error);
+            Assert.Equal("bit", await IntegrationDb.ColumnTypeAsync(cs, target, "Value"));
+
+            await LandAsync(cs, table, "csv", "Id,Value\n10,1\n11,2\n12,7\n");
+            var second = await RelationalIngestionHarness.BuildRunner().RunAsync(flow);
+
+            var change = Assert.Single(second.TypeChanges, c => c.Column == "Value");
+            if (allowed)
+            {
+                Assert.True(second.Success, second.Error);
+                Assert.Equal(TypeChangeStatus.Applied, change.Status);
+                Assert.Equal("tinyint", await IntegrationDb.ColumnTypeAsync(cs, target, "Value"));
+                Assert.Equal("1,2,7", await IntegrationDb.ScalarAsync<string>(cs, $"SELECT STRING_AGG(CONVERT(varchar(9), [Value]), ',') WITHIN GROUP (ORDER BY [Id]) FROM [dbo].[{target}];"));
+            }
+            else
+            {
+                // Stopped before it wrote a 2 as 1, and the run says which key lets the column grow.
+                Assert.False(second.Success);
+                Assert.Equal(TypeChangeStatus.Pending, change.Status);
+                Assert.Equal(ColumnTypeChange.AllowTableRewrite, change.RequiresOptIn);
+                Assert.Equal("1,0", await IntegrationDb.ScalarAsync<string>(cs, $"SELECT STRING_AGG(CONVERT(varchar(9), [Value]), ',') WITHIN GROUP (ORDER BY [Id]) FROM [dbo].[{target}];"));
+            }
+        }
+        finally
+        {
+            await IntegrationDb.DropTableAsync(cs, target);
+            await RelationalIngestionHarness.DropStagingAsync(cs, flowId);
+        }
     });
 
     [SkippableTheory]

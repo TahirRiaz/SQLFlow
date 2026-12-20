@@ -113,7 +113,13 @@ Readers access the bag through the shared typed accessors in src/SqlFlow.Core/Mo
 - `GetBool(key, fallback)`: parsed with `bool.TryParse` (`true`/`false`, case-insensitive); anything unparsable falls back.
 - `GetInt(key, fallback)`: parsed as an invariant-culture integer; anything unparsable falls back.
 
-Unparsable option values therefore never raise an error at this layer; they silently resolve to the reader's default.
+An option value that does not parse therefore never stops a run; the reader goes by its default, and `validate` and every run warn:
+
+```text
+WARN  orders.flow.yaml: line 8, column 5: 'source.options.maxRows' is 'ten', which is not a whole number, so the csv reader goes by its default.
+```
+
+A switch takes `true` or `false`: `yes`, `on` and `1` are such values too. One left blank is one that is not set.
 
 The loader also injects one system entry into the bag: `options["flowId"]` is set to the flow's deterministic identity GUID (computed from `name`), so the option map carried into the reader always contains it. It is not authored in YAML; an authored value is overwritten.
 

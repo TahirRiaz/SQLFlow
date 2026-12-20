@@ -76,6 +76,7 @@ property to compare them with, and a list of names kept beside each reader would
 a duplicated definition does. Each file reader's own binding is run instead, over a set of options that
 remembers what it was asked for, so an option a reader starts to read is known with no second change. The
 DuckDB reader asks for an option only where the query it builds needs it, so its names are a list, and a
-test holds that list to the reader's source.
+test holds that list to the reader's source. The same run tells a value that does not read as its type
+(`maxRows: ten`, `header: yes`), which left the default in place just as quietly.
 
 **Treat "I set it and nothing changed" as evidence.** A warning on the run is the first place to look.

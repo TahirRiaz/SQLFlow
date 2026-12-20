@@ -40,7 +40,7 @@ describe("a value's origin", () => {
 describe("a member's values", () => {
   const logs = member({
     values: [
-      { name: "logSource", value: ["STAT_COMP", "STAT_CPI"], origin: "Given", problem: null },
+      { name: "logSource", value: ["COMPOSITE", "INTERPRETED"], origin: "Given", problem: null },
       { name: "region", value: "north", origin: "Default", problem: null },
       { name: "label", value: null, origin: "Unset", problem: null },
       { name: "site", value: null, origin: "Missing", problem: "parameter 'site' is required." },
@@ -55,7 +55,7 @@ describe("a member's values", () => {
   });
 
   it("read as one line, a default marked and a missing value asked for", () => {
-    assert.equal(memberValuesLine(logs), "logSource=STAT_COMP, STAT_CPI · region=north (default) · site=? · partition=dev");
+    assert.equal(memberValuesLine(logs), "logSource=COMPOSITE, INTERPRETED · region=north (default) · site=? · partition=dev");
     assert.equal(memberValuesLine(member({})), "no parameters");
   });
 
@@ -72,7 +72,7 @@ describe("a member's values", () => {
 
 describe("a schedule's own values", () => {
   it("read as assignments in name order, a list in brackets", () => {
-    assert.deepEqual(scheduleValueAssignments({ region: ["north", "south"], logSource: "STAT_COMP" }), ["logSource=STAT_COMP", "region=[north, south]"]);
+    assert.deepEqual(scheduleValueAssignments({ region: ["north", "south"], logSource: "COMPOSITE" }), ["logSource=COMPOSITE", "region=[north, south]"]);
     assert.deepEqual(scheduleValueAssignments({}), []);
   });
 });

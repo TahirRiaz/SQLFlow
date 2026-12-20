@@ -63,8 +63,8 @@ describe("the parameters a run form asks for", () => {
 describe("the values a run is given", () => {
   it("are the fields that hold a value, each as it holds it; an empty one leaves the document's default", () => {
     assert.deepEqual(
-      parameterValuesToSend([LOG_SOURCE, REGION, LABEL], { logSource: ["STAT_COMP", "STAT_CPI"], region: "", label: undefined }),
-      { logSource: ["STAT_COMP", "STAT_CPI"] },
+      parameterValuesToSend([LOG_SOURCE, REGION, LABEL], { logSource: ["COMPOSITE", "INTERPRETED"], region: "", label: undefined }),
+      { logSource: ["COMPOSITE", "INTERPRETED"] },
     );
     assert.deepEqual(parameterValuesToSend([REGION], { region: "south" }), { region: "south" });
   });
@@ -84,8 +84,8 @@ describe("the values a run is given", () => {
 
   it("open, on a run being repeated, with the values it gave the flow's parameters", () => {
     assert.deepEqual(
-      initialParameterFields([LOG_SOURCE, REGION], { logSource: ["STAT_COMP"], partition: "dev" }),
-      { logSource: ["STAT_COMP"] },
+      initialParameterFields([LOG_SOURCE, REGION], { logSource: ["COMPOSITE"], partition: "dev" }),
+      { logSource: ["COMPOSITE"] },
     );
     assert.deepEqual(initialParameterFields([REGION], {}), {});
   });

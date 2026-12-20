@@ -189,7 +189,7 @@ Column order is normalized: names starting with `PK` first, names ending with `P
 
 `SqlDataType.Parse` (src/SqlFlow.SqlServer/Schema/SqlDataType.cs) parses a type string into `BaseType` (lowercased canonical), `Length` (-1 means `(max)`), `Precision`, and `Scale`. It is bracket and whitespace tolerant and round-trips through `Render()`. Canonicalization: `numeric` and `dec` become `decimal`, `integer` becomes `int`, `rowversion` becomes `timestamp`.
 
-`SqlTypeFamily` values: `Text`, `Integer`, `Decimal`, `Approximate`, `Money`, `DateTime`, `Bit`, `Binary`, `Guid`, `Other`. Any cross-family change resolves to `Incompatible`. Within a family, `SqlTypeResolution` (src/SqlFlow.SqlServer/Schema/SqlTypeResolution.cs) widens:
+`SqlTypeFamily` values: `Text`, `Integer`, `Decimal`, `Approximate`, `Money`, `DateTime`, `Bit`, `Binary`, `Guid`, `Other`. Any cross-family change resolves to `Incompatible`, except that a `bit` grows into a number (below). Within a family, `SqlTypeResolution` (src/SqlFlow.SqlServer/Schema/SqlTypeResolution.cs) widens:
 
 | Family | Widening rule |
 | --- | --- |
@@ -200,7 +200,8 @@ Column order is normalized: names starting with `PK` first, names ending with `P
 | Money | `money` if either side is `money`, else `smallmoney`. |
 | DateTime | The fractional-second scale of an identical base type is widened, and `date` widens to `datetime2` (a date is a `datetime2` at midnight); any other differing base (`datetime`, `smalldatetime`, `time`, `datetimeoffset`) is `Incompatible`. An unspecified `datetime2`/`time`/`datetimeoffset` scale counts as 7, so a bare `datetime2` already covers any incoming scale. |
 | Binary | `timestamp`/`rowversion` cannot be widened at all (`Incompatible`); `image` or length -1 forces `varbinary(max)`; variable wins; otherwise the longer length. |
-| Bit, Guid, Other | No widening: any difference is `Incompatible`. |
+| Bit | Grows into any number type that holds 1 (an integer, `decimal` with a whole digit, `float`, `money`), and a number column takes a `bit` as it is. Any other difference is `Incompatible`. |
+| Guid, Other | No widening: any difference is `Incompatible`. |
 
 ## ALTER COLUMN footprint and the allowTableRewrite gate
 
