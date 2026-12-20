@@ -336,6 +336,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The inferred view over a column that landed as `datetimeoffset` (a DuckDB source's) failed when it was read, and one over
   a `float` rounded it to six digits. A column that landed with a type of its own is read as it is; a view that rounds one
   already keeps its type, and the run warns ([decision order](docs/reference/concepts/type-inference.md#decision-order)).
+- A run could wait for, or fail on a deadlock with, another flow converting a column of another table: to find what depends
+  on its own table it looked at every table in the database. It asks about its own only.
+- Repository syncs running side by side held up and deadlocked each other, each scanning every repository's pipelines and
+  column transforms under its transaction. Each reads its own rows now.
 - The chat assistant failed a question at Azure AI Foundry's first transient failure, even when Foundry's own message
   asked the caller to retry: only a 429 or a 503 before the answer started was sent again. The Foundry and OpenAI
   gateway now also retries a 500, 502 or 504 and a request that got no answer, and runs a stream again that broke before

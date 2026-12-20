@@ -136,8 +136,15 @@ public static class TableDependencyReader
         ArgumentNullException.ThrowIfNull(table);
 
         var objectName = $"[{Escape(table.Schema)}].[{Escape(table.Name)}]";
+        await using var lookup = new SqlCommand("SELECT OBJECT_ID(@name, N'U');", connection) { CommandTimeout = 0 };
+        lookup.Parameters.Add(new SqlParameter("@name", System.Data.SqlDbType.NVarChar, 600) { Value = objectName });
+        if (await lookup.ExecuteScalarAsync(ct).ConfigureAwait(false) is not int id)
+        {
+            return TableDependencies.None;
+        }
+
         await using var command = new SqlCommand(Sql, connection) { CommandTimeout = 0 };
-        command.Parameters.Add(new SqlParameter("@name", System.Data.SqlDbType.NVarChar, 600) { Value = objectName });
+        command.Parameters.Add(new SqlParameter("@id", System.Data.SqlDbType.Int) { Value = id });
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
 
         // 1. table facts
@@ -276,12 +283,15 @@ public static class TableDependencyReader
 
     private static string Escape(string identifier) => identifier.Replace("]", "]]", StringComparison.Ordinal);
 
-    // The ColumnReferenceKind ordinals are written into the SQL below; keep them in step.
+    // The ColumnReferenceKind ordinals are written into the SQL below; keep them in step. Every statement asks about @id alone,
+    // in a way that reaches no other table: a sum over sys.partitions, or a dependency found by referenced_id without the
+    // name it is stored under, looks at every table in the database, and waits for, or deadlocks with, whichever is being
+    // altered. @id is a parameter and not a variable of the batch for the same reason: not knowing a variable's value, the
+    // optimizer scans where it would seek.
     private static readonly string Sql = string.Create(CultureInfo.InvariantCulture, $"""
         SET NOCOUNT ON;
-        DECLARE @id int = OBJECT_ID(@name, N'U');
 
-        SELECT (SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = @id AND p.index_id IN (0, 1)) AS row_count,
+        SELECT CONVERT(bigint, OBJECTPROPERTYEX(@id, N'Cardinality')) AS row_count,
                CONVERT(bit, CASE WHEN t.temporal_type = 2 THEN 1 ELSE 0 END) AS is_temporal,
                t.is_tracked_by_cdc
         FROM sys.tables t WHERE t.object_id = @id;
@@ -344,7 +354,7 @@ public static class TableDependencyReader
                          + SCHEMA_NAME(o.schema_id) COLLATE DATABASE_DEFAULT + N'].[' + o.name COLLATE DATABASE_DEFAULT + N']' END
         FROM sys.sql_expression_dependencies d
         JOIN sys.objects o ON o.object_id = d.referencing_id
-        WHERE d.referenced_id = @id AND d.referenced_minor_id > 0
+        WHERE d.referenced_entity_name = OBJECT_NAME(@id) AND d.referenced_id = @id AND d.referenced_minor_id > 0
           AND (d.referencing_id = @id OR o.type = 'C' OR d.is_schema_bound_reference = 1)
         UNION ALL
         SELECT COL_NAME(@id, dc.parent_column_id) COLLATE DATABASE_DEFAULT, {(int)ColumnReferenceKind.DefaultConstraint}, dc.name COLLATE DATABASE_DEFAULT
@@ -373,6 +383,6 @@ public static class TableDependencyReader
         SELECT DISTINCT QUOTENAME(SCHEMA_NAME(o.schema_id)) + N'.' + QUOTENAME(o.name)
         FROM sys.sql_expression_dependencies d
         JOIN sys.objects o ON o.object_id = d.referencing_id
-        WHERE d.referenced_id = @id AND o.type = 'V' AND d.is_schema_bound_reference = 0;
+        WHERE d.referenced_entity_name = OBJECT_NAME(@id) AND d.referenced_id = @id AND o.type = 'V' AND d.is_schema_bound_reference = 0;
         """);
 }
