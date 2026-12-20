@@ -105,6 +105,8 @@ where `<style>` is the winning `CONVERT` style code for date types, and `<input>
 | `uniqueidentifier` | what follows the 36 characters is cut (`...FF_1` and `...FF_2` read the same) | it does not convert |
 | `decimal`, `float` | no value for a locale's own format | the locale's separators are [normalized](#numeric-normalization) |
 
+A declared type (`type` with no `expr`) reads a text column the same way before it casts it ([the column's type](../flow/transform.md#type)).
+
 `onConvertError` picks the function:
 
 | Mode | Function | Behavior |
@@ -137,10 +139,22 @@ For example style 104 is `dd.mm.yyyy`, 103 is `dd/mm/yyyy`, 23 is ISO `yyyy-mm-d
 
 ### Numeric normalization
 
-Numbers are normalized to a `.`-decimal, no-grouping string before conversion, rendered as nested `REPLACE` SQL by `LocaleConversion.NumericInput`:
+Numbers are normalized to a `.`-decimal, no-grouping string before conversion, rendered as SQL by `LocaleConversion.NumericInput`:
 
-- For a `.`-decimal locale (en-US, invariant), commas, spaces, and non-breaking spaces are unambiguously grouping and are stripped unconditionally.
-- For a `,`-decimal locale (for example nb-NO), `.` and spaces are treated as grouping ONLY when a comma is present in the value, guarded by a `CASE WHEN CHARINDEX(',', ...) > 0` wrapper. Without a comma the value is left untouched, so dotted dates like `25.12.2026` and invariant decimals like `12.5` are not mangled, while genuine Norwegian numbers like `1.234,56` still parse.
+- For a `.`-decimal locale (en-US, invariant), commas, spaces, and non-breaking spaces group thousands.
+- For a `,`-decimal locale (for example nb-NO), `.` and spaces group thousands ONLY when a comma is present in the value. Without a comma the value is left untouched, so dotted dates like `25.12.2026` and invariant decimals like `12.5` are not mangled, while genuine Norwegian numbers like `1.234,56` still parse.
+- **A separator groups thousands only where thousands are**: one to three digits before the first, not beginning with 0, and three after each. `1,234.5` is a number under a `.` decimal. `1,5` and `12 34` are not, so a column of them stays text rather than reading as 15 and 1234. If its decimal is a comma, say so in the flow:
+
+```yaml
+transform:
+  inferTypes: true
+  columns:
+    - name: net_weight
+      type: decimal(18,3)
+      expr: "CAST(REPLACE(@ColName, ',', '.') AS decimal(18,3))"
+```
+
+`1,234` stays ambiguous and is read by the locale: 1234 under a `.` decimal, 1.234 under a `,` one. The check is in the emitted expression only for a column that has a separator (or when `sample` limits what was profiled).
 
 When the locale uses a `,` decimal, the profiler probes both the locale convention and the invariant one; the inferencer prefers the locale candidate and falls back to invariant. For a `.`-decimal locale the two are identical, so only one is probed.
 
@@ -229,13 +243,10 @@ transform:
   preserveLeadingZeros: true
 ```
 
-Given a `dmy` server locale, a column of values like `1.234,56` infers as `decimal(6, 2)` with a select expression of the shape:
+Given a `,`-decimal server locale, a column of values like `1234,56` infers as `decimal(6, 2)` with the select expression:
 
 ```sql
-TRY_CONVERT(decimal(6, 2),
-    CASE WHEN CHARINDEX(',', NULLIF(LTRIM(RTRIM([Amount])), '')) > 0
-         THEN REPLACE(REPLACE(REPLACE(REPLACE(NULLIF(LTRIM(RTRIM([Amount])), ''), '.', ''), ' ', ''), NCHAR(160), ''), ',', '.')
-         ELSE NULLIF(LTRIM(RTRIM([Amount])), '') END)
+TRY_CONVERT(decimal(6, 2), REPLACE(NULLIF(LTRIM(RTRIM([Amount])), ''), ',', '.'))
 ```
 
 and a column of `25.12.2026` dates infers as `datetime2` with `TRY_CONVERT(datetime2, NULLIF(LTRIM(RTRIM([OrderDate])), ''), 104)`: the `datetime2` family is checked before `date` in the decision order, and a bare date string converts under both.

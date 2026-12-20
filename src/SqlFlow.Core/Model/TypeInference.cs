@@ -193,6 +193,10 @@ public sealed record NumericConversionCandidate
     /// <summary>How many convert to <c>float</c> after normalization (catches scientific notation).</summary>
     public required long AsFloat { get; init; }
 
+    /// <summary>How many values carry what may be a thousands separator, so that a column with none is read without looking
+    /// for one.</summary>
+    public long Grouped { get; init; }
+
     /// <summary>Largest number of fractional digits seen across the normalized values.</summary>
     public required int MaxScale { get; init; }
 

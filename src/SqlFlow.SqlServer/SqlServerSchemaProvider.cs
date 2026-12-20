@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.Data.SqlClient;
 using SqlFlow.Core;
 using SqlFlow.Core.Abstractions;
+using SqlFlow.Core.Engine;
 using SqlFlow.Core.Model;
 
 namespace SqlFlow.SqlServer;
@@ -74,6 +75,24 @@ public sealed class SqlServerSchemaProvider : ISchemaProvider
         }
     }
 
+    // Whether the view's cast gives back what the column holds. The cast reads a text column first (a blank is no value, and a
+    // yes is a true one, LocaleConversion.DeclaredInput), so the check reads it the same way.
+    private static string LosslessFlag(LossCheck check)
+    {
+        var from = Schema.SqlDataType.Parse(check.FromType);
+        var to = Schema.SqlDataType.Parse(check.ToType);
+        var column = $"[{check.Column.Replace("]", "]]", StringComparison.Ordinal)}]";
+        if (from.Family != Schema.SqlTypeFamily.Text || to.Family == Schema.SqlTypeFamily.Text)
+        {
+            return Schema.LosslessConversion.LosslessFlag(from, to, column);
+        }
+
+        var value = LocaleConversion.TextValue(column);
+        return to.BaseType == "bit"
+            ? $"CASE WHEN {value} IS NULL THEN 1 WHEN TRY_CONVERT(bit, {LocaleConversion.TypedInput(value, "bit")}) IS NOT NULL THEN 1 ELSE 0 END"
+            : Schema.LosslessConversion.LosslessFlag(from, to, value);
+    }
+
     /// <inheritdoc />
     public async Task<IReadOnlyList<LossFinding>> FindLossyConversionsAsync(
         string connectionString, string schema, string table, IReadOnlyList<LossCheck> checks, int sampleSize,
@@ -86,10 +105,7 @@ public sealed class SqlServerSchemaProvider : ISchemaProvider
         }
 
         var qualified = $"[{schema.Replace("]", "]]", StringComparison.Ordinal)}].[{table.Replace("]", "]]", StringComparison.Ordinal)}]";
-        var flags = checks
-            .Select(c => Schema.LosslessConversion.LosslessFlag(
-                Schema.SqlDataType.Parse(c.FromType), Schema.SqlDataType.Parse(c.ToType), $"[{c.Column.Replace("]", "]]", StringComparison.Ordinal)}]"))
-            .ToList();
+        var flags = checks.Select(LosslessFlag).ToList();
         var sql = $"SELECT COUNT_BIG(*), {string.Join(", ", flags.Select(f => $"COUNT_BIG(CASE WHEN {f} = 0 THEN 1 END)"))} FROM {qualified};";
 
         await using var connection = new SqlConnection(connectionString);

@@ -1077,7 +1077,8 @@ public sealed class FlowRunner
             }).ToList();
         }
 
-        var resolved = ColumnTransformResolver.Resolve(tableColumns, policy, inferred);
+        var resolved = ColumnTransformResolver.Resolve(
+            tableColumns, policy, inferred, table.Columns.ToDictionary(c => c.Name, c => c.SqlType, StringComparer.OrdinalIgnoreCase));
         var ddl = TransformViewBuilder.Build(flow.Target.Schema, viewName, flow.Target.Schema, flow.Target.Table, resolved);
 
         return new TransformViewResult { ViewName = viewName, Ddl = ddl, Columns = resolved, TypeChanges = typeChanges, Notices = notices };

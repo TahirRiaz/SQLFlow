@@ -60,7 +60,7 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
         var top = policy.SampleSize > 0 ? $"TOP ({policy.SampleSize.ToString(CultureInfo.InvariantCulture)}) " : string.Empty;
 
         // Per-column aggregate count (the shared COUNT_BIG(*) Total is emitted once per query, not per column).
-        var perColumn = 9 + dateTimeStyles.Count + dateStyles.Count + 4 * numericFormats.Length;
+        var perColumn = 9 + dateTimeStyles.Count + dateStyles.Count + 5 * numericFormats.Length;
         var columnsPerBatch = Math.Max(1, (MaxAggregatesPerQuery - 1) / perColumn);
         var batches = new List<List<(string Name, string Key)>>();
         for (var i = 0; i < columns.Count; i++)
@@ -131,6 +131,7 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
                             Format = f,
                             AsDecimal = Long($"{key}_Dec{f}"),
                             AsFloat = Long($"{key}_Flt{f}"),
+                            Grouped = Long($"{key}_Grp{f}"),
                             MaxScale = Int($"{key}_Scl{f}"),
                             MaxIntegerDigits = Int($"{key}_Int{f}"),
                         })
@@ -231,6 +232,11 @@ public sealed class SqlServerColumnProfiler : IColumnProfiler
             var n = LocaleConversion.NumericInput(x, format, locale);
             aggregates.Add($"COUNT_BIG(TRY_CONVERT(decimal(38,10), {n})) AS [{key}_Dec{format}]");
             aggregates.Add($"COUNT_BIG(TRY_CONVERT(float, {n})) AS [{key}_Flt{format}]");
+            aggregates.Add($"COUNT_BIG(CASE WHEN {LocaleConversion.HasSeparator(x, format, locale)} THEN 1 END) AS [{key}_Grp{format}]");
+
+            // The digits are counted without asking whether the separators stand where they should, which is dearer: a value
+            // that is no number already kept the column from being one, and can do no more here than make the type wider.
+            n = LocaleConversion.WithoutSeparators(x, format, locale);
             aggregates.Add(
                 $"ISNULL(MAX(CASE WHEN CHARINDEX('.', {n}) > 0 AND TRY_CONVERT(decimal(38,10), {n}) IS NOT NULL " +
                 $"THEN LEN({n}) - CHARINDEX('.', {n}) ELSE 0 END), 0) AS [{key}_Scl{format}]");

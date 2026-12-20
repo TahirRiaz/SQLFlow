@@ -72,7 +72,7 @@ Per entry under `transform.columns`:
 | `name` | string | yes | none | The raw source column the transform applies to; for a `virtual` column, the computed column's own name. Unique case-insensitively. |
 | `expr` | string | no (yes when `virtual`) | none | SQL expression producing the value. The token `@ColName` is substituted with the bracket-quoted source column. |
 | `as` | string | no | `name` | Output column name in the view. The raw table keeps `name`; the view exposes the alias. |
-| `type` | string | no | none | Declared target SQL type, e.g. `varchar(50)`, `decimal(18,2)`. With no `expr`, the transform is `CAST(@ColName AS type)`. |
+| `type` | string | no | none | Declared target SQL type, e.g. `varchar(50)`, `decimal(18,2)`. With no `expr`, the transform casts the column to it, a blank as NULL. |
 | `order` | int | no | none | Position in the generated view; lower first. Unset entries keep their natural position. |
 | `virtual` | bool | no | `false` | A computed column with no raw source counterpart. Requires `expr`; `@ColName` is rejected. |
 | `excludeFromView` | bool | no | `false` | Drop the column from the view's final projection. |
@@ -101,7 +101,7 @@ Tokens are normalized by stripping `-` and `_` before a case-insensitive enum pa
 
 Default divergence, verified in code: when the flow document has no `transform:` block at all, the model default applies and `OnConvertError` is `Fail` (`TypeInferencePolicy` in src/SqlFlow.Core/Model/TypeInference.cs). When the `transform:` block is present but `onConvertError` is omitted, the loader falls back to `SilentNull` (src/SqlFlow.Yaml/YamlFlowLoader.cs, `MapInference`). Set the key explicitly if the difference matters. Note also that the editor schema (schemas/sqlflow.flow.schema.json) currently enumerates only `silent-null` and `fail`; the loader additionally accepts `keep-string`.
 
-`onConvertError` governs the expressions inference emits. An authored type-only column transform always emits a plain `CAST(@ColName AS type)` regardless of this setting.
+`onConvertError` governs the expressions inference emits. An authored type-only column transform always emits a `CAST`, which stops on a value that does not convert, regardless of this setting.
 
 ## `transform.threshold`
 
@@ -138,7 +138,7 @@ Validation errors (src/SqlFlow.Yaml/YamlFlowLoader.cs, exact messages, prefixed 
 
 A SQL expression producing the column's value. The token `@ColName` is substituted with the bracket-quoted reference to `name` (for example `[vehicle_type]`), so renaming the source column only touches `name`. Matching is case-insensitive and token-aware, using the regex `(?<![A-Za-z0-9_@])@ColName(?![A-Za-z0-9_])` (src/SqlFlow.Core/Engine/ColumnTransformExpression.cs): a distinct T-SQL variable such as `@ColNameFoo` is left untouched.
 
-When both `expr` and `type` are set, the expression is used verbatim and the type is recorded as its declared result type. When only `type` is set, the generated expression is `CAST(@ColName AS <type>)`.
+When both `expr` and `type` are set, the expression is used verbatim and the type is recorded as its declared result type. When only `type` is set, the generated expression is a cast to it ([`type`](#type)).
 
 ### `as`
 
@@ -147,6 +147,8 @@ The output column name in the generated view. Null keeps `name`. This is a renam
 ### `type`
 
 The declared target SQL type (for example `varchar(50)`, `decimal(18,2)`). With no `expr` it drives a straight cast; with an `expr` it documents the expression's result type and is carried into the catalog projection.
+
+A `type` with no `expr` casts the column. A text column is read first as an inferred one is ([what each type reads](../concepts/type-inference.md#emitted-expression-and-error-modes)): a blank is NULL rather than 0, false or 1900-01-01, a `bit` reads `yes`, `no`, `y` and `n`, and a lone sign or an overlong uniqueidentifier stops the read instead of becoming another value. A column declared as text, and one the table stores under another type than text, is cast as it is.
 
 When a `type` with no `expr` changes the type a view column already has, the landed values are checked first: a value the cast would round, cut, drop part of, or read by the session's language refuses the declaration for that run, the column keeps its type, and the run reports the count and a sample at warning level (`view.typechange`) until the values are mapped with an `expr` (for example `NULLIF(@ColName, 'NA')`) or a type that holds them is declared. A downstream ingestion flow then takes the new type to its target ([column type changes](../concepts/column-type-changes.md)).
 
@@ -185,7 +187,7 @@ CREATE OR ALTER VIEW [demo].[v_Orders_Pre]
 AS
 SELECT
     UPPER(CAST([vehicle_type] AS varchar(50))) AS [vehicle_type_clean],
-    CAST([unit_price] AS decimal(18,2)) AS [unit_price]
+    CAST(NULLIF(LTRIM(RTRIM([unit_price])), '') AS decimal(18,2)) AS [unit_price]
 FROM [demo].[Orders_Pre];
 ```
 

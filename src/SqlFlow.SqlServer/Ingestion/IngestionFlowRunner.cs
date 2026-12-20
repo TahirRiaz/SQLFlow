@@ -1612,7 +1612,9 @@ public sealed class IngestionFlowRunner
             }).ToList();
         }
 
-        var resolved = ColumnTransformResolver.Resolve(targetColumns.Select(c => c.Name).ToList(), flow.Transform, inferred);
+        var resolved = ColumnTransformResolver.Resolve(
+            targetColumns.Select(c => c.Name).ToList(), flow.Transform, inferred,
+            targetColumns.ToDictionary(c => c.Name, c => c.DataType.Render(), StringComparer.OrdinalIgnoreCase));
         var ddl = TransformViewBuilder.Build(flow.Target.Table.Schema, viewName, flow.Target.Table.Schema, flow.Target.Table.Name, resolved);
         await ExecuteAsync(targetConnectionString, ddl, ct).ConfigureAwait(false);
 
