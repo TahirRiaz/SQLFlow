@@ -46,6 +46,32 @@ public sealed class UpsertGeneratorUpgradeTests
         Assert.EndsWith("WHERE src._rn = 1;", update, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "Name")]
+    public void EveryStatement_KeepsTheLatestRowOfAKey_AndTellsTiesApartByContent(bool batched, string? dataSetColumn)
+    {
+        var statements = UpsertGenerator.GenerateStatements(Target, Staging, Options() with
+        {
+            LatestFirstColumns = ["Changed]At", "FileDate_DW"],
+            ExcludeFromChecksum = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Amount" },
+            BatchToAvoidLockEscalation = batched,
+            DataSetColumn = dataSetColumn,
+        });
+
+        // An update and an insert that picked different rows of one key would write two versions of it in one load.
+        Assert.All(statements, s => Assert.Contains(
+            "ORDER BY [Changed]]At] DESC, [FileDate_DW] DESC, HASHBYTES('SHA2_256', CONCAT(N'', [Name])) DESC) AS _", s.Sql, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ARowOfKeysAlone_HasNothingToOrderBy()
+    {
+        var insert = Assert.Single(UpsertGenerator.GenerateStatements(Target, Staging, Options() with { DataColumns = ["Id"] })).Sql;
+        Assert.Contains("ROW_NUMBER() OVER (PARTITION BY [Id] ORDER BY (SELECT NULL)) AS _rn", insert, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Insert_CollapsesStagingToOneRowPerKey()
     {

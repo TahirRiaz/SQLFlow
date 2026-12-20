@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   let a read that landed no key mark or delete every row; it is withheld now, as on a run given its own threshold, and
   `matchKeys.allowEmptySource: true` lets it through. Rows another writer adds while the key match acts are held to the
   same bounds ([the key match's threshold](docs/reference/flow/ing-match-keys-threshold.md#an-empty-source)).
+- **Of several source rows with one key, the latest is loaded,** by the flow's watermark, then the file and line it was
+  landed from, where SQL Server picked one by chance. Rows nothing orders are picked by their content, the same one on
+  every run; and a history compares the row it keeps, where a key staged twice could open a new version on every run over
+  an unchanged source
+  ([several staged rows with one key](docs/reference/concepts/upsert-and-change-detection.md#several-staged-rows-with-one-key)).
 - **A file load never moves a time by the time zone of the machine it runs on.** A time with no offset going into a
   `datetimeoffset` column is stored at `+00:00`, where it took the node's offset; one at another offset going into a
   column that keeps none stops the load, where it was moved to the node's local time; and a DuckDB `TIMESTAMPTZ` loads as

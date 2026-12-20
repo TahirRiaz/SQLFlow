@@ -97,6 +97,11 @@ public sealed record UpsertOptions
     public IReadOnlyDictionary<string, ChecksumColumnType> ChecksumColumnTypes { get; init; } =
         new Dictionary<string, ChecksumColumnType>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The columns that say which of several staged rows with one key is the latest, most telling first: the row
+    /// with the highest value is the one applied. Rows that tie on all of them (or all of the rows, when this is empty) are
+    /// told apart by a hash of their comparable columns, so the same staged rows always apply the same one.</summary>
+    public IReadOnlyList<string> LatestFirstColumns { get; init; } = [];
+
     /// <summary>Apply through key-windowed batches to keep each DML under the lock-escalation threshold
     /// (the legacy #UpdateKeys / #InsertKeys pattern). Each batch commits on its own, trading the single-
     /// transaction atomicity of the default apply for lock friendliness on large deltas.</summary>
@@ -272,7 +277,7 @@ public static class UpsertGenerator
                     // update count is the number of staging matches rather than the number of rows changed.
                     Sql =
                         $"UPDATE trg SET {setList} " +
-                        $"FROM {OneRowPerKeySource(stg, options.DataColumns, options.KeyColumns)} AS src " +
+                        $"FROM {OneRowPerKeySource(stg, options)} AS src " +
                         $"INNER JOIN {trg} AS trg ON {keyEquality} " +
                         $"WHERE src._rn = 1" +
                         (changePredicate is null ? ";" : $" AND {changePredicate};"),
@@ -322,7 +327,7 @@ public static class UpsertGenerator
                     Kind = UpsertStatementKind.Insert,
                     Sql =
                         $"INSERT INTO {trg} ({insertColumnList}) " +
-                        $"SELECT {selectList} FROM {OneRowPerKeySource(stg, options.DataColumns, options.KeyColumns)} AS src " +
+                        $"SELECT {selectList} FROM {OneRowPerKeySource(stg, options)} AS src " +
                         $"WHERE src._rn = 1 AND NOT EXISTS (SELECT 1 FROM {trg} AS trg WHERE {keyEquality});",
                 });
         }
@@ -389,7 +394,7 @@ public static class UpsertGenerator
             // With keys, one row per key (last-wins within the batch) so a key recurring across the batch's files
             // cannot violate the target's unique key; without keys, every staged row is inserted.
             var fromClause = options.KeyColumns.Count > 0
-                ? $"{OneRowPerKeySource(stg, options.DataColumns, options.KeyColumns)} AS src WHERE src._rn = 1"
+                ? $"{OneRowPerKeySource(stg, options)} AS src WHERE src._rn = 1"
                 : $"{stg} AS src";
 
             statements.Add(new UpsertStatement
@@ -469,8 +474,10 @@ public static class UpsertGenerator
             {
                 Kind = UpsertStatementKind.Update,
                 Sql =
-                    $"UPDATE trg SET {closeSets} FROM {stg} AS src INNER JOIN {trg} AS trg ON {keyEquality} " +
-                    $"WHERE trg.[{cf}] = 1 AND " +
+                    // The same one row per key the insert below reads: compared with every staged row, a key staged twice
+                    // closed its version over the row the insert did not take, and opened one equal to the one it closed.
+                    $"UPDATE trg SET {closeSets} FROM {OneRowPerKeySource(stg, options)} AS src INNER JOIN {trg} AS trg ON {keyEquality} " +
+                    $"WHERE src._rn = 1 AND trg.[{cf}] = 1 AND " +
                     $"{Checksum("src", tracked, options, staging: true)} <> {Checksum("trg", tracked, options, staging: false)};",
             });
         }
@@ -510,7 +517,7 @@ public static class UpsertGenerator
             Kind = UpsertStatementKind.Insert,
             Sql =
                 $"INSERT INTO {trg} ({insertColumnList}) " +
-                $"SELECT {selectList} FROM {OneRowPerKeySource(stg, options.DataColumns, options.KeyColumns)} AS src " +
+                $"SELECT {selectList} FROM {OneRowPerKeySource(stg, options)} AS src " +
                 $"WHERE src._rn = 1 AND NOT EXISTS (" +
                 $"SELECT 1 FROM {trg} AS trg WHERE {keyEquality} AND trg.[{cf}] = 1);",
         });
@@ -685,7 +692,7 @@ public static class UpsertGenerator
             SELECT {dataColList}
             INTO #dsstg
             FROM (
-                SELECT {dataColList}, ROW_NUMBER() OVER (PARTITION BY {partitionList} ORDER BY (SELECT NULL)) AS _dsrn
+                SELECT {dataColList}, ROW_NUMBER() OVER (PARTITION BY {partitionList} ORDER BY {LatestFirst(options)}) AS _dsrn
                 FROM {stg}
             ) AS d
             WHERE d._dsrn = 1;
@@ -763,7 +770,7 @@ public static class UpsertGenerator
         var keySelectK = string.Join(", ", options.KeyColumns.Select(k => $"k.[{Escape(k)}]"));
         var keyList = string.Join(", ", options.KeyColumns.Select(k => $"[{Escape(k)}]"));
         var windowJoin = NullSafeKeyEquality(options.KeyColumns, "src", "k");
-        var dedupedSource = OneRowPerKeySource(stg, options.DataColumns, options.KeyColumns);
+        var dedupedSource = OneRowPerKeySource(stg, options);
 
         return $"""
             SET NOCOUNT ON;
@@ -798,7 +805,7 @@ public static class UpsertGenerator
         var keySelectK = string.Join(", ", options.KeyColumns.Select(k => $"k.[{Escape(k)}]"));
         var keyList = string.Join(", ", options.KeyColumns.Select(k => $"[{Escape(k)}]"));
         var windowJoin = NullSafeKeyEquality(options.KeyColumns, "src", "k");
-        var dedupedSource = OneRowPerKeySource(stg, options.DataColumns, options.KeyColumns);
+        var dedupedSource = OneRowPerKeySource(stg, options);
 
         return $"""
             SET NOCOUNT ON;
@@ -836,12 +843,38 @@ public static class UpsertGenerator
     // keyed INSERT must add exactly one or it violates the target's unique key. A plain SELECT DISTINCT is not
     // enough: rows that share the key but differ in any non-key or provenance column (FileDate_DW and kin) survive
     // it and then collide. Partitioning on the (always comparable) key columns collapses them, and carries any
-    // non-comparable data column along unpartitioned, so it holds even for xml/geography/image staging.
-    private static string OneRowPerKeySource(string stg, IReadOnlyList<string> dataColumns, IReadOnlyList<string> keyColumns)
+    // non-comparable data column along unpartitioned, so it holds even for xml/geography/image staging. Every statement of
+    // one load reads staging through this one expression, so they all apply the same row of a key.
+    private static string OneRowPerKeySource(string stg, UpsertOptions options)
     {
-        var columns = string.Join(", ", dataColumns.Select(c => $"[{Escape(c)}]"));
-        var partition = string.Join(", ", keyColumns.Select(k => $"[{Escape(k)}]"));
-        return $"(SELECT {columns}, ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY (SELECT NULL)) AS _rn FROM {stg})";
+        var columns = string.Join(", ", options.DataColumns.Select(c => $"[{Escape(c)}]"));
+        var partition = string.Join(", ", options.KeyColumns.Select(k => $"[{Escape(k)}]"));
+        return $"(SELECT {columns}, ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY {LatestFirst(options)}) AS _rn FROM {stg})";
+    }
+
+    // The order that puts the row to keep first: the highest of the columns that say which is the latest (a NULL is the
+    // lowest), then a hash of the comparable columns. Without the hash, SQL Server numbers rows that tie in whatever order
+    // the plan reads them, so one load could keep another row than the next and rewrite the target over an unchanged source.
+    private static string LatestFirst(UpsertOptions options)
+    {
+        var order = options.LatestFirstColumns.Select(c => $"[{Escape(c)}] DESC").ToList();
+        var compared = options.DataColumns
+            .Where(c => !options.ExcludeFromChecksum.Contains(c))
+            .Except(options.KeyColumns, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (compared.Count > 0)
+        {
+            order.Add($"HASHBYTES('{options.HashAlgorithm}', CONCAT(N'', {string.Join(", N'|', ", compared.Select(Staged))})) DESC");
+        }
+
+        return order.Count > 0 ? string.Join(", ", order) : "(SELECT NULL)";
+
+        // The staged value as it is: which row to keep is decided among staged rows, so nothing is converted to the
+        // target's type, which a row that is not kept might not convert to.
+        string Staged(string column)
+            => options.ChecksumColumnTypes.TryGetValue(column, out var types)
+                ? Lossless($"[{Escape(column)}]", types.Staging.Family)
+                : $"[{Escape(column)}]";
     }
 
     private static string KeyEquality(IReadOnlyList<string> keys, string left, string right)
@@ -888,14 +921,16 @@ public static class UpsertGenerator
             term = $"CONVERT({types.Target.Render()}, {term})";
         }
 
-        return types.Target.Family switch
-        {
-            SqlTypeFamily.DateTime => $"CONVERT(nvarchar(40), {term}, 126)",  // ISO 8601, every fractional digit
-            SqlTypeFamily.Approximate => $"CONVERT(nvarchar(40), {term}, 3)", // all 17 significant digits
-            SqlTypeFamily.Money => $"CONVERT(nvarchar(40), {term}, 2)",       // all four decimals
-            _ => term,
-        };
+        return Lossless(term, types.Target.Family);
     }
+
+    private static string Lossless(string term, SqlTypeFamily family) => family switch
+    {
+        SqlTypeFamily.DateTime => $"CONVERT(nvarchar(40), {term}, 126)",  // ISO 8601, every fractional digit
+        SqlTypeFamily.Approximate => $"CONVERT(nvarchar(40), {term}, 3)", // all 17 significant digits
+        SqlTypeFamily.Money => $"CONVERT(nvarchar(40), {term}, 2)",       // all four decimals
+        _ => term,
+    };
 
     private static string Qualify(RelationalObject relationalObject) => $"[{Escape(relationalObject.Schema)}].[{Escape(relationalObject.Name)}]";
 

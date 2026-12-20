@@ -38,7 +38,7 @@ INSERT INTO [dbo].[Orders] (...)
 SELECT src.[OrderID], src.[Status], ...
 FROM (
   SELECT [OrderID], [Status], ...,
-         ROW_NUMBER() OVER (PARTITION BY [OrderID] ORDER BY (SELECT NULL)) AS _rn
+         ROW_NUMBER() OVER (PARTITION BY [OrderID] ORDER BY [ModifiedDate] DESC, HASHBYTES(...) DESC) AS _rn
   FROM [raw].[dbo_Orders_279975153]
 ) AS src
 WHERE src._rn = 1
@@ -83,7 +83,15 @@ HASHBYTES('SHA2_256', CONCAT(N'', trg.[Uuid], N'|', CONVERT(nvarchar(40), trg.[S
 
 Columns whose two types agree and render exactly (`int`, `decimal`, the character types, `uniqueidentifier`, `bit`) keep the bare column reference on both sides. Types SqlFlow does not model are left alone. The reconciled columns are logged at debug level as `upsert.plan`.
 
-Staging is collapsed to one row per business key on insert with `ROW_NUMBER() OVER (PARTITION BY <keys>)`, keeping `_rn = 1`. This matters because an incremental read over an append-mode landing source legitimately returns several rows with the same key (the same key landed by more than one file or window); the target enforces one row per key, so the anti-join INSERT must add exactly one or it fails with a duplicate-key violation. Partitioning on the key columns (always comparable) collapses them and carries any non-comparable data column (`xml`, `geography`, `image` and kin) along unpartitioned, so it holds for every staging shape. The SCD2 and dataset-loop inserts use the same collapse.
+### Several staged rows with one key
+
+An incremental read over an append-mode landing source legitimately returns several rows with the same key (landed by more than one file or window), while the target holds one row per key. Every statement of a load, a history's close and insert included, therefore reads staging through one `ROW_NUMBER() OVER (PARTITION BY <keys> ORDER BY ...)` and keeps the first row. **The latest row wins**, by the first of these that tells two rows apart, the highest value first and `NULL` last:
+
+1. `incremental.dateColumn`, then each of `incremental.columns`;
+2. `FileDate_DW`, then `RowNumber_DW`, when the source carries them: the later file, then the later line of one file;
+3. a hash of the columns change detection compares, which says nothing about time but picks the same row on every run, so an unchanged source never rewrites the target.
+
+The order is logged at debug level as `upsert.plan`. When none of the first two applies and duplicates matter, give the flow a watermark column, or remove them in the source view. Partitioning on the key columns carries a column that does not compare (`xml`, `geography`, `image`) along unpartitioned.
 
 ### System-column stamping
 
@@ -124,7 +132,7 @@ When `load.dataSetColumn` is set, staging is applied to the target one dataset a
 
 The generated script (`UpsertGenerator.GenerateDataSetLoopStatement`) is ONE statement:
 
-1. Staging is collapsed to one row per (dataset, key) via `ROW_NUMBER()` into `#dsstg`.
+1. Staging is collapsed to one row per (dataset, key), the latest, into `#dsstg`.
 2. The distinct dataset values are numbered in ascending order into `#DataSets`.
 3. A `WHILE` loop walks the datasets by number; a NULL dataset value matches via `(src.[col] = ds._ds OR (src.[col] IS NULL AND ds._ds IS NULL))`.
 4. Per-branch counts accumulate in `#InsertUpdates`; the script's final `SELECT` reports the totals as a single result-set row with `Inserts` and `Updates` columns (`UpsertStatement.CountFromResultSet`, kind `Combined`).

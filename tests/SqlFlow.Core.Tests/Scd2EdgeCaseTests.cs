@@ -129,7 +129,7 @@ public sealed class Scd2EdgeCaseTests
             KeyColumns = ["CustomerId", "Region"],
         };
         var close = EdgeGen(options)[1].Sql;
-        var predicate = close[close.IndexOf("HASHBYTES", StringComparison.Ordinal)..];
+        var predicate = close[close.IndexOf("WHERE src._rn = 1", StringComparison.Ordinal)..];
 
         Assert.Contains("src.[Name]", predicate, StringComparison.Ordinal);
         Assert.Contains("src.[City]", predicate, StringComparison.Ordinal);
@@ -177,7 +177,7 @@ public sealed class Scd2EdgeCaseTests
         var statements = EdgeGen(options);
 
         Assert.Equal(2, statements.Count);
-        Assert.DoesNotContain(statements, s => s.Sql.Contains("HASHBYTES", StringComparison.Ordinal));
+        Assert.DoesNotContain(statements, s => s.Sql.Contains("<> HASHBYTES", StringComparison.Ordinal));
     }
 
     [Theory]

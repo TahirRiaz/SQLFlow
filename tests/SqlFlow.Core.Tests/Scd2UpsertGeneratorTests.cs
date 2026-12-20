@@ -65,7 +65,8 @@ public sealed class Scd2UpsertGeneratorTests
         Assert.Contains("HASHBYTES", close, StringComparison.Ordinal);                        // and only if changed
         Assert.Contains("src.[Name]", close, StringComparison.Ordinal);
         Assert.Contains("src.[City]", close, StringComparison.Ordinal);
-        Assert.DoesNotContain("src.[CustomerId]", close[(close.IndexOf("HASHBYTES", StringComparison.Ordinal))..], StringComparison.Ordinal); // key not tracked
+        Assert.DoesNotContain("src.[CustomerId]", close[(close.IndexOf("WHERE src._rn = 1", StringComparison.Ordinal))..], StringComparison.Ordinal); // key not tracked
+        Assert.Contains("ROW_NUMBER() OVER (PARTITION BY [CustomerId]", close, StringComparison.Ordinal);  // compared with the row the insert takes
         Assert.Contains($"trg.[ValidTo_DW] = '{AsOf}'", close, StringComparison.Ordinal);
         Assert.Contains("trg.[IsCurrent_DW] = 0", close, StringComparison.Ordinal);
         Assert.Contains($"trg.[UpdatedDate_DW] = '{AsOf}'", close, StringComparison.Ordinal);

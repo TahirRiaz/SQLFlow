@@ -227,7 +227,7 @@ The load is three ordered statements sharing one inlined as-of instant (UTC, cap
 
 1. Backfill: every target row whose ValidTo is NULL (a row that predates SCD2) is stamped as the current version. ValidFrom comes from the existing value, else `InsertedDate_DW` when that system column is present, else the epoch `1900-01-01 00:00:00.000`.
 2. Close: current rows (`flag = 1`) whose tracked attributes differ from the staged row (compared with a HASHBYTES checksum) get ValidTo stamped with the as-of instant and the flag cleared to 0. When `systemColumns.updatedDate` is on, `UpdatedDate_DW` is stamped; when `systemColumns.rowStatus` is on, `RowStatus_DW` is stamped `'U'`.
-3. Insert: one new current version per key that has no current row (the just-closed changed keys plus brand-new keys), with an anti-join on `flag = 1`. Staging is deduplicated to one row per key first, so a key appearing several times in staging versions once. New rows get ValidFrom = as-of, ValidTo = the open sentinel, flag = 1, plus `InsertedDate_DW` and `RowStatus_DW 'I'` when those system columns are on.
+3. Insert: one new current version per key that has no current row (the just-closed changed keys plus brand-new keys), with an anti-join on `flag = 1`. Staging is reduced to one row per key first, [the latest](../concepts/upsert-and-change-detection.md#several-staged-rows-with-one-key), for the close and the insert alike, so a key appearing several times in staging opens one version, and none when that row did not change. New rows get ValidFrom = as-of, ValidTo = the open sentinel, flag = 1, plus `InsertedDate_DW` and `RowStatus_DW 'I'` when those system columns are on.
 
 Unchanged keys keep their existing current row untouched.
 

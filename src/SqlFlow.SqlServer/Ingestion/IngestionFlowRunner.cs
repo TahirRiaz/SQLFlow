@@ -1703,6 +1703,15 @@ public sealed class IngestionFlowRunner
         // batch. It supersedes the keyed upsert (nothing to update after the purge) and works with or without
         // key columns, so it is resolved before the keyless insert-all path below. The reload column is declared
         // with the SOURCE name; map it to the target name the same way the dataset column is.
+        var (excludeFromChecksum, checksumColumnTypes) = ChecksumRules(flow, stagingColumns, nameMap, targetColumnTypes);
+        var latestFirst = LatestFirstColumns(flow, stagingColumns, nameMap);
+        if (EffectiveKeyColumns(flow).Count > 0)
+        {
+            events.Log(RunLogLevel.Debug, "upsert.plan", latestFirst.Count > 0
+                ? $"of staged rows that share a key, the one with the highest {string.Join(", then ", latestFirst)} is applied"
+                : "no column says which of two staged rows that share a key is the later, so the same one is picked on each run by their content");
+        }
+
         if (!string.IsNullOrWhiteSpace(flow.Load.ReloadColumn))
         {
             var reloadColumn = MapNameOrNull(nameMap, flow.Load.ReloadColumn!) ?? flow.Load.ReloadColumn!;
@@ -1717,6 +1726,9 @@ public sealed class IngestionFlowRunner
                 UpdatedDateColumn = flow.SystemColumns.UpdatedDate ? "UpdatedDate_DW" : null,
                 RowStatusColumn = flow.SystemColumns.RowStatus ? "RowStatus_DW" : null,
                 HashAlgorithm = string.IsNullOrWhiteSpace(flow.Change.HashType) ? HashKey.DefaultAlgorithm : flow.Change.HashType!,
+                LatestFirstColumns = latestFirst,
+                ExcludeFromChecksum = excludeFromChecksum,
+                ChecksumColumnTypes = checksumColumnTypes,
             })
             .Select(ToLoadStatement)
             .ToList();
@@ -1727,51 +1739,6 @@ public sealed class IngestionFlowRunner
             // Keyless flow: there is no key to match on, so append every staged row (the legacy keyless
             // insert-all). A keyless flow is append-only by nature, exactly as legacy.
             return [new LoadStatement(LoadKind.InsertAll, BuildInsertAll(flow.Target.Table, staging, dataColumnNames, flow.SystemColumns))];
-        }
-
-        // Change-detection exclusions: the flow's declared IgnoreColumnsInHash (source names mapped to target
-        // names) plus every column whose type cannot be concatenated into the checksum. Excluded columns are
-        // still copied by the upsert; they just do not count as "changed".
-        var excludeFromChecksum = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ignored in flow.Change.IgnoreColumnsInHash)
-        {
-            if (MapNameOrNull(nameMap, ignored) is { } mapped)
-            {
-                excludeFromChecksum.Add(mapped);
-            }
-        }
-
-        // How each checksummed column is stored on both sides, so change detection can compare the value the
-        // target holds instead of two renderings of it.
-        var checksumColumnTypes = new Dictionary<string, ChecksumColumnType>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var column in stagingColumns)
-        {
-            // SqlFlow-generated columns (file provenance, audit stamps, the surrogate-key hashes, and the SCD2
-            // period columns) are rewritten on every load - a fresh FileName_DW, FileDate_DW, RowNumber_DW, and
-            // so on - so hashing them would make every matched row look changed and force a no-op UPDATE each
-            // run, needlessly dirtying pages and bloating differential and transaction-log backups. Exclude
-            // them, and any column whose type cannot be concatenated into the checksum, exactly as the legacy
-            // engine's IgnoreChecksumColumns / InvalidChecksumDataTypes rules did. The target's type disqualifies
-            // a column just as the staging type does: CONCAT reads BOTH sides, so a target column stored as text
-            // or xml cannot be hashed even when staging carries it as nvarchar.
-            targetColumnTypes.TryGetValue(column.Name, out var targetType);
-            if (IsSqlFlowSystemColumn(column.Name)
-                || NonChecksumTypes.Contains(column.DataType.BaseType)
-                || (targetType is not null && NonChecksumTypes.Contains(targetType.BaseType)))
-            {
-                excludeFromChecksum.Add(column.Name);
-                continue;
-            }
-
-            // Both sides' types drive the comparison: the staged value is converted to the target's type when
-            // the two differ (the pre-created target of a migrated source stores nchar(36) as uniqueidentifier,
-            // datetime2 as datetime), and a lossy family is rendered with an explicit style. Types SqlFlow does
-            // not model (CLR/UDT and friends) are left alone: CONVERT cannot express them.
-            if (targetType is not null && targetType.Family != SqlTypeFamily.Other)
-            {
-                checksumColumnTypes[column.Name] = new ChecksumColumnType { Staging = column.DataType, Target = targetType };
-            }
         }
 
         if (excludeFromChecksum.Count > 0)
@@ -1815,6 +1782,7 @@ public sealed class IngestionFlowRunner
             RowStatusColumn = flow.SystemColumns.RowStatus ? "RowStatus_DW" : null,
             ExcludeFromChecksum = excludeFromChecksum,
             ChecksumColumnTypes = checksumColumnTypes,
+            LatestFirstColumns = latestFirst,
             BatchToAvoidLockEscalation = flow.Load.BatchUpsertToAvoidLockEscalation,
             BatchRowCount = flow.Load.BatchUpsertRowCount,
             Scd2Enabled = scd2.Enabled,
@@ -1830,6 +1798,88 @@ public sealed class IngestionFlowRunner
         .Select(ToLoadStatement)
         .ToList();
     }
+
+    /// <summary>
+    /// The columns left out of change detection, and how each of the others is stored on both sides, so change detection can
+    /// compare the value the target holds instead of two renderings of it. Left out are the flow's declared
+    /// IgnoreColumnsInHash (source names mapped to target names) and every column whose type cannot be concatenated into the
+    /// checksum. They are still copied by the upsert; they just do not count as "changed".
+    /// </summary>
+    private static (HashSet<string> Excluded, Dictionary<string, ChecksumColumnType> Types) ChecksumRules(
+        IngestionFlow flow,
+        IReadOnlyList<SqlColumn> stagingColumns,
+        IReadOnlyDictionary<string, string> nameMap,
+        IReadOnlyDictionary<string, SqlDataType> targetColumnTypes)
+    {
+        var excludeFromChecksum = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ignored in flow.Change.IgnoreColumnsInHash)
+        {
+            if (MapNameOrNull(nameMap, ignored) is { } mapped)
+            {
+                excludeFromChecksum.Add(mapped);
+            }
+        }
+
+        var checksumColumnTypes = new Dictionary<string, ChecksumColumnType>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var column in stagingColumns)
+        {
+            // SqlFlow-generated columns (file provenance, audit stamps, the surrogate-key hashes, and the SCD2
+            // period columns) are rewritten on every load - a fresh FileName_DW, FileDate_DW, RowNumber_DW, and
+            // so on - so hashing them would make every matched row look changed and force a no-op UPDATE each
+            // run, needlessly dirtying pages and bloating differential and transaction-log backups. Exclude
+            // them, and any column whose type cannot be concatenated into the checksum, exactly as the legacy
+            // engine's IgnoreChecksumColumns / InvalidChecksumDataTypes rules did. The target's type disqualifies
+            // a column just as the staging type does: CONCAT reads BOTH sides, so a target column stored as text
+            // or xml cannot be hashed even when staging carries it as nvarchar.
+            targetColumnTypes.TryGetValue(column.Name, out var targetType);
+            if (IsSqlFlowSystemColumn(column.Name)
+                || NonChecksumTypes.Contains(column.DataType.BaseType)
+                || (targetType is not null && NonChecksumTypes.Contains(targetType.BaseType)))
+            {
+                excludeFromChecksum.Add(column.Name);
+                continue;
+            }
+
+            // Both sides' types drive the comparison: the staged value is converted to the target's type when
+            // the two differ (the pre-created target of a migrated source stores nchar(36) as uniqueidentifier,
+            // datetime2 as datetime), and a lossy family is rendered with an explicit style. Types SqlFlow does
+            // not model (CLR/UDT and friends) are left alone: CONVERT cannot express them.
+            if (targetType is not null && targetType.Family != SqlTypeFamily.Other)
+            {
+                checksumColumnTypes[column.Name] = new ChecksumColumnType { Staging = column.DataType, Target = targetType };
+            }
+        }
+
+        return (excludeFromChecksum, checksumColumnTypes);
+    }
+
+    /// <summary>
+    /// The staged columns that say which of several rows with one key is the latest, most telling first: the flow's date
+    /// watermark, its other watermark columns, then the file a landed row came from and its place in that file. A column of
+    /// the key itself tells no two such rows apart, and a row number landed as text does not order as a number.
+    /// </summary>
+    private static IReadOnlyList<string> LatestFirstColumns(
+        IngestionFlow flow, IReadOnlyList<SqlColumn> stagingColumns, IReadOnlyDictionary<string, string> nameMap)
+    {
+        var staged = stagingColumns.ToDictionary(c => c.Name, c => c.DataType, StringComparer.OrdinalIgnoreCase);
+        var keys = EffectiveKeyColumns(flow).Select(k => MapNameOrNull(nameMap, k)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return new[] { flow.Incremental.DateColumn }
+            .Concat(flow.Incremental.Columns)
+            .Select(c => MapNameOrNull(nameMap, c))
+            .Append("FileDate_DW")
+            .Append(staged.TryGetValue("RowNumber_DW", out var row) && row.Family != SqlTypeFamily.Text ? "RowNumber_DW" : null)
+            .OfType<string>()
+            .Where(c => staged.TryGetValue(c, out var type) && !UnorderableTypes.Contains(type.BaseType) && !keys.Contains(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    // The types SQL Server does not sort by.
+    private static readonly HashSet<string> UnorderableTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "xml", "geography", "geometry", "image", "text", "ntext",
+    };
 
     private static LoadStatement ToLoadStatement(UpsertStatement s)
         => new(

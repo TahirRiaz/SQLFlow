@@ -133,7 +133,7 @@ Note that `source.dataSetColumn` is a separate key on the `source` section; the 
 Per-file (per-dataset) full replace, for the chained file-landing pattern where a file is the unit of data and a resent file must fully replace its prior version. When set, the apply is not a keyed upsert but a purge-then-insert scoped to the incoming batch:
 
 1. Purge: `DELETE trg FROM [target] AS trg WHERE EXISTS (SELECT 1 FROM <staging> AS src WHERE src.[reloadColumn] = trg.[reloadColumn])`. The join is a plain equality, so it is NULL-safe: a target or staging row with no file identity is never matched, and files absent from this run's batch are untouched.
-2. Insert the staged rows. When `load.keyColumns` are declared, the insert first collapses staging to one row per key so a key recurring across the batch's files cannot violate the target's unique key; without keys, every staged row is inserted.
+2. Insert the staged rows. When `load.keyColumns` are declared, the insert first collapses staging to one row per key, [the latest](../concepts/upsert-and-change-detection.md#several-staged-rows-with-one-key), so a key recurring across the batch's files cannot violate the target's unique key; without keys, every staged row is inserted.
 
 The two statements always run in one transaction, so a resend is atomic (the old rows are gone and the new ones in, or neither). Purged rows are reported as `RowsDeleted`.
 
