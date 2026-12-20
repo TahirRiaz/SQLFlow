@@ -71,9 +71,11 @@ deployed kept running without its setting. So the loader compares the document w
 to and hands the difference on with the document. The flow runs as it did, and the run that did not do
 what the file asks says so, in its trace and its warning count.
 
-**What it still does not see** is a map whose entries the author names: `source.options` of a file flow
-binds as free text, so a misspelled reader option is dropped as before. The options' own reference page
-is the check there.
+**A file source's `source.options` took a second step.** They bind as free text, so the model has no
+property to compare them with, and a list of names kept beside each reader would have gone stale the way
+a duplicated definition does. Each file reader's own binding is run instead, over a set of options that
+remembers what it was asked for, so an option a reader starts to read is known with no second change. The
+DuckDB reader asks for an option only where the query it builds needs it, so its names are a list, and a
+test holds that list to the reader's source.
 
-**Treat "I set it and nothing changed" as evidence.** A warning on the run is the first place to look;
-for a reader option, the first hypothesis is still that the key never bound.
+**Treat "I set it and nothing changed" as evidence.** A warning on the run is the first place to look.

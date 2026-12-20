@@ -97,7 +97,15 @@ A duckdb source needs a 'location' (a file/glob/table path) or a 'query' option.
 
 ## source.options
 
-Optional. A free-form `map<string, string?>`; the loader copies it into a case-insensitive dictionary, so `srcFile`, `srcfile`, and `SRCFILE` address the same option. Which keys are meaningful depends on the selected reader; unrecognized keys are ignored. See the per-type pages for each reader's full option list.
+Optional. A free-form `map<string, string?>`; the loader copies it into a case-insensitive dictionary, so `srcFile`, `srcfile`, and `SRCFILE` address the same option. Which keys are meaningful depends on the selected reader; see the per-type pages for each reader's full option list.
+
+**An option the reader does not read does nothing, and says so.** `sqlflow validate` and every run of the flow warn, naming the line, the option and what was probably meant (src/SqlFlow.Execution/UnreadSourceOptions.cs). `dataverse` refuses one instead.
+
+```text
+WARN  orders.flow.yaml: line 7, column 5: 'source.options.delimeter' is not an option the csv reader reads here, so it does nothing. Did you mean 'delimiter'?
+```
+
+What counts is what the reader asks for with the flow's own options, so an option read only beside another is named where the other is missing: `fileDate.pattern` without `fileDate.from`, say. A source type a host registers a reader of its own for is not checked.
 
 Readers access the bag through the shared typed accessors in src/SqlFlow.Core/Model/SourceOptions.cs:
 

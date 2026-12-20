@@ -159,7 +159,7 @@ The typed accessors in src/SqlFlow.Core/Model/SourceOptions.cs define the parsin
 - `GetBool(key, fallback)`: `bool.TryParse`; any unparsable value silently falls back to the default.
 - `GetInt(key, fallback)`: invariant integer parsing with the same silent fallback.
 
-A wrong-typed value therefore silently becomes the default rather than an error: `maxRows: "ten"` behaves as `maxRows: "0"`.
+A wrong-typed value therefore silently becomes the default rather than an error: `maxRows: "ten"` behaves as `maxRows: "0"`. An option no reader of the source's type reads is another matter: `validate` and every run [warn about it](../flow/source.md#sourceoptions).
 
 Loader-level validation (src/SqlFlow.Yaml/YamlFlowLoader.cs):
 

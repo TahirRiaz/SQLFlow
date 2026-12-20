@@ -48,7 +48,10 @@ public sealed class DuckDbSourceReader : ISourceReader
         _cloudCredentials = cloudCredentials;
     }
 
-    public bool CanHandle(string sourceType)
+    public bool CanHandle(string sourceType) => Handles(sourceType);
+
+    /// <summary>Whether this reader reads the given source type.</summary>
+    public static bool Handles(string sourceType)
         => sourceType is not null
            && (sourceType.Equals("duckdb", StringComparison.OrdinalIgnoreCase)
                || sourceType.Equals("delta", StringComparison.OrdinalIgnoreCase));
