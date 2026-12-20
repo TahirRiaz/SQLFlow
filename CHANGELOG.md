@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `target.allowEmptySource: true` lets an empty source empty it. The truncate and the load commit together, so a load
   that fails no longer leaves the target empty
   ([replacing the target](docs/reference/flow/ing.md#replacing-the-target-on-each-run)).
+- **A first load (`initLoad`) reads every row unless the flow sets a bound.** With `fromDate`, `toDate` or `keyMaxValue`
+  unset it left out rows dated more than three years back or after today, and keys below 0 or above 10,000,000, without
+  a word. An unknown `batchBy` and a `batchSize` below 1, which read nothing, are refused
+  ([initLoad](docs/reference/flow/ing-schema-incremental.md#initload-section)).
 - **SQLFlow runs on .NET 10,** the long-term support release, supported to November 2028; .NET 9 left support on
   2026-11-10. Building needs the .NET 10 SDK, the images build on `sdk:10.0` and run on `aspnet:10.0` and
   `runtime:10.0` (Ubuntu 24.04), and a list a catalog query filters by still travels as one parameter, however long

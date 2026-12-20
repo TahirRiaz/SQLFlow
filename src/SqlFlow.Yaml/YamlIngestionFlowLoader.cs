@@ -491,6 +491,18 @@ public sealed class YamlIngestionFlowLoader
             return new InitLoadPolicy();
         }
 
+        // A unit the planner does not know would read nothing at all, so it is refused where it is written.
+        if (NullIfBlank(y.BatchBy)?.Trim().ToUpperInvariant() is { } unit && unit is not ("M" or "D" or "K"))
+        {
+            throw new FlowValidationException(
+                $"{source}: 'initLoad.batchBy' must be M (calendar months), D (days) or K (integer key ranges), got '{y.BatchBy}'.");
+        }
+
+        if (y.BatchSize is < 1)
+        {
+            throw new FlowValidationException($"{source}: 'initLoad.batchSize' must be at least 1, got {y.BatchSize}.");
+        }
+
         return new InitLoadPolicy
         {
             Enabled = y.Enabled ?? false,

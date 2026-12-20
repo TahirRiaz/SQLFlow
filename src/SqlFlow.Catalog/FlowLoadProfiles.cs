@@ -218,7 +218,8 @@ public static class FlowLoadProfiles
 
         if (flow.InitLoad.Enabled)
         {
-            read += "; a one-time initial load (initLoad) is also declared";
+            read += "; an initial load (initLoad) is on, so each run ignores the watermark and reads "
+                + InitialLoadRange(flow.InitLoad);
         }
 
         var keys = flow.Load.MatchKeysInSourceAndTarget && flow.MatchKeys.KeyColumns.Count > 0
@@ -368,6 +369,27 @@ public static class FlowLoadProfiles
         }
 
         return write;
+    }
+
+    /// <summary>What an initial load reads: every row, or the rows within the bounds the flow declares (and those with no
+    /// date or key, which are always read).</summary>
+    private static string InitialLoadRange(InitLoadPolicy initial)
+    {
+        static string Day(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (string.Equals(initial.BatchBy?.Trim(), "K", StringComparison.OrdinalIgnoreCase))
+        {
+            return initial.KeyMaxValue is { } max
+                ? string.Create(CultureInfo.InvariantCulture, $"the rows with {initial.KeyColumn} up to {max}")
+                : "every row";
+        }
+
+        return (initial.FromDate, initial.ToDate) switch
+        {
+            (null, null) => "every row",
+            ({ } from, null) => $"the rows dated from {Day(from)} on",
+            (null, { } to) => $"the rows dated up to {Day(to)}",
+            ({ } from, { } to) => $"the rows dated from {Day(from)} to {Day(to)}",
+        };
     }
 
     private static FlowLoadProfile FileFlow(FlowDefinition flow)

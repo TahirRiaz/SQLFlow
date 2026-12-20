@@ -292,7 +292,7 @@
       "path": "initLoad",
       "type": "object",
       "required": false,
-      "default": "{ enabled: false } (FromDate/ToDate/BatchBy/BatchSize/KeyColumn/KeyMaxValue all null; InitLoadPlanner's own fallbacks such as batchBy 'M', batchSize 1, and keyMaxValue 10000000 are applied only when Plan() actually runs, i.e. only once enabled is true)",
+      "default": "{ enabled: false }",
       "description": "Optional one-time chunked-backfill block (legacy InitLoad family). Bound from IngestionYaml.InitLoad and mapped by MapInitLoad (src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:394-411) onto IngestionFlow.InitLoad (InitLoadPolicy). When initLoad.enabled is true, IngestionFlowRunner bypasses IncrementalWindowResolver entirely and instead chunks the source read through InitLoadPlanner.Plan (src/SqlFlow.SqlServer/Ingestion/InitLoadPlanner.cs), streaming each chunk's SELECT into the same canonical staging table an incremental run would use, so every downstream step (schema sync, upsert, match-keys, assertions) is unaffected by which path filled staging.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:26 (model: src/SqlFlow.Core/Ingestion/IngestionFlow.cs:80, src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:218)"
     },
@@ -300,7 +300,7 @@
       "path": "initLoad.batchBy",
       "type": "string",
       "required": false,
-      "default": "'M' (applied by InitLoadPlanner, not the loader: (flow.InitLoad.BatchBy ?? \"M\").Trim().ToUpperInvariant(), InitLoadPlanner.cs:32; the loader itself leaves the field null when blank, YamlIngestionFlowLoader.cs:406)",
+      "default": "'M' (applied by InitLoadPlanner.Unit when blank)",
       "enumValues": [
         "M",
         "D",
@@ -308,17 +308,17 @@
       ],
       "description": "Selects the backfill chunking unit consumed by InitLoadPlanner.Plan (InitLoadPlanner.cs:32,50-91): 'M' chunks by calendar month, snapped to month-end and clamped to the window (ChunkRanges.ByMonth); 'D' chunks by a rolling fixed-width day window (ChunkRanges.ByDay); 'K' chunks by an inclusive integer key range (ChunkRanges.ByKey) using initLoad.keyColumn in place of a date column. The value is trimmed and upper-invariant-cased, then compared as a raw string literally against 'M', 'D', 'K' in a switch statement; it is NOT parsed through the shared NormalizeToken/Enum.TryParse convention used for other enum-like keys in this YAML dialect (for example load.mode, schema.evolve, transform.onConvertError), so there is no '-'/'_' stripping and no synonym matching.",
       "appliesWhen": "initLoad.enabled is true (BatchBy is only read once InitLoadPlanner.Plan runs)",
-      "validation": "An unrecognized value (anything other than 'M'/'D'/'K' after trim+uppercase) is not rejected by the loader or the planner: InitLoadPlanner's switch falls to its default arm and returns an empty segment list, so the run silently stages zero backfill rows with no error or warning, deliberately reproducing legacy behavior (InitLoadPlanner.cs:88-90; pinned by tests/SqlFlow.Core.Tests/InitLoadPlannerTests.cs UnknownUnit_ProducesNoSegments). Separately: 'M' or 'D' requires incremental.dateColumn to be set, else SqlFlowException \"InitLoad by date requires Incremental.DateColumn to be set.\" (InitLoadPlanner.cs:37-40); 'K' requires initLoad.keyColumn, else SqlFlowException \"InitLoad by key requires InitLoad.KeyColumn to be set.\" (InitLoadPlanner.cs:42-45).",
+      "validation": "Any value but M, D or K (trimmed, any case) is refused when the flow loads: \"<source>: 'initLoad.batchBy' must be M (calendar months), D (days) or K (integer key ranges), got '<value>'.\" It would plan no read at all. 'M' or 'D' requires incremental.dateColumn, else SqlFlowException \"InitLoad by date requires Incremental.DateColumn to be set.\"; 'K' requires initLoad.keyColumn, else SqlFlowException \"InitLoad by key requires InitLoad.KeyColumn to be set.\" (InitLoadPlanner.cs).",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:126 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:223)"
     },
     {
       "path": "initLoad.batchSize",
       "type": "int",
       "required": false,
-      "default": "1 (applied by InitLoadPlanner for every batchBy unit via '?? 1', InitLoadPlanner.cs:57,74; the loader leaves the field null when omitted, YamlIngestionFlowLoader.cs:407)",
+      "default": "1",
       "description": "Chunk width in the unit selected by batchBy: for 'M', the number of calendar months per chunk (a value >1 extends the chunk end by AddMonths(size-1) before snapping to that month's last day, ChunkRanges.ByMonth, src/SqlFlow.SqlServer/Ingestion/ChunkRanges.cs:13-28); for 'D', the number of days per rolling chunk (ChunkRanges.ByDay, cs:31-51); for 'K', the number of key values per inclusive [lo,hi] bucket (ChunkRanges.ByKey, cs:55-69).",
       "appliesWhen": "initLoad.enabled is true (BatchSize is only read once InitLoadPlanner.Plan runs)",
-      "validation": "For 'D', a value below 1 throws SqlFlowException \"Day batch size must be at least 1.\" (ChunkRanges.cs:33-36). For 'M', a value of 0 or negative is NOT rejected: ByMonth's chunkSize>1 guard simply skips widening past the starting month, so it behaves exactly like size 1 with no error (ChunkRanges.cs:18). For 'K', a value <= 0 is NOT rejected either: ByKey yields zero key buckets when maxRowsPerBucket <= 0 (ChunkRanges.cs:57-58), so the run silently produces only the trailing '<keyColumn> IS NULL' segment and streams no keyed rows (pinned by tests/SqlFlow.Core.Tests/InitLoadPlannerTests.cs Key_BadBounds_StillAppendsNullSegment).",
+      "validation": "A value below 1 is refused when the flow loads: \"<source>: 'initLoad.batchSize' must be at least 1, got <value>.\"",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:127 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:224)"
     },
     {
@@ -333,8 +333,8 @@
       "path": "initLoad.fromDate",
       "type": "string",
       "required": false,
-      "default": "null; InitLoadPlanner falls back to three years before today for batchBy 'M'/'D' (DateOnly.FromDateTime(DateTime.Today.AddYears(-3)), InitLoadPlanner.cs:55), evaluated fresh on every run; ignored entirely for batchBy 'K'",
-      "description": "Inclusive lower bound of the backfill window, a date string parsed at load time into a DateOnly (YamlDocumentParts.ParseDate). Consumed only by InitLoadPlanner when batchBy is 'M' or 'D': ChunkRanges.ByMonth/ByDay splits [fromDate, toDate] into calendar-month or fixed-size day windows against incremental.dateColumn, and a trailing '<dateColumn> IS NULL' segment is always appended afterward so NULL-dated rows are never dropped (InitLoadPlanner.cs:52-70). Overridden per-run by a backfill trigger's --from parameter, which replaces FromDate on a cloned flow for that run only (IngestionFlowRunner.cs:284-297), leaving the stored document untouched.",
+      "default": "null: no lower bound. The chunks then start three years before today and one more segment reads every earlier row; not read for batchBy 'K'",
+      "description": "Inclusive lower bound of the backfill window, a date string parsed at load time into a DateOnly. Rows dated earlier are left out only when it is set. Consumed by InitLoadPlanner when batchBy is 'M' or 'D': the chunks split [fromDate, toDate] against incremental.dateColumn, an unset bound adds one segment reading everything beyond the chunks on its side, and a trailing '<dateColumn> IS NULL' segment is always appended so NULL-dated rows are never dropped. Overridden per run by a backfill trigger's --from, for that run only.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:124 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:221)",
       "validation": "Unparseable value: FlowValidationException \"<source>: 'initLoad.fromDate' must be a date like 2024-01-31, got '<value>'.\" (YamlDocumentParts.ParseDate, src/SqlFlow.Yaml/YamlDocumentParts.cs:193-203, invoked as ParseDate(y.FromDate, \"initLoad.fromDate\", source) at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:404)."
     },
@@ -351,8 +351,8 @@
       "path": "initLoad.keyMaxValue",
       "type": "int",
       "required": false,
-      "default": "10000000 (InitLoadPlanner.DefaultKeyMaxValue, applied via '?? DefaultKeyMaxValue' when unset, InitLoadPlanner.cs:23,75; the loader leaves the field null when omitted)",
-      "description": "Upper (inclusive) bound of the key range chunked by ChunkRanges.ByKey when batchBy is 'K'; the range's lower bound is always the hardcoded literal 0 (InitLoadPlanner.cs:77), there is no companion keyMinValue key.",
+      "default": "null: no upper bound. The buckets then end at 10000000 (InitLoadPlanner.DefaultKeyMaxValue) and one more segment reads every higher key",
+      "description": "Upper (inclusive) bound of the key range chunked by ChunkRanges.ByKey when batchBy is 'K'. Higher keys are left out only when it is set. The buckets start at 0; keys below 0 have no setting and are always read, in a segment of their own.",
       "appliesWhen": "initLoad.enabled is true and initLoad.batchBy is 'K'",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:129 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:226)"
     },
@@ -360,8 +360,8 @@
       "path": "initLoad.toDate",
       "type": "string",
       "required": false,
-      "default": "null; InitLoadPlanner falls back to today for batchBy 'M'/'D' (DateOnly.FromDateTime(DateTime.Today), InitLoadPlanner.cs:56), evaluated fresh on every run, so a flow left with no toDate keeps extending its window into the present on every re-run; ignored entirely for batchBy 'K'",
-      "description": "Inclusive upper bound of the backfill window; same parsing, consumer, and batchBy scope as fromDate. Overridden per-run by a backfill trigger's --to parameter, but only when a --from override is also supplied (IngestionFlowRunner.cs:290-294); a --to override alone does not re-window the flow.",
+      "default": "null: no upper bound. The chunks then end today and one more segment reads every later row; not read for batchBy 'K'",
+      "description": "Inclusive upper bound of the backfill window; same parsing, consumer and batchBy scope as fromDate. Rows dated later are left out only when it is set. Overridden per run by a backfill trigger's --to, but only when --from is also given.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:125 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:222)",
       "validation": "Unparseable value: FlowValidationException \"<source>: 'initLoad.toDate' must be a date like 2024-01-31, got '<value>'.\" (YamlDocumentParts.ParseDate, invoked as ParseDate(y.ToDate, \"initLoad.toDate\", source) at src/SqlFlow.Yaml/YamlIngestionFlowLoader.cs:405)."
     },

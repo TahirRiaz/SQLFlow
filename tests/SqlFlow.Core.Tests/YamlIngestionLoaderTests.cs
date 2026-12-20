@@ -243,6 +243,15 @@ public sealed class YamlIngestionLoaderTests
         Assert.Contains("'target.allowEmptySource' applies only with 'target.truncateBeforeLoad: true'", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("batchBy: month", "'initLoad.batchBy' must be M (calendar months), D (days) or K (integer key ranges), got 'month'")]
+    [InlineData("batchSize: 0", "'initLoad.batchSize' must be at least 1, got 0")]
+    public void InitLoad_ThatWouldReadNothing_Throws(string key, string expected)
+    {
+        var ex = Assert.Throws<FlowValidationException>(() => Loader.Parse(ReplacedTarget("columnStoreIndex: false") + $"initLoad:\n  enabled: true\n  {key}\n"));
+        Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
+    }
+
     private static string ReplacedTarget(string targetKeys)
         => "flowType: ing\nname: orders\nconnections:\n  src: ${env:SRC}\n  dwh: ${env:DWH}\n"
            + "source:\n  server: src\n  object: db.pre.vOrders\n"
