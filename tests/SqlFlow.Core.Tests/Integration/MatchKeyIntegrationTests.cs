@@ -405,7 +405,7 @@ public sealed class MatchKeyIntegrationTests
     }
 
     [SkippableFact]
-    public async Task FullSourceWipe_WithThreshold100_DeletesAll()
+    public async Task FullSourceWipe_WithThreshold100_DeletesAll_WhenTheFlowAllowsAnEmptySource()
     {
         var cs = IntegrationDb.Require();
         const string src = "_SfMK_WipeSrc";
@@ -423,14 +423,16 @@ public sealed class MatchKeyIntegrationTests
         try
         {
             var runner = RelationalIngestionHarness.BuildRunner();
-            var flow = BuildFlow(src, trg, MatchKeyAction.Delete, thresholdPercent: 100);
+            var declared = BuildFlow(src, trg, MatchKeyAction.Delete, thresholdPercent: 100);
+            var flow = declared with { MatchKeys = declared.MatchKeys with { AllowEmptySource = true } };
 
             var r1 = await runner.RunAsync(flow);
             Assert.True(r1.Success, r1.Error);
             Assert.Equal(3, await IntegrationDb.RowCountAsync(cs, trg));
 
             // Wipe source entirely: 100% of target would be deleted, threshold=100 means ">100" is needed to
-            // breach, so exactly 100% (= 100, not > 100) is allowed through.
+            // breach, so exactly 100% (= 100, not > 100) is allowed through. The empty read itself is let through because
+            // the flow says its source may be empty.
             await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}];");
             var r2 = await runner.RunAsync(flow);
             Assert.True(r2.Success, r2.Error);

@@ -408,6 +408,7 @@ public sealed class YamlIngestionFlowLoader
         {
             Action = action,
             ActionThresholdPercent = thresholdPercent,
+            AllowEmptySource = y.AllowEmptySource ?? false,
             IgnoreDeletedRowsAfterMonths = y.IgnoreDeletedRowsAfterMonths,
             DateColumn = NullIfBlank(y.DateColumn),
             KeyColumns = y.KeyColumns ?? [],

@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `target.allowEmptySource: true` lets an empty source empty it. The truncate and the load commit together, so a load
   that fails no longer leaves the target empty
   ([replacing the target](docs/reference/flow/ing.md#replacing-the-target-on-each-run)).
+- **A key match never acts on an empty source read, whatever its threshold.** `matchKeys.thresholdPercent: 100` in a flow
+  let a read that landed no key mark or delete every row; it is withheld now, as on a run given its own threshold, and
+  `matchKeys.allowEmptySource: true` lets it through. Rows another writer adds while the key match acts are held to the
+  same bounds ([the key match's threshold](docs/reference/flow/ing-match-keys-threshold.md#an-empty-source)).
 - **A first load (`initLoad`) reads every row unless the flow sets a bound.** With `fromDate`, `toDate` or `keyMaxValue`
   unset it left out rows dated more than three years back or after today, and keys below 0 or above 10,000,000, without
   a word. An unknown `batchBy` and a `batchSize` below 1, which read nothing, are refused

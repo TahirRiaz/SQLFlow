@@ -1366,7 +1366,7 @@ public sealed class IngestionFlowRunner
             Action = policy.Action,
             ActionThresholdPercent = threshold,
             ActionThresholdRows = runRows,
-            WithholdWhenSourceEmpty = fromRun,
+            AllowEmptySource = policy.AllowEmptySource,
             IgnoreDeletedRowsAfterMonths = policy.IgnoreDeletedRowsAfterMonths,
             DateColumn = windowDateColumn,
             TargetFilter = policy.TargetFilter,
@@ -1378,11 +1378,11 @@ public sealed class IngestionFlowRunner
 
         var counters = await ExecuteMatchKeyScriptAsync(targetConnectionString, script, ct).ConfigureAwait(false);
         var action = policy.Action == MatchKeyAction.Delete ? "delete" : "tag";
-        // A run given its own threshold that read no source key was held by the empty read, whatever the share; any other
-        // withheld action was held by the threshold (its share, or its bound on rows).
+        // A run that read no source key was held by the empty read, whatever the share; any other withheld action was held by
+        // the threshold (its share, or its bound on rows).
         var withheld = !counters.ThresholdBreached
             ? null
-            : fromRun && counters.SourceEmpty
+            : counters.SourceEmpty && !policy.AllowEmptySource
                 ? MatchKeyWithheldReasons.EmptySource
                 : MatchKeyWithheldReasons.Threshold;
         var outcome = new MatchKeyOutcome
@@ -1406,12 +1406,12 @@ public sealed class IngestionFlowRunner
         {
             var whose = runThreshold is null ? "the" : "this run's own";
             var why = withheld == MatchKeyWithheldReasons.EmptySource
-                ? "the source's key read landed no key, which a run's own threshold never lets through: it is more often a broken read than a source that removed everything"
+                ? "the source's key read landed no key, which no threshold lets through: it is more often a broken read than a source that removed everything"
                 : runRows is { } allowed && counters.CandidateRows > allowed
                     ? string.Create(CultureInfo.InvariantCulture, $"above the {allowed} row(s) this run allowed")
                     : string.Create(CultureInfo.InvariantCulture, $"above {whose} {threshold}% threshold");
             var remedy = withheld == MatchKeyWithheldReasons.EmptySource
-                ? "check the source's read, then run again"
+                ? "check the source's read, then run again; if the source may be empty, set matchKeys.allowEmptySource: true"
                 : runRows is not null
                     ? "the source has lost more since the rows this run was allowed were counted: check the source's read, then approve this run's count (Approve, on its page)"
                     : "if the source did lose them, approve them on this run's page (Approve), which runs the flow again letting through exactly these rows; or raise matchKeys.thresholdPercent";

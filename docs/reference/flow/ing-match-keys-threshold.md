@@ -5,6 +5,7 @@ type: flow-reference
 summary: "A key match withheld above matchKeys.thresholdPercent: the share it weighs, the run warning, run.json's matchKeys, the note on the target, a run's own threshold and bound on rows, and approving what it held."
 keywords:
   - thresholdPercent
+  - allowEmptySource
   - matchKeysThresholdPercent
   - matchKeysThresholdRows
   - match-keys-threshold
@@ -64,6 +65,19 @@ matchKeys:
   action: tag
   thresholdPercent: 20   # withhold the action when more than 20% of the target would be marked
 ```
+
+## An empty source
+
+A key read that lands **no key at all** withholds the action whatever the threshold allows, 100 included
+(`withheld: empty-source`), on every run and through every approval: a threshold says how large a share may go, not that an
+empty read is to be trusted. Set `matchKeys.allowEmptySource: true` when the source may really be empty; its read is then
+held to the threshold like any other, so emptying the target also needs `thresholdPercent: 100` or an approval.
+
+## Rows another writer adds
+
+The rows are counted, then marked or deleted. When another writer adds rows to the target in between and the action meets
+more than were counted, the larger count is held to the same bounds: above them the action is rolled back and withheld,
+with the larger count in the warning.
 
 ## A withheld action
 
@@ -147,8 +161,7 @@ Each:
   the flow allows, which the person decides, in the GUI or with the CLI;
 - is kept on the run (`Run.MatchKeysThresholdPercent`, `Run.MatchKeysThresholdRows`, beside `RequestedBy`, who gave it),
   shown on its page and by `sqlflow runs show`, and in `run.json` (`thresholdFromRun`, `thresholdRows`);
-- still withholds the action when the source's key read landed no key at all, whatever the threshold allows
-  (`withheld: empty-source`). A document's own threshold of 100 keeps its meaning and lets a full wipe through.
+- withholds the action when the source's key read landed no key at all, as every run does ([An empty source](#an-empty-source)).
 
 The bound on rows is what an approval gives: 100% and exactly the rows the person was shown, so the run marks those and no
 more. When the source has lost more since, it marks none, says `above the 21 row(s) this run allowed`, and leaves a note

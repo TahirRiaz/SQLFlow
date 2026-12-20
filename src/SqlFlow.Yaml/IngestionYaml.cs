@@ -213,6 +213,9 @@ internal sealed class IngestionMatchKeysYaml
     /// <summary>Skip the action when the affected percentage exceeds this (0-100, default 20).</summary>
     public int? ThresholdPercent { get; set; }
 
+    /// <summary>Let a source whose key read lands no key mark or delete rows, within the threshold (default false).</summary>
+    public bool? AllowEmptySource { get; set; }
+
     /// <summary>Tag only rows whose dateColumn is within this many months. Null applies the tag to all.</summary>
     public int? IgnoreDeletedRowsAfterMonths { get; set; }
 

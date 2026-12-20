@@ -1,5 +1,7 @@
+using Microsoft.Data.SqlClient;
 using SqlFlow.Core.Ingestion;
 using SqlFlow.Core.Runs;
+using SqlFlow.SqlServer.Schema;
 using Xunit;
 
 namespace SqlFlow.Tests.Integration;
@@ -220,6 +222,110 @@ public sealed class MatchKeyThresholdIntegrationTests
         finally
         {
             await ResetAsync(cs, src, trg);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(MatchKeyAction.Tag)]
+    [InlineData(MatchKeyAction.Delete)]
+    public async Task A_documents_threshold_of_100_still_withholds_an_empty_source_read_unless_the_flow_allows_one(MatchKeyAction action)
+    {
+        var cs = IntegrationDb.Require();
+        const string src = "_SfMKT_HundredSrc";
+        const string trg = "_SfMKT_HundredTrg";
+        await ResetAsync(cs, src, trg);
+        await IntegrationDb.ExecuteAsync(cs, $"CREATE TABLE [dbo].[{src}] ([Id] int NOT NULL, [Name] nvarchar(50) NULL);");
+        await IntegrationDb.ExecuteAsync(cs, $"INSERT INTO [dbo].[{src}] VALUES (1,'Ann'),(2,'Bob'),(3,'Cy');");
+
+        try
+        {
+            var runner = RelationalIngestionHarness.BuildRunner();
+            var flow = BuildFlow(src, trg) with { MatchKeys = new MatchKeyPolicy { Action = action, ActionThresholdPercent = 100 } };
+            Assert.True((await runner.RunAsync(flow, Options(new RecordingSink()))).Success);
+
+            // Two of three leave: 67%, which 100 lets through.
+            await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}] WHERE [Id] > 1;");
+            var most = await runner.RunAsync(flow, Options(new RecordingSink()));
+            Assert.Equal((2, (string?)null), (most.RowsDeleted, most.MatchKeys!.Withheld));
+
+            // The last one leaves too, so the read lands no key: held, whatever the share allowed.
+            await IntegrationDb.ExecuteAsync(cs, $"DELETE FROM [dbo].[{src}];");
+            var sink = new RecordingSink();
+            var held = await runner.RunAsync(flow, Options(sink));
+            Assert.True(held.Success, held.Error);
+            Assert.Equal((0, MatchKeyWithheldReasons.EmptySource), (held.RowsDeleted, held.MatchKeys!.Withheld));
+            Assert.Contains("matchKeys.allowEmptySource: true", Assert.Single(sink.Warnings("matchkeys")), StringComparison.Ordinal);
+            Assert.Equal(MatchKeyWithheldReasons.EmptySource, (await NoteAsync(cs, trg))!.Reason);
+
+            // The flow says its source may be empty, so the same read marks it and takes the note off.
+            var allowed = await runner.RunAsync(flow with { MatchKeys = flow.MatchKeys with { AllowEmptySource = true } }, Options(new RecordingSink()));
+            Assert.Equal((1, (string?)null), (allowed.RowsDeleted, allowed.MatchKeys!.Withheld));
+            Assert.Null(await NoteAsync(cs, trg));
+        }
+        finally
+        {
+            await ResetAsync(cs, src, trg);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(20, null, true)]
+    [InlineData(100, 5L, true)]
+    [InlineData(100, null, false)]
+    public async Task Rows_another_writer_adds_while_the_key_match_acts_are_held_to_the_same_bounds(int percent, long? rows, bool held)
+    {
+        var cs = IntegrationDb.Require();
+        const string trg = "_SfMKT_RaceTrg";
+        const string keys = "_SfMKT_RaceKeys";
+        await ResetAsync(cs, keys, trg);
+        await IntegrationDb.ExecuteAsync(cs, $"""
+            CREATE TABLE [dbo].[{trg}] ([Id] int NOT NULL PRIMARY KEY);
+            CREATE TABLE [dbo].[{keys}] ([Id] int NOT NULL);
+            INSERT INTO [dbo].[{trg}] SELECT TOP (100) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) FROM sys.all_objects;
+            INSERT INTO [dbo].[{keys}] SELECT [Id] FROM [dbo].[{trg}] WHERE [Id] <> 50;
+            """);
+
+        try
+        {
+            // One row of 100 has left the source. A writer holds an update lock on the first row, which the count reads past
+            // and the DELETE waits for; meanwhile 100 rows of another source arrive.
+            var script = MatchKeyGenerator.Generate(
+                new RelationalObject { Database = "db", Schema = "dbo", Name = trg },
+                new RelationalObject { Database = "db", Schema = "dbo", Name = keys },
+                new MatchKeyScriptOptions { KeyColumns = ["Id"], Action = MatchKeyAction.Delete, ActionThresholdPercent = percent, ActionThresholdRows = rows });
+            await using var writer = new SqlConnection(cs);
+            await writer.OpenAsync();
+            await using var hold = (SqlTransaction)await writer.BeginTransactionAsync();
+            await using (var lockFirst = new SqlCommand($"SELECT [Id] FROM [dbo].[{trg}] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = 1;", writer, hold))
+            {
+                await lockFirst.ExecuteScalarAsync();
+            }
+
+            await using var matcher = new SqlConnection(cs);
+            await matcher.OpenAsync();
+            await using var act = new SqlCommand(script, matcher);
+            var acting = act.ExecuteReaderAsync();
+            var waiting = $"SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = {matcher.ServerProcessId} AND blocking_session_id = {writer.ServerProcessId}";
+            for (var i = 0; i < 200 && await IntegrationDb.ScalarAsync<int?>(cs, waiting) != 1; i++)
+            {
+                await Task.Delay(50);
+            }
+
+            await IntegrationDb.ExecuteAsync(cs,
+                $"INSERT INTO [dbo].[{trg}] SELECT TOP (100) 1000 + CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) FROM sys.all_objects;");
+            await hold.CommitAsync();
+
+            await using var counters = await acting;
+            Assert.True(await counters.ReadAsync());
+            Assert.Equal(
+                (200L, 101L, held ? 0L : 101L, held),
+                (counters.GetInt64(0), counters.GetInt64(1), counters.GetInt64(2), counters.GetBoolean(4)));
+            await counters.DisposeAsync();
+            Assert.Equal(held ? 200 : 99, await IntegrationDb.RowCountAsync(cs, trg));
+        }
+        finally
+        {
+            await ResetAsync(cs, keys, trg);
         }
     }
 

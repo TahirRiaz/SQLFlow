@@ -4,7 +4,7 @@
   "flowType": "ing",
   "generatedFrom": "source code: src/SqlFlow.Yaml, src/SqlFlow.Core, and the matching runner project",
   "naming": "Every loader builds its YamlDotNet IDeserializer with new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build(). A C# PascalCase property binds to the camelCase YAML key. Dictionary keys are never renamed by the convention. Enum-like string values are parsed case-insensitively; some (like load.mode) additionally strip - and _ before matching, confirmed per-case in the file-flow census (docs/reference/flow/keys.json), not assumed for these new document kinds.",
-  "keyCount": 138,
+  "keyCount": 140,
   "sharedBlocks": ["connections", "invokes", "servicePrincipals", "preProcess", "postProcess", "preInvoke", "postInvoke", "sqlModules"],
   "keys": [
     {
@@ -569,9 +569,18 @@
       "required": false,
       "default": "20",
       "appliesWhen": "load.matchKeysInSourceAndTarget is true",
-      "description": "Skips the tag/delete action (and reports it) when more than this percentage of the target would be affected. MatchKeyGenerator's generated script computes '@Candidates * 100.0 / @Total > {threshold}' and, when breached, sets @Breached and skips the action statement entirely while still reporting @Total/@Candidates (MatchKeyGenerator.cs:146-158). The comparison is only evaluated when the target has at least one row (@Total > 0), so an empty target can never breach. Resurrection (un-tagging a reappeared key) is independent of this threshold and always runs when applicable. A breach is surfaced as a warning-level log line by IngestionFlowRunner.RunMatchKeysAsync, not a run failure (IngestionFlowRunner.cs:729-736).",
+      "description": "Skips the tag/delete action (and reports it) when more than this percentage of the rows the key match weighs would be affected: the target's rows within matchKeys.targetFilter, and when it tags, only those not tagged yet and within the ignore window. A key read that landed no key is withheld whatever this allows, 100 included, unless matchKeys.allowEmptySource is true. The rows are counted before the action and held to the same bound again when another writer added some in between (MatchKeyGenerator.cs). Resurrection (un-tagging a reappeared key) is independent of it. A breach is a run warning, not a failure, and leaves a note on the target.",
       "validation": "\"'<source>': 'matchKeys.thresholdPercent' must be 0 to 100, got <value>.\" (YamlIngestionFlowLoader.cs:306-307, load time). The same range is re-checked defensively at run time by MatchKeyGenerator.Generate: \"ActionThresholdPercent must be 0 to 100, got {value}.\" (MatchKeyGenerator.cs:79), reachable only from a flow assembled outside the YAML loader.",
       "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs:159 (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs:134)"
+    },
+    {
+      "path": "matchKeys.allowEmptySource",
+      "type": "bool",
+      "required": false,
+      "default": "false",
+      "appliesWhen": "load.matchKeysInSourceAndTarget is true",
+      "description": "Lets a source whose key read lands no key at all tag or delete the target's rows, as far as matchKeys.thresholdPercent allows. Off, such a read withholds the action whatever the threshold is, because it is more often a broken read than a source that removed everything, and no approval lets it through. Emptying the target also needs thresholdPercent: 100 or an approval.",
+      "definedIn": "src/SqlFlow.Yaml/IngestionYaml.cs (model: src/SqlFlow.Core/Ingestion/IngestionPolicies.cs; consumed: src/SqlFlow.SqlServer/Schema/MatchKeyGenerator.cs)"
     },
     {
       "path": "name",

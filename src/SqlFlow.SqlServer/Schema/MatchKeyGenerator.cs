@@ -41,11 +41,10 @@ public sealed record MatchKeyScriptOptions
     /// <summary>The row-status column (RowStatus_DW), stamped 'D' on tag and reset 'U' on resurrect; null to skip.</summary>
     public string? RowStatusColumn { get; init; }
 
-    /// <summary>Withhold the action, whatever the threshold allows, when the source key table holds no key while the target
-    /// has candidates: a run given a threshold of its own still refuses a source read that came back empty, which is more
-    /// often a broken read than a source that removed everything. Off for a run held to its document's threshold, which
-    /// keeps the document's meaning (a threshold of 100 lets a full wipe through).</summary>
-    public bool WithholdWhenSourceEmpty { get; init; }
+    /// <summary>Let the action through, as far as the threshold does, when the source key table holds no key. Off, such a
+    /// read withholds the action whatever the threshold allows, because it is more often a broken read than a source that
+    /// removed everything: a threshold of 100 says no share is too large, not that an empty read is to be trusted.</summary>
+    public bool AllowEmptySource { get; init; }
 }
 
 /// <summary>The counters the key-match script reports as its single result row.</summary>
@@ -65,7 +64,7 @@ public sealed record MatchKeyCounters
     public long ResurrectedRows { get; init; }
 
     /// <summary>True when the action was skipped: the candidate percentage exceeded the threshold, or the source key table
-    /// was empty under <see cref="MatchKeyScriptOptions.WithholdWhenSourceEmpty"/>.</summary>
+    /// was empty and <see cref="MatchKeyScriptOptions.AllowEmptySource"/> is off.</summary>
     public bool ThresholdBreached { get; init; }
 
     /// <summary>True when the source key table held no key.</summary>
@@ -182,40 +181,64 @@ public static class MatchKeyGenerator
                 """;
         }
 
-        // A run given a threshold of its own withholds the action when the source read no key at all.
-        var emptySource = options.WithholdWhenSourceEmpty
-            ? """
+        // The action is withheld when the source read no key at all, unless the flow says its source may be empty.
+        var emptySource = options.AllowEmptySource
+            ? string.Empty
+            : """
 
                 IF @SourceEmpty = 1 AND @Candidates > 0
                     SET @Breached = 1;
-                """
-            : string.Empty;
+                """;
 
         // A run given a bound on rows withholds the action when more would be marked or deleted, whatever their share.
-        var rowBound = options.ActionThresholdRows is { } rows
-            ? $"""
+        var aboveRows = options.ActionThresholdRows is { } rows
+            ? $"@Candidates > {rows.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+            : null;
+        var rowBound = aboveRows is null
+            ? string.Empty
+            : $"""
 
-                IF @Candidates > {rows.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                IF {aboveRows}
                     SET @Breached = 1;
-                """
-            : string.Empty;
+                """;
+        var aboveShare = $"@Candidates * 100.0 / @Total > {options.ActionThresholdPercent}";
 
         // The share is of the rows the pass weighs, the population its candidates are drawn from: within the target filter,
         // and in tag mode not marked yet and within the ignore window. A table whose earlier marks were counted would let a
         // broken read of what is left through: after 80 of 100 rows are marked, losing the other 20 is all of the live rows,
         // not 20% of the table.
+        //
+        // The rows are counted before the action and read again by it, and another writer may add rows in between (a second
+        // flow loading the same table). So the action runs in a transaction, and when it touched more rows than were
+        // counted, the larger count is held to the same bounds: above them it is rolled back, and withheld as if it had
+        // been counted so.
         return $"""
             SET NOCOUNT ON;
+            SET XACT_ABORT ON;
             DECLARE @Total bigint = 0, @Candidates bigint = 0, @Affected bigint = 0, @Resurrected bigint = 0, @Breached bit = 0;
             SELECT @Total = COUNT_BIG(*) FROM {trg} AS trg WHERE 1=1{candidatePredicates}{targetFilter};
             SELECT @Candidates = COUNT_BIG(*) FROM {trg} AS trg WHERE {missing}{candidatePredicates}{targetFilter};
             DECLARE @SourceEmpty bit = CASE WHEN EXISTS (SELECT 1 FROM {keys}) THEN 0 ELSE 1 END;
-            IF @Total > 0 AND @Candidates * 100.0 / @Total > {options.ActionThresholdPercent}
+            IF @Total > 0 AND {aboveShare}
                 SET @Breached = 1;{rowBound}{emptySource}
             IF @Breached = 0 AND @Candidates > 0
             BEGIN
+                BEGIN TRANSACTION;
                 {actionStatement}
                 SET @Affected = @@ROWCOUNT;
+                IF @Affected > @Candidates
+                BEGIN
+                    SET @Total = @Total + @Affected - @Candidates;
+                    SET @Candidates = @Affected;
+                    IF {aboveShare}{(aboveRows is null ? string.Empty : $" OR {aboveRows}")}
+                    BEGIN
+                        ROLLBACK TRANSACTION;
+                        SET @Affected = 0;
+                        SET @Breached = 1;
+                    END;
+                END;
+                IF @@TRANCOUNT > 0
+                    COMMIT TRANSACTION;
             END;
             {resurrect}
             SELECT @Total AS TotalRows, @Candidates AS CandidateRows, @Affected AS AffectedRows, @Resurrected AS ResurrectedRows, @Breached AS ThresholdBreached,

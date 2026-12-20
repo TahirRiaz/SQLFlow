@@ -145,9 +145,9 @@ Trigger-time `RunParameters` override the probe entirely; the CLI surface is `sq
 - `batchBy: M` produces calendar-aligned month windows (snap to month-end, first and last clamped), `batchSize` months per chunk.
 - `batchBy: D` produces rolling fixed-width day windows of `batchSize` days.
 - `batchBy: K` produces inclusive integer key buckets `[lo, hi]` of `batchSize` values from 0 up to `keyMaxValue`, on `initLoad.keyColumn`.
-- An unknown unit returns zero segments and streams nothing (the legacy behavior; no error is thrown).
+- An unknown unit and a `batchSize` below 1 are refused: either would read nothing.
 
-Defaults when bounds are unset: `fromDate` is today minus 3 years, `toDate` is today, `batchSize` is 1, `keyMaxValue` is 10,000,000.
+Only a declared bound leaves rows out. With `fromDate` unset the chunks start three years back, with `toDate` unset they end today, and with `keyMaxValue` unset the buckets end at 10,000,000; one more segment on each open side reads everything beyond. Keys below 0 are always read.
 
 Each date segment is a half-open interval `[start, end + 1 day)` rendered as `(col >= 'yyyy-MM-dd' AND col < 'yyyy-MM-dd')`; key segments are inclusive. A trailing `(col IS NULL)` segment is always appended so rows with a NULL date or key are not dropped. Every segment SELECT shares the same prefix: the quoted column list, the qualified source object, `WHERE 1=1`, and the raw-appended `source.filter`.
 

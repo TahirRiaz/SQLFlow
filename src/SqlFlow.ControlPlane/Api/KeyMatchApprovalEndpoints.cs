@@ -309,7 +309,7 @@ public static class KeyMatchApprovalEndpoints
             null when !marked => acted,
             null => null,
             MatchKeyWithheldReasons.EmptySource =>
-                "The source's key read landed no key at all, which is more often a broken read than a source that removed everything, and no approval lets it through. Check what the flow reads, then run it again.",
+                "The source's key read landed no key at all, which is more often a broken read than a source that removed everything, and no approval lets it through. Check what the flow reads, then run it again. A flow whose source may be empty says so with matchKeys.allowEmptySource.",
             _ when outcome.CandidateRows <= 0 => $"{standingRun} withheld no row.",
             _ => null,
         };

@@ -81,6 +81,7 @@ With `load.keyColumns` set, matched rows whose data changed are updated and new 
 | `action` | string | no | `tag` | `tag` (soft delete) or `delete` (hard delete). Case-insensitive. |
 | `keyColumns` | string list | no | inherit `load.keyColumns` | Override of `load.keyColumns` when the pass is active; the whole apply (key index, upsert match, delete detection) then keys on these columns. |
 | `thresholdPercent` | int | no | `20` | Skip the action when more than this percentage of the target would be affected. `0` to `100`. |
+| `allowEmptySource` | bool | no | `false` | Let a source whose key read lands no key act too, within the threshold. Off, such a read is withheld whatever the threshold ([An empty source](ing-match-keys-threshold.md#an-empty-source)). |
 | `ignoreDeletedRowsAfterMonths` | int | no | none | Tag only rows whose `dateColumn` is within this many months; older rows are left alone. |
 | `dateColumn` | string | no | falls back to `incremental.dateColumn` | Date column for the ignore window. |
 | `sourceFilter` | string | no | the flow's `source.filter` | Predicate bounding the source key read; raw-append, carries its own leading `AND`. |
