@@ -190,8 +190,8 @@ A file-date block (`dateColumn`, `overlapDays`, or none of `watermarkColumn`) is
   declares a watermark, the first included. The bulk load commits batch by batch, so a run that fails part way keeps the
   lowest watermarks, and with `versionnumber` the next run resumes exactly after them.
 - A bounded read that finds nothing is the steady state: the run succeeds with no rows, reported at the schema step,
-  and a landing table is not reset. An unbounded read of an empty table loads nothing, so `truncateLoad` empties the
-  target as the source is.
+  and a landing table is not reset. An unbounded read of an empty table keeps the rows a `truncateLoad` target holds and
+  warns, unless the flow sets [`load.allowEmptySource: true`](../load.md#loadallowemptysource).
 
 `versionnumber` grows with every change to a row, across the whole environment, so two rows never share one; it is the
 first choice. Microsoft documents it as a read-only 64-bit column on every table but does not document filtering or
@@ -212,7 +212,8 @@ it loads [the latest](../../concepts/upsert-and-change-detection.md#several-stag
 ## Deleted rows
 
 A row deleted in Power Apps leaves no trace a watermark read can see. A full reload reconciles deletes: `truncateLoad`
-with no incremental block, on its own schedule or as an occasional `sqlflow run --full`. Dataverse change tracking is
+with no incremental block, on its own schedule or as an occasional `sqlflow run --full`. A table whose every row can be
+deleted needs [`load.allowEmptySource: true`](../load.md#loadallowemptysource) for the last of them to go. Dataverse change tracking is
 not used. A backfill window (`--from`/`--to`) or a file pattern does not apply to a table and is refused; use `--full`.
 
 ## Paging, limits and failures

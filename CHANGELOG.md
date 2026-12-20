@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `target.allowEmptySource: true` lets an empty source empty it. The truncate and the load commit together, so a load
   that fails no longer leaves the target empty
   ([replacing the target](docs/reference/flow/ing.md#replacing-the-target-on-each-run)).
+- **A file flow that replaces its target (`load.mode: truncateLoad`) keeps it when the source holds no rows.** A file with
+  only its header emptied the table and the run reported success; now the run keeps the rows and warns, and
+  `load.allowEmptySource: true` lets an empty source empty it. The table is emptied only once the first row has been read,
+  so a file that cannot be read leaves it as it was, and a landing table is not reset for a file without rows either
+  ([load.allowEmptySource](docs/reference/flow/load.md#loadallowemptysource)).
 - **A key match never acts on an empty source read, whatever its threshold.** `matchKeys.thresholdPercent: 100` in a flow
   let a read that landed no key mark or delete every row; it is withheld now, as on a run given its own threshold, and
   `matchKeys.allowEmptySource: true` lets it through. Rows another writer adds while the key match acts are held to the

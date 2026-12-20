@@ -51,6 +51,17 @@ public sealed class YamlFlowLoaderTests
     }
 
     [Fact]
+    public void Parse_AllowEmptySource_IsOffUnlessSet_AndNeedsTheReplacingMode()
+    {
+        Assert.False(_loader.Parse(ValidYaml).Load.AllowEmptySource);
+        Assert.True(_loader.Parse(ValidYaml + "\n  allowEmptySource: true\n").Load.AllowEmptySource);
+
+        var error = Assert.Throws<FlowValidationException>(
+            () => _loader.Parse(ValidYaml.Replace("mode: truncate-load", "mode: append", StringComparison.Ordinal) + "\n  allowEmptySource: true\n"));
+        Assert.Contains("'load.allowEmptySource' applies only with 'load.mode: truncateLoad'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Parse_NoBatch_LeavesBatchNull()
     {
         var flow = _loader.Parse(ValidYaml);

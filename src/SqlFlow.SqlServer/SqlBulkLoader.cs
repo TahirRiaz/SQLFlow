@@ -60,6 +60,17 @@ public sealed class SqlBulkLoader : IBulkLoader
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task<bool> HoldsRowsAsync(string connectionString, TargetSpec target, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var command = new SqlCommand(
+            $"SELECT CASE WHEN EXISTS (SELECT 1 FROM {target.QualifiedName}) THEN 1 ELSE 0 END;", connection) { CommandTimeout = 0 };
+        return (int)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false))! == 1;
+    }
+
     /// <summary>
     /// The target column each source column loads into, by source ordinal: the column spelled exactly as the source
     /// names it, otherwise the one column whose name differs from it only in case. The schema step

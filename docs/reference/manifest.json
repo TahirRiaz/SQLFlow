@@ -3099,11 +3099,12 @@
       "path": "flow/load.md",
       "title": "File flow: load section and index handling",
       "type": "flow-reference",
-      "summary": "load block of a file flow: mode (append or truncate-load), batchSize, tableLock, manageIndexes, plus desiredIndexes and the SqlBulkCopy path.",
+      "summary": "load block of a file flow: mode (append or truncate-load), allowEmptySource, batchSize, tableLock, manageIndexes, plus desiredIndexes and the SqlBulkCopy path.",
       "keywords": [
         "load.mode",
         "append",
         "truncate-load",
+        "allowemptysource",
         "batchsize",
         "tablelock",
         "manageindexes",

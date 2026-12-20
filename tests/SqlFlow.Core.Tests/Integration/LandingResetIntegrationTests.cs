@@ -87,6 +87,28 @@ public sealed class LandingResetIntegrationTests : IDisposable
     }
 
     [SkippableFact]
+    public async Task AuthorizedVerdict_KeepsTheLanding_WhenTheFileHoldsNoRows()
+    {
+        var cs = IntegrationDb.Require();
+        var table = "IT_ResetEmp_" + Guid.NewGuid().ToString("N")[..8];
+        await DropAsync(cs, table);
+        try
+        {
+            await RunAsync(Flow(cs, Csv("day1.csv", "Id,Name\n1,Alpha\n2,Beta\n"), table), verdict: null);
+
+            // A file with only its header has nothing to put in place of the landed rows, so it is a quiet day too.
+            var second = await RunAsync(Flow(cs, Csv("day2.csv", "Id,Name\n"), table), Verdict(authorized: true));
+
+            Assert.True(second.Status == FlowStatus.Success, second.Error);
+            Assert.Equal(2, await IntegrationDb.RowCountAsync(cs, table));
+        }
+        finally
+        {
+            await DropAsync(cs, table);
+        }
+    }
+
+    [SkippableFact]
     public async Task BlockedVerdict_Appends_AndKeepsTheStagedRows()
     {
         var cs = IntegrationDb.Require();

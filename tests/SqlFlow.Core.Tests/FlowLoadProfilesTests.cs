@@ -204,7 +204,7 @@ public sealed class FlowLoadProfilesTests
         Assert.Equal(FlowReadModes.Full, profile.ReadMode);
         Assert.True(profile.ReplacesTargetEachRun);
         Assert.Contains("reads every one of the csv files under /data/ref/ on every run", profile.Read, StringComparison.Ordinal);
-        Assert.StartsWith("truncates [pre].[Ref], then loads", profile.Write, StringComparison.Ordinal);
+        Assert.StartsWith("truncates [pre].[Ref], then loads the rows read; a source that holds no rows leaves the target as it is", profile.Write, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -236,6 +236,9 @@ public sealed class SettledFileReadTests
             return rows;
         }
 
+        public Task<bool> HoldsRowsAsync(string connectionString, TargetSpec target, CancellationToken ct = default)
+            => Task.FromResult(false);
+
         public Task TruncateAsync(string connectionString, TargetSpec target, CancellationToken ct = default)
             => Task.CompletedTask;
     }

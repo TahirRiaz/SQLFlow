@@ -3,7 +3,7 @@
   "product": "SQLFlow V3",
   "generatedFrom": "source code: src/SqlFlow.Core/Model and src/SqlFlow.Yaml",
   "naming": "Every loader builds its YamlDotNet IDeserializer with `new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance).IgnoreUnmatchedProperties().Build()` (src/SqlFlow.Yaml/YamlFlowLoader.cs:17-20 and identically in all other loaders). Rule: a C# PascalCase DTO property binds to the camelCase YAML key, i.e. the property name with its leading capital(s) lowercased at each word boundary start; example: C# `PreProcess` binds YAML key `preProcess`, `OnConvertError` binds `onConvertError`, `As` binds `as`. Two carve-outs: (1) dictionary KEYS are never renamed by the convention; `source.options` and `schema.overrides` map keys bind verbatim and are re-wrapped case-insensitively by the mapping layer (YamlFlowLoader.cs:59-61, 253). (2) Enum-like VALUES are plain strings parsed case-insensitively; for load.mode and transform.onConvertError, '-' and '_' are stripped first (NormalizeToken, YamlFlowLoader.cs:286-288), so `truncate-load` == `TruncateLoad`; schema.evolve is parsed case-insensitively but without separator stripping. There are no [YamlMember] aliases anywhere; the only key-level 'alias' is that the YAML key `transform` populates the model property FlowDefinition.Inference (hand-mapped, not a converter).",
-  "keyCount": 184,
+  "keyCount": 185,
   "sharedBlocks": ["preProcess", "postProcess", "sqlModules"],
   "keys": [
     {
@@ -140,6 +140,15 @@
       "definedIn": "src/SqlFlow.Core/Model/FlowDefinition.cs:29"
     },
     {
+      "path": "load.allowEmptySource",
+      "type": "bool",
+      "required": false,
+      "default": "false",
+      "description": "Lets a source that holds no rows empty a target replaced on each run (load.mode: truncateLoad). Off, such a run keeps the rows the target holds and warns at stage 'target.truncate', because a file that suddenly holds none is more often a broken export than a source that emptied (src/SqlFlow.Core/Engine/FlowRunner.cs, ReplacesTargetAsync). A read past the target's own row watermark (incremental.watermarkColumn) that finds nothing new keeps the rows without a warning, and one past a downstream table's watermark empties the landing table, whose rows are downstream already; neither asks this key.",
+      "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs (LoadYaml.AllowEmptySource; model: src/SqlFlow.Core/Model/FlowDefinition.cs, LoadPolicy.AllowEmptySource)",
+      "validation": "YamlFlowLoader.MapLoad (src/SqlFlow.Yaml/YamlFlowLoader.cs): true with any other mode throws FlowValidationException \"<source>: 'load.allowEmptySource' applies only with 'load.mode: truncateLoad': it lets a source that holds no rows empty a target that is replaced on each run. Remove it, or set both.\""
+    },
+    {
       "path": "load.batchSize",
       "type": "int",
       "required": false,
@@ -160,7 +169,7 @@
       "type": "bool",
       "required": false,
       "default": "true",
-      "description": "Reset (truncate) a chained landing target at the start of the next run once delivery one phase downstream is proven: the node resolves the verdict from the catalog's lineage graph and run ledger (RunWorker.ResolveLandingResetAsync in src/SqlFlow.Node/RunWorker.cs), authorizing the reset only when every flow that DIRECTLY reads the flow's typed view [schema].[v_<Table>] has a successful run that started after this flow's last successful run ended (one hop only: bronze is freed when silver has the data; gold is irrelevant). The engine truncates in stage 'target.reset' (src/SqlFlow.Core/Engine/FlowRunner.cs), after source.open finds files and before target.load, so a quiet incremental day never empties the table. Fail-closed on every other path: append mode plus a generated typed view are required, a consumer reading anything but the typed view refuses the reset, no prior successful run refuses it, a lagging/failed/disabled consumer blocks it indefinitely with the blocking consumer named on the run's events, a run bounded to a backfill window or filter (backfillFrom/backfillTo, --file-pattern, --source-filter) never resets when the flow re-lands its whole selection on a plain run (no incremental block, or incremental.fullLoad: the table holds the whole dataset and a reset would leave only the slice), while the same bounded run of an incremental flow takes the normal gate, because a plain run of it lands only a delta too and a refusal would stack every backfill on rows already delivered (a plain --full keeps the gate either way and becomes a clean staging rebuild), and a direct CLI run (no catalog) never resets. Set false to let a landing table accumulate across runs.",
+      "description": "Reset (truncate) a chained landing target at the start of the next run once delivery one phase downstream is proven: the node resolves the verdict from the catalog's lineage graph and run ledger (RunWorker.ResolveLandingResetAsync in src/SqlFlow.Node/RunWorker.cs), authorizing the reset only when every flow that DIRECTLY reads the flow's typed view [schema].[v_<Table>] has a successful run that started after this flow's last successful run ended (one hop only: bronze is freed when silver has the data; gold is irrelevant). The engine truncates in stage 'target.reset' (src/SqlFlow.Core/Engine/FlowRunner.cs), after source.open finds files and the first row has been read, before target.load, so neither a quiet incremental day nor a file with no rows empties the table. Fail-closed on every other path: append mode plus a generated typed view are required, a consumer reading anything but the typed view refuses the reset, no prior successful run refuses it, a lagging/failed/disabled consumer blocks it indefinitely with the blocking consumer named on the run's events, a run bounded to a backfill window or filter (backfillFrom/backfillTo, --file-pattern, --source-filter) never resets when the flow re-lands its whole selection on a plain run (no incremental block, or incremental.fullLoad: the table holds the whole dataset and a reset would leave only the slice), while the same bounded run of an incremental flow takes the normal gate, because a plain run of it lands only a delta too and a refusal would stack every backfill on rows already delivered (a plain --full keeps the gate either way and becomes a clean staging rebuild), and a direct CLI run (no catalog) never resets. Set false to let a landing table accumulate across runs.",
       "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs:87 (model: src/SqlFlow.Core/Model/FlowDefinition.cs, LoadPolicy.ResetWhenConsolidated)"
     },
     {
@@ -173,7 +182,7 @@
         "truncateLoad"
       ],
       "enumMatch": "ignoreCaseAndSeparators",
-      "description": "Selects the load strategy consumed by FlowRunner: truncateLoad runs a 'target.truncate' stage (ILoader.TruncateAsync on the target table) immediately before the bulk load (src/SqlFlow.Core/Engine/FlowRunner.cs:130-133); append (the default) loads without truncating. Authored as a plain string; parsed via NormalizeToken (strips '-' and '_') then case-insensitive Enum.TryParse, so 'truncate-load' (the spelling used in samples, e.g. samples/quickstart/orders.indexed.flow.yaml), 'truncate_load', 'TruncateLoad', and 'truncateload' are all equivalent.",
+      "description": "Selects the load strategy consumed by FlowRunner: truncateLoad runs a 'target.truncate' stage (IBulkLoader.TruncateAsync on the target table) once the source has returned its first row, immediately before the bulk load (src/SqlFlow.Core/Engine/FlowRunner.cs, ReplacesTargetAsync), so a source that holds no rows, or fails before its first one, leaves the target as it was (load.allowEmptySource lets an empty one empty it); append (the default) loads without truncating. Authored as a plain string; parsed via NormalizeToken (strips '-' and '_') then case-insensitive Enum.TryParse, so 'truncate-load' (the spelling used in samples, e.g. samples/quickstart/orders.indexed.flow.yaml), 'truncate_load', 'TruncateLoad', and 'truncateload' are all equivalent.",
       "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs:83",
       "validation": "YamlFlowLoader.MapLoad (src/SqlFlow.Yaml/YamlFlowLoader.cs:279) via ParseEnum (YamlFlowLoader.cs:295-310): blank/absent falls back to Append; any value that does not match a LoadMode member after '-'/'_' stripping and case folding throws FlowValidationException \"<source>: 'load.mode' has invalid value '<value>'. Allowed: Append, TruncateLoad.\""
     },
