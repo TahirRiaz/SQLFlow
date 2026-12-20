@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using SqlFlow.Core.Model;
 using SqlFlow.DuckDb;
@@ -35,8 +34,9 @@ public sealed partial class DuckDbOptionNamesTests
             DuckDbOptionNames.All.Order(StringComparer.OrdinalIgnoreCase));
     }
 
-    private static string ReaderSource([CallerFilePath] string here = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", "..", "src", "SqlFlow.DuckDb"));
+    // From the test's output folder, since a CI build does not keep the path of its sources.
+    private static string ReaderSource()
+        => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "SqlFlow.DuckDb"));
 
     [GeneratedRegex("""\bOption\(source, (?:"(?<name>[^"]+)"|WatermarkPredicate\.(?<constant>\w+))""")]
     private static partial Regex Ask();

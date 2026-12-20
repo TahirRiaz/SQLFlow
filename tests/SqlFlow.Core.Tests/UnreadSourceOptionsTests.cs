@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using SqlFlow.Core.Model;
 using SqlFlow.DuckDb;
@@ -92,8 +91,9 @@ public sealed class UnreadSourceOptionsTests
             listed.Where(o => !read.Contains(o)).Order(StringComparer.Ordinal));
     }
 
-    private static string Census([CallerFilePath] string here = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", "docs", "reference", "flow", "keys.json"));
+    // From the test's output folder, since a CI build does not keep the path of its sources.
+    private static string Census()
+        => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "docs", "reference", "flow", "keys.json"));
 
     [Fact]
     public void A_source_no_file_reader_reads_or_whose_options_the_reader_refuses_is_left_to_its_reader()
