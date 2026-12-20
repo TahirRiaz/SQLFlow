@@ -92,14 +92,16 @@ public sealed class ExportSegmentPlannerTests
     }
 
     [Fact]
-    public void Key_ProducesInclusiveZeroPaddedRanges_PlusNullRows()
+    public void Key_ProducesZeroPaddedRanges_WithAFileForEveryOtherKey()
     {
         var segments = ExportSegmentPlanner.Plan(Flow("K", size: 100, keyColumn: "Id"), Columns, keyMax: 250, RunTimestamp);
 
-        Assert.EndsWith("_NullRows", segments[^1].FileName);
-        Assert.Contains("[Id] IS NULL", segments[^1].Sql, StringComparison.Ordinal);
-        Assert.Contains("[Id] >= 0 AND [Id] <= ", segments[0].Sql, StringComparison.Ordinal); // inclusive key window
-        Assert.Matches(@"^out_\d{3}-\d{3}$", segments[0].FileName);                            // padded to 250's width
+        Assert.Equal(
+            ["out_NegativeKeys", "out_000-099", "out_100-199", "out_200-250", "out_NullRows"], // padded to 250's width
+            segments.Select(s => s.FileName));
+        Assert.Equal(
+            ["[Id] < 0", "[Id] >= 0 AND [Id] < 100", "[Id] >= 100 AND [Id] < 200", "[Id] >= 200 AND [Id] < 251", "[Id] IS NULL"],
+            segments.Select(s => s.Sql[(s.Sql.IndexOf(" AND (", StringComparison.Ordinal) + 6)..^1]));
     }
 
     [Fact]

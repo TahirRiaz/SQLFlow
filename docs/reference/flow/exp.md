@@ -229,7 +229,7 @@ The chunk policy. Omit the whole block for one full file.
 | `by` | string | no | `full` | `full`, `day`, `month`, or `key`; single letters `f`/`d`/`m`/`k` accepted. |
 | `size` | int | no | `1` | Windows per file: days, months, or rows (key values) per chunk. |
 | `dateColumn` | string | when by is day/month | | Date column that bounds each chunk. |
-| `keyColumn` | string | when by is key | | Integer key column; ranges run from 0 to the probed MAX. |
+| `keyColumn` | string | when by is key | | Integer key column; ranges run from 0 to the probed MAX, with the keys below 0 in a file of their own. |
 | `fromDate` | date | no | the source's earliest date | Window start (`yyyy-MM-dd`, invariant culture). |
 | `toDate` | date | no | the source's latest date | Window end. |
 | `threads` | int | no | `0` | Concurrent chunk writers; 0 means the default (one at a time). |
@@ -241,8 +241,11 @@ Case-insensitive tokens `full`/`f` (default), `day`/`d`, `month`/`m`, `key`/`k`;
 Chunk semantics (src/SqlFlow.SqlServer/Export/ExportSegmentPlanner.cs):
 
 - `day`/`month`: half-open date intervals on `dateColumn` (`>= start AND < end+1day`), one file per window of `size` days or months, bounded by `fromDate`/`toDate`.
-- `key`: inclusive integer ranges on `keyColumn` of `size` key values each, from 0 to the probed `MAX(keyColumn)`; range bounds are zero-padded in the file name.
+- `key`: ranges on `keyColumn` of `size` whole keys each, from 0 to the probed `MAX(keyColumn)`, named for the first and last whole key in them, zero-padded. A range reads up to the next one (`>= 0 AND < 100` for `000-099`), so a key with a fraction (99.5) is in the range it falls in. Keys below 0 go to one leading `<prefix><timestamp>_NegativeKeys` file.
 - Day, month, and key exports each append one trailing `<prefix><timestamp>_NullRows` segment selecting the rows where the chunk column IS NULL.
+
+Every row of a key export is therefore in one file, and like any empty chunk, a `_NegativeKeys` or `_NullRows` segment with no rows leaves none. A day or month export holds the rows of its window and those with no date.
+
 - `full`: a single segment with no chunk predicate.
 
 #### export.size

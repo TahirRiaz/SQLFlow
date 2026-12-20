@@ -69,8 +69,8 @@ public sealed class InitLoadPlannerTests
         Assert.Equal(
             [
                 " AND ([OrderId] < 0)",
-                " AND ([OrderId] >= 0 AND [OrderId] <= 99999)",
-                " AND ([OrderId] >= 100000 AND [OrderId] <= 199999)",
+                " AND ([OrderId] >= 0 AND [OrderId] < 100000)",
+                " AND ([OrderId] >= 100000 AND [OrderId] < 200000)",
                 " AND ([OrderId] >= 200000 AND [OrderId] <= 250000)",
                 " AND ([OrderId] IS NULL)",
             ],
@@ -85,8 +85,8 @@ public sealed class InitLoadPlannerTests
         Assert.Equal(
             [
                 " AND ([OrderId] < 0)",
-                " AND ([OrderId] >= 0 AND [OrderId] <= 4999999)",
-                " AND ([OrderId] >= 5000000 AND [OrderId] <= 9999999)",
+                " AND ([OrderId] >= 0 AND [OrderId] < 5000000)",
+                " AND ([OrderId] >= 5000000 AND [OrderId] < 10000000)",
                 " AND ([OrderId] >= 10000000 AND [OrderId] <= 10000000)",
                 " AND ([OrderId] > 10000000)",
                 " AND ([OrderId] IS NULL)",

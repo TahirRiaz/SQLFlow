@@ -135,44 +135,54 @@ public sealed class ExportEdgeCaseTests
     // ----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void Key_KeyMaxZero_ProducesTheZeroBucketPlusNullRows()
+    public void Key_KeyMaxZero_ProducesTheZeroBucketPlusNegativeAndNullRows()
     {
         var segments = EdgePlan(EdgeFlow("K", size: 100, keyColumn: "Id"), keyMax: 0);
 
-        Assert.Equal(2, segments.Count); // bucket (0,0) + NullRows
-        Assert.Equal("out_0-0", segments[0].FileName); // width clamps to 1 when keyMax is 0
-        Assert.Contains("[Id] >= 0 AND [Id] <= 0", segments[0].Sql, StringComparison.Ordinal);
+        Assert.Equal(["out_NegativeKeys", "out_0-0", "out_NullRows"], segments.Select(s => s.FileName)); // width clamps to 1 when keyMax is 0
+        Assert.Contains("[Id] >= 0 AND [Id] < 1)", segments[1].Sql, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(-5)]
-    public void Key_NonPositiveExportSize_YieldsOnlyTheNullRowsSegment(int size)
+    public void Key_NonPositiveExportSize_IsRefused(int size)
     {
-        // A non-positive bucket size produces no key buckets; only the IS NULL segment remains.
-        var segment = Assert.Single(EdgePlan(EdgeFlow("K", size: size, keyColumn: "Id"), keyMax: 250));
+        // No bucket would hold a key, so the export would leave every row out and report success.
+        var error = Assert.Throws<SqlFlowException>(() => EdgePlan(EdgeFlow("K", size: size, keyColumn: "Id"), keyMax: 250));
 
-        Assert.Equal("out_NullRows", segment.FileName);
-        Assert.Contains("[Id] IS NULL", segment.Sql, StringComparison.Ordinal);
+        Assert.Contains($"at least 1, got {size}", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Key_NegativeKeyMax_YieldsOnlyTheNullRowsSegment()
+    public void Key_NegativeKeyMax_YieldsOnlyTheNegativeAndNullRowsSegments()
     {
         // An inverted [0, keyMax] range (keyMax below the start) produces no buckets.
-        var segment = Assert.Single(EdgePlan(EdgeFlow("K", size: 10, keyColumn: "Id"), keyMax: -3));
+        var segments = EdgePlan(EdgeFlow("K", size: 10, keyColumn: "Id"), keyMax: -3);
 
-        Assert.Equal("out_NullRows", segment.FileName);
+        Assert.Equal(["out_NegativeKeys", "out_NullRows"], segments.Select(s => s.FileName));
     }
 
     [Fact]
-    public void Key_LastBucketUpperBound_IsTheInclusiveKeyMax()
+    public void Key_LargestIntKeyMax_EndsTheBucketsThere()
+    {
+        var segments = EdgePlan(EdgeFlow("K", size: 2_000_000_000, keyColumn: "Id"), keyMax: int.MaxValue);
+
+        Assert.Equal(
+            ["out_NegativeKeys", "out_0000000000-1999999999", "out_2000000000-2147483647", "out_NullRows"],
+            segments.Select(s => s.FileName));
+        Assert.Contains("[Id] >= 2000000000 AND [Id] < 2147483648)", segments[2].Sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Key_LastBucket_HoldsTheKeyMax()
     {
         var segments = EdgePlan(EdgeFlow("K", size: 100, keyColumn: "Id"), keyMax: 250);
 
-        // The final non-null bucket closes exactly on keyMax, inclusively.
+        // The final non-null bucket is named for keyMax, and reads up to the whole key after it: the max of a column that
+        // holds fractions is rounded to a whole key.
         var lastBucket = segments[^2];
-        Assert.Contains("[Id] >= 200 AND [Id] <= 250", lastBucket.Sql, StringComparison.Ordinal);
+        Assert.Contains("[Id] >= 200 AND [Id] < 251)", lastBucket.Sql, StringComparison.Ordinal);
         Assert.Equal("out_200-250", lastBucket.FileName);
     }
 
@@ -187,7 +197,7 @@ public sealed class ExportEdgeCaseTests
         // ExportSize 10 makes the first bucket [0, 9]; its name is zero-padded to keyMax's digit count.
         var segments = EdgePlan(EdgeFlow("K", size: 10, keyColumn: "Id"), keyMax: keyMax);
 
-        Assert.Equal(expectedFirstFileName, segments[0].FileName);
+        Assert.Equal(expectedFirstFileName, segments[1].FileName); // after the chunk of negative keys
     }
 
     // ----------------------------------------------------------------------------------------------------
@@ -347,7 +357,8 @@ public sealed class ExportEdgeCaseTests
     {
         var segments = EdgePlan(EdgeFlow("K", size: 100, keyColumn: "I]d"), keyMax: 50);
 
-        Assert.Contains("[I]]d] >= 0 AND [I]]d] <= 50", segments[0].Sql, StringComparison.Ordinal);
+        Assert.Contains("([I]]d] < 0)", segments[0].Sql, StringComparison.Ordinal);
+        Assert.Contains("[I]]d] >= 0 AND [I]]d] < 51)", segments[1].Sql, StringComparison.Ordinal);
     }
 
     [Fact]

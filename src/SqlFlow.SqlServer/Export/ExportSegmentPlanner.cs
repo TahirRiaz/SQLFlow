@@ -72,9 +72,9 @@ public sealed record FullExportKeyRange
 /// Plans the per-chunk source SELECTs and file names for an export, porting CommonDB.GetSrcSelectBatched and the
 /// ExpSegment file-name composition. Chunks by day/month/key (reusing <see cref="ChunkRanges"/>, shared with
 /// InitLoad); 'F' emits one segment per thread when a chunk key range was probed (NoOfThreads &gt; 1) and one
-/// full-table segment otherwise. Date intervals are half-open and key intervals inclusive, with a trailing
-/// NULL-rows segment for D/M/K and for a chunked 'F'. Applies the static SrcFilter (legacy dropped it).
-/// Pure and deterministic given the bounds and the run timestamp.
+/// full-table segment otherwise. Date and key intervals are half-open, with a leading segment for the keys below 0
+/// under K, and a trailing NULL-rows segment for D/M/K and for a chunked 'F': every row is in one file. Applies the static
+/// SrcFilter (legacy dropped it). Pure and deterministic given the bounds and the run timestamp.
 /// </summary>
 public static class ExportSegmentPlanner
 {
@@ -132,9 +132,14 @@ public static class ExportSegmentPlanner
 
                 var keyColumn = Escape(flow.IncrementalColumn);
                 var width = Math.Max(1, keyMax).ToString(CultureInfo.InvariantCulture).Length;
+
+                // The buckets start at 0, so the keys below it get a chunk of their own: without one they were in no file, and
+                // the export said nothing. A chunk with no rows leaves no file, so an ordinary key has none of this name.
+                segments.Add(new ExportSegment(Select($" AND ([{keyColumn}] < 0)"), $"{prefix}{timestamp}_NegativeKeys", string.Empty));
                 foreach (var (lo, hi) in ChunkRanges.ByKey(0, keyMax, flow.ExportSize))
                 {
-                    var batch = $" AND ([{keyColumn}] >= {lo} AND [{keyColumn}] <= {hi})";
+                    // Up to the next bucket, not to this one's last whole key: a key of 99.5 is in the bucket of 99.
+                    var batch = $" AND ([{keyColumn}] >= {lo} AND [{keyColumn}] < {hi + 1})";
                     var postfix = $"{lo.ToString(CultureInfo.InvariantCulture).PadLeft(width, '0')}-{hi.ToString(CultureInfo.InvariantCulture).PadLeft(width, '0')}";
                     segments.Add(new ExportSegment(Select(batch), $"{prefix}{timestamp}_{postfix}", string.Empty));
                 }

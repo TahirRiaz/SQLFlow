@@ -308,6 +308,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit set for the SQL statements carries over ([Maintenance](docs/reference/concepts/maintenance.md)).
 
 ### Fixed
+- An export split by key (`export.by: key`) left out every key below 0 and every key with a fraction between two ranges
+  (99.5, with 100 to a file), without a word: the first go to a `_NegativeKeys` file, the second to the range they fall in.
+  A first load chunked by key leaves out no fraction either
+  ([export.by](docs/reference/flow/exp.md#exportby)).
 - The chat assistant failed a question at Azure AI Foundry's first transient failure, even when Foundry's own message
   asked the caller to retry: only a 429 or a 503 before the answer started was sent again. The Foundry and OpenAI
   gateway now also retries a 500, 502 or 504 and a request that got no answer, and runs a stream again that broke before

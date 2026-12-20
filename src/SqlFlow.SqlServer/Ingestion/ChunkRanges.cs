@@ -5,7 +5,7 @@ namespace SqlFlow.SqlServer.Ingestion;
 /// <summary>
 /// The shared chunk-range math ported from the legacy Functions.BatchByMonth / BatchByDay and
 /// CommonDB.GetKeyRanges. One code path for every chunked feature (InitLoad backfill and Export): calendar-aligned
-/// month windows, rolling fixed-width day windows, and inclusive integer-key buckets. Pure and deterministic.
+/// month windows, rolling fixed-width day windows, and buckets of whole keys. Pure and deterministic.
 /// </summary>
 internal static class ChunkRanges
 {
@@ -50,21 +50,19 @@ internal static class ChunkRanges
         }
     }
 
-    // Inclusive [lo, hi] integer buckets. Empty when the bucket size is non-positive or the range is inverted
-    // (the caller still appends its IS NULL segment).
-    internal static IEnumerable<(int Lo, int Hi)> ByKey(int start, int end, int maxRowsPerBucket)
+    // Buckets of whole keys, lo to hi with both in it. None when the range is inverted (the caller still appends its IS NULL
+    // segment). A key column can hold fractions, and 99.5 is in neither [0, 99] nor [100, 199], so a caller bounds a bucket
+    // by the one after it (< hi + 1). Counted in long: the last bucket can end at the largest int.
+    internal static IEnumerable<(long Lo, long Hi)> ByKey(int start, int end, int keysPerBucket)
     {
-        if (maxRowsPerBucket <= 0 || end < start)
+        if (keysPerBucket < 1)
         {
-            yield break;
+            throw new SqlFlowException($"Key batch size must be at least 1, got {keysPerBucket}.");
         }
 
-        var currentStart = start;
-        while (currentStart <= end)
+        for (long lo = start; lo <= end; lo += keysPerBucket)
         {
-            var currentEnd = Math.Min(currentStart + maxRowsPerBucket - 1, end);
-            yield return (currentStart, currentEnd);
-            currentStart = currentEnd + 1;
+            yield return (lo, Math.Min(lo + keysPerBucket - 1, end));
         }
     }
 }
