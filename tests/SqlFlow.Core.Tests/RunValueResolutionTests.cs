@@ -30,18 +30,18 @@ public sealed class RunValueResolutionTests
     [Fact]
     public void Each_declared_parameter_takes_the_given_value_else_its_default_else_none_in_the_documents_order()
     {
-        var explained = RunValueResolution.Explain(Inputs, Given(("logSource", "STAT_COMP")));
+        var explained = RunValueResolution.Explain(Inputs, Given(("logSource", "COMPOSITE")));
 
         Assert.Equal(
             [
-                new ResolvedRunValue("logSource", "STAT_COMP", RunValueOrigin.Given, null),
+                new ResolvedRunValue("logSource", "COMPOSITE", RunValueOrigin.Given, null),
                 new ResolvedRunValue("region", "north", RunValueOrigin.Default, null),
                 new ResolvedRunValue("label", null, RunValueOrigin.Unset, null),
             ],
             explained);
         Assert.Equal(
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["logSource"] = "STAT_COMP", ["region"] = "north" },
-            RunValueResolution.Resolve(Inputs, Given(("logSource", "STAT_COMP")), "flows/logs.yaml"));
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["logSource"] = "COMPOSITE", ["region"] = "north" },
+            RunValueResolution.Resolve(Inputs, Given(("logSource", "COMPOSITE")), "flows/logs.yaml"));
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public sealed class RunValueResolutionTests
     [Fact]
     public void Several_values_are_taken_where_the_parameter_takes_several_and_refused_elsewhere_naming_those_that_do()
     {
-        var several = RunValueList.Of(["STAT_COMP", "STAT_CPI"]);
+        var several = RunValueList.Of(["COMPOSITE", "INTERPRETED"]);
         Assert.Null(RunValueResolution.Explain(Inputs, Given(("logSource", several)))[0].Problem);
 
         var refused = RunValueResolution.Explain(Inputs, Given(("logSource", "A"), ("label", RunValueList.Of(["x", "y"]))))[2];
