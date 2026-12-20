@@ -89,6 +89,17 @@ public sealed class DataverseSourceReader : ISourceReader
 
     public bool CanHandle(string sourceType) => DataverseSourceOptions.IsDataverse(sourceType);
 
+    /// <summary>Rows are read in the watermark's order, and no two share a row version. Any other watermark column
+    /// (<c>modifiedon</c>, which keeps whole seconds) can hold one value on both sides of the batch a load stopped at.</summary>
+    public bool ResumesAfterWatermark(SourceSpec source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return string.Equals(
+            source.Options.GetValueOrDefault(WatermarkPredicate.OrderColumnOption)?.Trim(), RowVersionColumn, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private const string RowVersionColumn = "versionnumber";
+
     public async Task<IReadOnlyList<SourceColumn>> GetColumnsAsync(SourceSpec source, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(source);

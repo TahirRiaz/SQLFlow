@@ -255,7 +255,7 @@ public sealed class DocumentExecutor : IDocumentRunner
         // The run-history anchor (the flow document's folder) is the same one RunHistory.Write uses below, so the
         // incremental probe reads the durable last-processed watermark from exactly the runs written here.
         var runHistoryDirectory = Path.GetDirectoryName(Path.GetFullPath(flowFile)) ?? Directory.GetCurrentDirectory();
-        var result = await runner.RunAsync(flow, options.RunId, options.StatementSink, runHistoryDirectory, options.WatermarkSourceTable, events, options.LandingReset, ct).ConfigureAwait(false);
+        var result = await runner.RunAsync(flow, options.RunId, options.StatementSink, runHistoryDirectory, options.WatermarkSourceTable, events, options.LandingReset, Narrows(options.Parameters), ct).ConfigureAwait(false);
         var trace = SqlTrace.Render(result.SqlTrace);
 
         var runDirectory = RunHistory.Write(flowFile, doc.Flow.Name, result.RunId, new Dictionary<string, string>(StringComparer.Ordinal)
@@ -302,6 +302,10 @@ public sealed class DocumentExecutor : IDocumentRunner
         var events = options.CreateEventCollector();
         return (runLogger, events, new RunLogEventBridge(runLogger, events, options.RunId, flowName));
     }
+
+    /// <summary>Whether a run's parameters select less of a file flow's source than the flow itself does.</summary>
+    private static bool Narrows(RunParameters parameters)
+        => parameters.BackfillFrom is not null || parameters.BackfillTo is not null || !string.IsNullOrWhiteSpace(parameters.FilePattern);
 
     /// <summary>
     /// Applies the per-run substitution parameters to a file flow by rewriting the SAME knobs the definition

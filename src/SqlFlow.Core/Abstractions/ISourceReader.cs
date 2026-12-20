@@ -50,6 +50,15 @@ public interface ISourceReader
     Task<SourceReadResult> OpenAsync(SourceSpec source, IReadOnlyList<SourceColumn> columns, CancellationToken ct = default);
 
     /// <summary>
+    /// Whether a load of <paramref name="source"/> that stopped part way can be taken up right after the highest watermark it
+    /// committed: the reader returns the rows in the order of the declared watermark column
+    /// (<see cref="WatermarkPredicate.OrderColumnOption"/>), and no two rows share a value of it. A run after any other reader
+    /// reads again what the stopped one read (<see cref="Ingestion.UnfinishedLoad"/>), which is the default: a file has its own
+    /// order.
+    /// </summary>
+    bool ResumesAfterWatermark(SourceSpec source) => false;
+
+    /// <summary>
     /// Post-ingest hook invoked by the engine after a successful load - e.g. for file lifecycle
     /// (copy/zip/delete). Default is a no-op for sources that have nothing to finalize.
     /// </summary>

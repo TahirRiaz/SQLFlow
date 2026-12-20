@@ -51,6 +51,13 @@ public sealed record IncrementalWindow
 
     /// <summary>The table whose maximum bounded the read; <see cref="WatermarkAnchor.None"/> when none did.</summary>
     public WatermarkAnchor Anchor { get; init; }
+
+    /// <summary>What bounded the read beside the flow's own source filter, as a fragment beginning with <c>" AND "</c>;
+    /// empty when the run read everything the flow selects.</summary>
+    public string Bound { get; init; } = string.Empty;
+
+    /// <summary>The read took in what an earlier run's unfinished load read (<see cref="UnfinishedLoad"/>).</summary>
+    public bool Resumes { get; init; }
 }
 
 /// <summary>
@@ -86,6 +93,7 @@ public sealed class IncrementalWindowResolver
         ISourceSqlDialect? sourceDialect = null,
         RunParameters? parameters = null,
         RelationalObject? watermarkTable = null,
+        UnfinishedLoad? unfinished = null,
         CancellationToken ct = default)
     {
         sourceDialect ??= new SqlServerSourceDialect();
@@ -118,6 +126,7 @@ public sealed class IncrementalWindowResolver
                 // Keyed flows still take the upsert apply (idempotent reload); only a keyless full read is the
                 // insert-all path, exactly as an empty-target full load behaves.
                 RunFullLoad = keyless,
+                Bound = string.IsNullOrWhiteSpace(parameters.SourceFilter) ? string.Empty : " " + parameters.SourceFilter.Trim(),
             };
         }
 
@@ -172,6 +181,7 @@ public sealed class IncrementalWindowResolver
             {
                 SourceWhere = AssembleWhere(flow.Source, fullLoadFlag: false, string.Empty, runtimePredicate, targetEmpty: false),
                 RunFullLoad = false,
+                Bound = runtimePredicate,
             };
         }
         var incExp = string.Empty;
@@ -253,6 +263,16 @@ public sealed class IncrementalWindowResolver
 
                 (incExp, dateExp) = BuildPredicates(effective, op, sourceDialect);
                 watermark = DescribeMarks(effective);
+
+                // An earlier run's load stopped part way, so the target's maximum may stand above rows that never arrived:
+                // read what that run read as well. Both bounds are kept rather than the earlier one alone, because rows
+                // deleted from the target since may have moved the maximum below it.
+                if (unfinished is not null)
+                {
+                    incExp = Either(incExp.Length > 0 ? incExp : dateExp, BoundOf(flow, unfinished));
+                    dateExp = string.Empty;
+                    watermarkSource += $" and the unfinished load of run {unfinished.RunId}";
+                }
             }
         }
 
@@ -273,8 +293,55 @@ public sealed class IncrementalWindowResolver
             Watermark = predicateApplied ? watermark : null,
             WatermarkSource = predicateApplied ? watermarkSource : null,
             Anchor = predicateApplied ? anchor : WatermarkAnchor.None,
+            Bound = predicateApplied && !targetEmpty ? incExp.Length > 0 ? incExp : dateExp : string.Empty,
+            Resumes = unfinished is not null,
         };
     }
+
+    private const string PredicateKey = "where";
+
+    // A bound longer than this is not worth keeping: it grew by runs that kept stopping, and reading everything is simpler.
+    private const int LongestBound = 4000;
+
+    /// <summary>The watermark columns a flow declares, as the record of its load names them.</summary>
+    public static IReadOnlyList<string> MarkColumns(IngestionFlow flow)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+        return flow.Incremental.Columns.Append(flow.Incremental.DateColumn)
+            .Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>What the record of a load over <paramref name="window"/> says it read: the window's bound, widened by what an
+    /// earlier unfinished load read when this run did not read that too.</summary>
+    public static IReadOnlyDictionary<string, string> BoundToKeep(IngestionFlow flow, IncrementalWindow window, UnfinishedLoad? unfinished)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        var bound = unfinished is null || window.Resumes ? window.Bound : Either(window.Bound, BoundOf(flow, unfinished));
+        return bound.Length is 0 or > LongestBound
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal) { [PredicateKey] = bound };
+    }
+
+    /// <summary>Whether a run over <paramref name="window"/> read everything <paramref name="unfinished"/> did.</summary>
+    public static bool Covers(IngestionFlow flow, IncrementalWindow window, UnfinishedLoad unfinished)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        return window.Resumes || window.Bound.Length == 0 || string.Equals(window.Bound, BoundOf(flow, unfinished), StringComparison.Ordinal);
+    }
+
+    /// <summary>The bound of an unfinished load's read; empty when it read everything, or bounded columns the flow no longer
+    /// declares.</summary>
+    private static string BoundOf(IngestionFlow flow, UnfinishedLoad unfinished)
+    {
+        ArgumentNullException.ThrowIfNull(unfinished);
+        return unfinished.IsOn(MarkColumns(flow)) && unfinished.Bound.TryGetValue(PredicateKey, out var where) ? where : string.Empty;
+    }
+
+    /// <summary>The rows either bound lets through. An empty bound lets every row through.</summary>
+    private static string Either(string a, string b)
+        => a.Length == 0 || b.Length == 0 ? string.Empty
+            : string.Equals(a, b, StringComparison.Ordinal) ? a
+            : $" AND ((1=1{a}) OR (1=1{b}))";
 
     /// <summary>Renders the resolved (non-null) watermark values as <c>column: value</c> pairs for display; the
     /// invariant string form of each probed value, so the run detail shows exactly what the MAX/MIN probe returned.</summary>

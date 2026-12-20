@@ -124,6 +124,12 @@ The change predicate, when present, is evaluated inside each window exactly as i
 
 The batched apply runs WITHOUT an enclosing transaction by design (`IngestionFlowRunner.ApplyLoadAsync`): each key window commits and releases its locks on its own, trading the single-transaction atomicity of the default apply for lock friendliness on large deltas. The run log announces this: `batched apply: key windows of N row(s), per-window commits (no enclosing transaction)`.
 
+**A batched load that stops half way is finished by the next run.** The windows commit in no order of the watermark, so what a stopped load leaves can hold the highest value of `incremental.columns` without the rows below it, and a read past that value would never meet them. An incremental flow therefore keeps where its read began in a one-row table, `[raw].[resume_<schema>_<table>_<flow id>]`, from before its first window to after its last. The next ordinary run, finding it, reads what the stopped one read beside what is past the target's highest value, and says so in its log and in the run detail's watermark source (`... and the unfinished load of run <id>`). A full load settles it too; a run given a window or a source filter leaves it for the next ordinary run. Where the record cannot be written, the run warns and applies the load in one transaction instead.
+
+Until that next run, the target holds part of the load: a flow reading it on a watermark of its own in between can move past the rows still to come, so keep such a flow behind this one in the lineage, which a failed run blocks.
+
+A history (`versioning.scd2`), a per-file replace and a run that truncates the target always apply in one transaction, batched or not.
+
 A batch size below 1 fails: `BatchRowCount must be at least 1, got N.` (checked only when batching is on).
 
 ## Dataset-partitioned loading (load.dataSetColumn)

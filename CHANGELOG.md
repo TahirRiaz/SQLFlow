@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   let a read that landed no key mark or delete every row; it is withheld now, as on a run given its own threshold, and
   `matchKeys.allowEmptySource: true` lets it through. Rows another writer adds while the key match acts are held to the
   same bounds ([the key match's threshold](docs/reference/flow/ing-match-keys-threshold.md#an-empty-source)).
+- **An incremental load that stops part way is finished by the next run.** A batched load (`load.batchUpsert`) and a file
+  load commit in pieces, and the next run read past the highest value that had arrived, so the rest of what the stopped run
+  read, a half-loaded file included, never loaded and nothing said so. The load now keeps where its read began until it
+  ends, and the next run reads from there
+  ([batched loads](docs/reference/concepts/upsert-and-change-detection.md#batched-upsert-lock-escalation-avoidance),
+  [file loads](docs/reference/flow/incremental.md#a-load-that-stops-part-way)). A batched history closes a version and opens
+  the next in one transaction.
 - **Of several source rows with one key, the latest is loaded,** by the flow's watermark, then the file and line it was
   landed from, where SQL Server picked one by chance. Rows nothing orders are picked by their content, the same one on
   every run; and a history compares the row it keeps, where a key staged twice could open a new version on every run over

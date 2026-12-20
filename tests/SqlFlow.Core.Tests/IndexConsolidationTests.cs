@@ -95,6 +95,7 @@ public sealed class IndexConsolidationTests
         desired,
         new SqlFlow.SqlServer.SqlModules.SqlServerModuleDeployer(),
         new FakeIncrementalProbe(),
+        new InMemoryUnfinishedLoadStore(),
         new NullStateStore(),
         NullFlowEventSink.Instance,
         new SecretResolver([new EnvSecretProvider()]),

@@ -117,7 +117,7 @@ public sealed class IngestionFlowRunner
     public const string StagingSchemaName = StagingConventions.SchemaName;
 
     // SQL Server's identifier length cap (sysname), which the composed work-table name must respect.
-    private const int MaxIdentifierLength = 128;
+    private static readonly SqlServerUnfinishedLoadStore UnfinishedLoads = new();
 
     private static readonly IReadOnlySet<string> NoKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -185,12 +185,7 @@ public sealed class IngestionFlowRunner
         var runId = options.RunId ?? Guid.NewGuid();
         var startUtc = DateTime.UtcNow;
         var runToken = runId.ToString("N", CultureInfo.InvariantCulture)[..8];
-        var staging = new RelationalObject
-        {
-            Database = flow.Target.Table.Database,
-            Schema = StagingSchemaName,
-            Name = CanonicalWorkTableName(prefix: null, flow),
-        };
+        var staging = WorkTable(prefix: null, flow);
         var applyOptions = new SchemaApplyOptions();
 
         // An assertions-only run (RunParameters.AssertionsOnly) evaluates the flow's declared assertions against
@@ -406,6 +401,14 @@ public sealed class IngestionFlowRunner
                 Dbg("work.lease", $"work tables {workTables.WorkTable} leased");
             }
 
+            // 2d. The record an earlier run left when its load, committing in pieces, stopped part way. Only an incremental
+            //     read needs it: any other reads everything again. Read under the lease, so it is never the record of a load
+            //     still under way.
+            var resumeTable = WorkTable(UnfinishedLoad.TablePrefix, flow);
+            var unfinished = flow.Incremental.IsIncremental
+                ? await UnfinishedLoads.ReadAsync(targetConnectionString, resumeTable, ct).ConfigureAwait(false)
+                : null;
+
             // 3. Rebuild the flow's canonical staging table (data columns only). The raw schema is ensured
             //    first (it also hosts the match-key table below), then the previous incarnation is dropped so
             //    the create always yields a fresh table carrying THIS run's exact source shape: a kept or
@@ -450,7 +453,12 @@ public sealed class IngestionFlowRunner
                     Info("source.initload", $"init-load window overridden by run parameters: {options.Parameters.Describe()}");
                 }
 
-                window = new IncrementalWindow { SourceWhere = string.Empty, RunFullLoad = true };
+                window = new IncrementalWindow
+                {
+                    SourceWhere = string.Empty,
+                    RunFullLoad = true,
+                    Bound = InitLoadPlanner.DeclaredRange(initFlow, sourceDialect),
+                };
                 var segments = InitLoadPlanner.Plan(initFlow, initFlow.Source.Table, projections, sourceDialect);
                 sourceSelect = segments.Count > 0 ? segments[0].Sql : null;
                 Info("source.initload", $"init-load backfill: {segments.Count} segment(s), {Math.Max(1, flow.Load.Threads ?? 1)} concurrent");
@@ -463,7 +471,12 @@ public sealed class IngestionFlowRunner
             }
             else
             {
-                window = await incremental.ResolveAsync(flow, resolvedSource, targetConnectionString, sourceColumns, sourceDialect, options.Parameters, options.WatermarkSourceTable, ct).ConfigureAwait(false);
+                window = await incremental.ResolveAsync(flow, resolvedSource, targetConnectionString, sourceColumns, sourceDialect, options.Parameters, options.WatermarkSourceTable, unfinished, ct).ConfigureAwait(false);
+                if (window.Resumes && unfinished is not null)
+                {
+                    Info("incremental.window", $"{unfinished.Describe()}, so this run reads again what that run read, not only what is past the target's highest value");
+                }
+
                 if (!options.Parameters.IsDefault)
                 {
                     Info("incremental.window", $"run parameters applied: {options.Parameters.Describe()}");
@@ -718,10 +731,58 @@ public sealed class IngestionFlowRunner
             // gone and new rows in, or neither); it never uses the per-window-commit batched apply.
             // So does a replace of the whole target: the truncate holds the table until the commit, so there are no
             // row locks for the batching to keep from escalating, and a reader never meets the table empty or half loaded.
+            // And so does a history (its statements are not windowed, so nothing is gained by letting a version close in one
+            // commit and its successor open in another), and a keyless append, one statement whatever the batching.
             var reloadReplace = !string.IsNullOrWhiteSpace(flow.Load.ReloadColumn);
+            var commitsInPieces = flow.Load.BatchUpsertToAvoidLockEscalation
+                && !reloadReplace && !truncateTarget && !flow.Versioning.Scd2.Enabled && EffectiveKeyColumns(flow).Count > 0;
+
+            // 7.0. A load that commits in pieces keeps where its read began until its last commit: stopped half way, it leaves a
+            //      target whose highest value says nothing about the rows below it that never arrived.
+            var kept = false;
+            if (commitsInPieces && flow.Incremental.IsIncremental && rowsStaged > 0)
+            {
+                var underWay = new UnfinishedLoad
+                {
+                    RunId = runId,
+                    AtUtc = DateTime.UtcNow,
+                    Columns = IncrementalWindowResolver.MarkColumns(flow),
+                    Bound = IncrementalWindowResolver.BoundToKeep(flow, window, unfinished),
+                };
+                try
+                {
+                    await UnfinishedLoads.WriteAsync(targetConnectionString, resumeTable, underWay, ct).ConfigureAwait(false);
+                    kept = true;
+                    Dbg("upsert.apply", $"where this load began is kept in {SchemaQualified(resumeTable)} until it ends");
+                }
+                catch (SqlException ex)
+                {
+                    // Without the record the pieces are not safe to commit, so the load commits as one.
+                    commitsInPieces = false;
+                    Warn("upsert.apply",
+                        $"where this load began could not be kept in {SchemaQualified(resumeTable)} ({SecretHygiene.RedactedMessage(ex)}), so it is applied in one " +
+                        "transaction, not in batches: stopped half way, batches would leave rows the next incremental run never reads. Grant the flow's " +
+                        $"target login CREATE TABLE in schema [{StagingSchemaName}], or set load.batchUpsert: false.");
+                }
+            }
+
             var (rowsInserted, rowsUpdated, rowsPurged) = await ApplyLoadAsync(
-                targetConnectionString, loadStatements,
-                useTransaction: reloadReplace || truncateTarget || !flow.Load.BatchUpsertToAvoidLockEscalation, ct).ConfigureAwait(false);
+                targetConnectionString, loadStatements, useTransaction: !commitsInPieces, ct).ConfigureAwait(false);
+
+            // The load is whole. A run that read what the unfinished one did leaves nothing to read again; one that read its
+            // own slice (a window, a filter) puts the earlier record back for the next ordinary run.
+            if (unfinished is null || IncrementalWindowResolver.Covers(flow, window, unfinished))
+            {
+                if (kept || unfinished is not null)
+                {
+                    await UnfinishedLoads.ClearAsync(targetConnectionString, resumeTable, ct).ConfigureAwait(false);
+                }
+            }
+            else if (kept)
+            {
+                await UnfinishedLoads.WriteAsync(targetConnectionString, resumeTable, unfinished, ct).ConfigureAwait(false);
+            }
+
             if (truncateTarget)
             {
                 Info("target.truncate", $"target {flow.Target.Table.QualifiedName} truncated and loaded in one transaction");
@@ -780,12 +841,7 @@ public sealed class IngestionFlowRunner
             MatchKeyOutcome? matchKeys = null;
             if (flow.Load.MatchKeysInSourceAndTarget)
             {
-                matchKeyTable = new RelationalObject
-                {
-                    Database = flow.Target.Table.Database,
-                    Schema = StagingSchemaName,
-                    Name = CanonicalWorkTableName("mkey", flow),
-                };
+                matchKeyTable = WorkTable("mkey", flow);
                 matchKeys = await RunMatchKeysAsync(
                     flow, options, runId, resolvedSource, targetConnectionString, matchKeyTable, nameMap, projections, sourceDialect,
                     new MatchKeyLog(Info, Dbg, Warn, Trace), ct).ConfigureAwait(false);
@@ -2284,28 +2340,10 @@ public sealed class IngestionFlowRunner
     private static bool HasColumn(IReadOnlyList<SqlColumn> columns, string name)
         => columns.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
 
-    // The canonical work-table name for a flow: the target it feeds plus the flow id, e.g. arc_Orders_279975153
-    // (one table per flow, rebuilt by every run, so executions never accumulate per-run copies and the owner is
-    // readable off the name). The match-key table passes "mkey" so it stays distinguishable from the staging
-    // table beside it in the raw schema. Characters outside A-Z/a-z/0-9/_ fold to '_' so any bracketed target
-    // identifier yields a plain name, and the traceable middle is trimmed when the composed name would exceed
-    // the 128-character identifier cap; the flow-id suffix is what guarantees uniqueness, so it is never trimmed.
-    private static string CanonicalWorkTableName(string? prefix, IngestionFlow flow)
-    {
-        var lead = string.IsNullOrEmpty(prefix) ? string.Empty : prefix + "_";
-        var middle = new string(
-            $"{flow.Target.Table.Schema}_{flow.Target.Table.Name}"
-                .Select(c => char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_')
-                .ToArray());
-        var suffix = $"_{flow.FlowId}";
-        var budget = MaxIdentifierLength - lead.Length - suffix.Length;
-        if (middle.Length > budget)
-        {
-            middle = middle[..budget];
-        }
-
-        return $"{lead}{middle}{suffix}";
-    }
+    private static RelationalObject WorkTable(string? prefix, IngestionFlow flow)
+        => StagingConventions.WorkTable(
+            prefix, flow.Target.Table.Database, flow.Target.Table.Schema, flow.Target.Table.Name,
+            flow.FlowId.ToString(CultureInfo.InvariantCulture));
 
     private static string SchemaQualified(RelationalObject relationalObject)
         => $"[{Escape(relationalObject.Schema)}].[{Escape(relationalObject.Name)}]";

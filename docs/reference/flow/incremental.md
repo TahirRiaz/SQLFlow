@@ -159,7 +159,7 @@ The overlap-applied bound rides on the source as three engine-injected options (
 - `incrementalValue`: the culture-invariant canonical serialization of the bound.
 - `incrementalKind`: the `WatermarkKind` name. An unknown name fails with `Unknown incremental watermark kind '<k>'.`
 
-A fourth option, `incrementalOrderColumn`, names the declared `watermarkColumn` on every run that declares one, with or without a bound (`AnnounceWatermarkOrder` in src/SqlFlow.Core/Engine/FlowRunner.cs). The bulk load commits batch by batch with no transaction around the whole load, so a run that fails part way keeps the batches it committed. A reader that can choose its row order reads in this column's ascending order, so what is committed is always the lowest watermarks and the next run's `MAX` resumes exactly after them; the first run into an empty target, which has no bound, needs it most. The Dataverse reader honours it; a reader that cannot order its rows (a file has its own order) ignores it.
+A fourth option, `incrementalOrderColumn`, names the declared `watermarkColumn` on every run that declares one, with or without a bound (`AnnounceWatermarkOrder` in src/SqlFlow.Core/Engine/FlowRunner.cs). The bulk load commits batch by batch with no transaction around the whole load, so a run that fails part way keeps the batches it committed. A reader that can choose its row order reads in this column's ascending order, so what is committed is always the lowest watermarks and the next run's `MAX` resumes after them; the first run into an empty target, which has no bound, needs it most. The Dataverse reader honours it; a reader that cannot order its rows (a file has its own order) ignores it, and the run after one that stopped reads again what it read ([a load that stops part way](#a-load-that-stops-part-way)).
 
 Filtering is layered so every source kind produces identical results:
 
@@ -169,6 +169,29 @@ Filtering is layered so every source kind produces identical results:
 - The Parquet reader prunes whole row groups whose recorded `MAX` statistic for the watermark column is at or below the bound (src/SqlFlow.Sources/ParquetSourceReader.cs). The statistic is decoded into the column's cell value first, and columns whose statistic does not order like their cells (unsigned integers, `TIME`, binary, sub-millisecond timestamps written by Parquet.Net) are never pruned; see [Parquet source](source-types/parquet.md). Pruning is best-effort: a missing, unreadable, or incomparable statistic reads the group and lets the row-level filter drop the old rows, so correctness never depends on statistics.
 
 All comparisons are strictly greater-than the overlap-applied `MAX`. A `null` or `DBNull` source cell is never past the bound, so it is excluded and unknown values are not resurrected on a re-run. Both the pushdown and the client-side filter resolve the same comparison from the same canonical string, so they cannot disagree. See tests/SqlFlow.Core.Tests/Incremental/WatermarkPredicateTests.cs, tests/SqlFlow.Core.Tests/Incremental/WatermarkFilteringDataReaderTests.cs, and tests/SqlFlow.Core.Tests/Integration/RowWatermarkIntegrationTests.cs.
+
+## A load that stops part way
+
+The bulk load commits every `load.batchSize` rows, so a run that fails (or a node that dies) in the middle leaves part of a
+file in the target, carrying that file's date, or the highest values of `watermarkColumn` without the lower ones. Before its
+first batch, a run of a flow with an `incremental` block therefore keeps where its read began in a one-row table of its own,
+`[raw].[resume_<schema>_<table>_<flow id>]`, and drops it after the last. A run that finds one reads from there again, whatever
+the watermark says, and its trace names the run that did not finish:
+
+```text
+incremental: the load of run 01a2... (2026-12-20 08:30 UTC) did not finish, so this run reads again what that run read: ...
+```
+
+- The batches the stopped run had committed are landed a second time, as a re-run of any appending flow lands them. An
+  ingestion flow with `load.keyColumns` reading the landing table keeps one row per key.
+- A full load settles it too. A run given a file pattern or a window does not, since it says nothing about the files it left
+  out: the record stands until an ordinary run has read them.
+- A reader that returns its rows in the order of a `watermarkColumn` no two rows share keeps no record and lands nothing
+  twice: what it committed is always the lowest values ([Dataverse](source-types/dataverse.md) by `versionnumber`).
+- A target login that cannot create a table in `[raw]` gets a warning on each run, and a load that stops part way then needs
+  a full load.
+
+Ingestion flows keep the same record for a batched load ([batched upsert](../concepts/upsert-and-change-detection.md#batched-upsert-lock-escalation-avoidance)).
 
 ## Fuller examples
 

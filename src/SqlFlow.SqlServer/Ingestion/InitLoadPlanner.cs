@@ -127,6 +127,42 @@ public static class InitLoadPlanner
         return segments;
     }
 
+    /// <summary>
+    /// The rows a first load reads as one fragment beginning with <c>" AND "</c>: those within the bounds the flow declares,
+    /// and those with no date or key. Empty when no bound is declared, and the load reads every row.
+    /// </summary>
+    public static string DeclaredRange(IngestionFlow flow, ISourceSqlDialect? dialect = null)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+        dialect ??= new SqlServerSourceDialect();
+        var policy = flow.InitLoad;
+        var bounds = new List<string>();
+        string column;
+        if (Unit(policy) == "K")
+        {
+            column = dialect.QuoteIdentifier(policy.KeyColumn ?? string.Empty);
+            if (policy.KeyMaxValue is { } max)
+            {
+                bounds.Add($"{column} <= {max.ToString(CultureInfo.InvariantCulture)}");
+            }
+        }
+        else
+        {
+            column = dialect.QuoteIdentifier(flow.Incremental.DateColumn ?? string.Empty);
+            if (policy.FromDate is { } from)
+            {
+                bounds.Add($"{column} >= '{Date(from)}'");
+            }
+
+            if (policy.ToDate is { } to)
+            {
+                bounds.Add($"{column} < '{Date(to.AddDays(1))}'");
+            }
+        }
+
+        return bounds.Count == 0 ? string.Empty : $" AND (({string.Join(" AND ", bounds)}) OR {column} IS NULL)";
+    }
+
     private static DateOnly Earlier(DateOnly a, DateOnly b) => a < b ? a : b;
 
     private static DateOnly Later(DateOnly a, DateOnly b) => a > b ? a : b;
