@@ -151,7 +151,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **A key that does nothing says so.** `sqlflow validate` and every run of a flow warn about a key its loader reads past,
   misspelled or under the wrong section, with its line and what was probably meant, about an option under a file source's
-  `source.options` its reader does not read, and about `load.skipUpdateExisting` and `load.skipInsertNew` under a history,
+  `source.options` its reader does not read or whose value it cannot (`maxRows: ten`, `header: yes`), and about `load.skipUpdateExisting` and `load.skipInsertNew` under a history,
   which ignores them
   ([loading and error contract](docs/reference/flow/overview.md#loading-and-error-contract)).
 - **A run warns when an incremental source fell below its watermark.** A table recreated with its ids or dates counting

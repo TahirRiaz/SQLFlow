@@ -401,7 +401,7 @@
       "type": "map<string,string>",
       "required": false,
       "default": "{} (empty, case-insensitive)",
-      "description": "Flat reader-specific option bag. Dictionary KEYS bind verbatim (the camelCase naming convention does not rename map keys) and the loader re-wraps them with StringComparer.OrdinalIgnoreCase (src/SqlFlow.Yaml/YamlFlowLoader.cs:59-61). VALUES are strings parsed leniently by SourceOptions.GetBool/GetInt (unparseable values silently fall back to the default; src/SqlFlow.Core/Model/SourceOptions.cs:11-17). A key the source's reader does not read does nothing, and validate and every run warn naming it (src/SqlFlow.Execution/UnreadSourceOptions.cs); dataverse refuses one.",
+      "description": "Flat reader-specific option bag. Dictionary KEYS bind verbatim (the camelCase naming convention does not rename map keys) and the loader re-wraps them with StringComparer.OrdinalIgnoreCase (src/SqlFlow.Yaml/YamlFlowLoader.cs:59-61). VALUES are strings parsed leniently by SourceOptions.GetBool/GetInt (src/SqlFlow.Core/Model/SourceOptions.cs): one that does not parse leaves the default in place, and validate and every run warn naming it. A key the source's reader does not read does nothing, and validate and every run warn naming it (src/SqlFlow.Execution/UnreadSourceOptions.cs); dataverse refuses one.",
       "definedIn": "src/SqlFlow.Yaml/FlowYaml.cs:58"
     },
     {

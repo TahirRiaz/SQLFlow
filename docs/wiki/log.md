@@ -539,3 +539,10 @@ built. Updated [ignored-yaml-keys](incidents/ignored-yaml-keys.md): the options 
 running the reader's own binding rather than a second list, and why. What a typed view gives back, how a key export is
 split and when a file load replaces its target are documented in `concept-type-inference`, `concept-column-type-changes`,
 `flow-transform`, `flow-exp`, `flow-load` and `flow-source`.
+
+## [2026-12-20] ingest | Syncs side by side, and option values that did not read
+
+Sources: SQL Server's deadlock graphs over the catalog suites, each statement's plan and indexes, and the fixes as built.
+Updated [ignored-yaml-keys](incidents/ignored-yaml-keys.md): a reader option whose value does not parse is told like one no
+reader reads. What a sync locks is said where it is written (`CatalogSync`): its own rows by a seek, the shared objects for
+update in one order, and the work on the whole estate after the commit.

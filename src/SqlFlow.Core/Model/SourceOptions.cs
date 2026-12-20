@@ -19,10 +19,30 @@ public static class SourceOptions
         => options.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
 
     public static bool GetBool(this IReadOnlyDictionary<string, string?> options, string key, bool fallback)
-        => options.TryGetValue(key, out var v) && bool.TryParse(v, out var b) ? b : fallback;
+        => options.TryGetValue(key, out var v) && bool.TryParse(v, out var b) ? b : Unread(options, key, v, "true or false", fallback);
 
     public static int GetInt(this IReadOnlyDictionary<string, string?> options, string key, int fallback)
         => options.TryGetValue(key, out var v) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i)
             ? i
-            : fallback;
+            : Unread(options, key, v, "a whole number", fallback);
+
+    // A value that does not read as its type leaves the default in place, as an option that is not set does. Options that
+    // listen are told, so that the flow's author can be.
+    private static T Unread<T>(IReadOnlyDictionary<string, string?> options, string key, string? value, string expected, T fallback)
+    {
+        if (!string.IsNullOrWhiteSpace(value) && options is IUnreadOptionValues listener)
+        {
+            listener.Add(key, value, expected);
+        }
+
+        return fallback;
+    }
+}
+
+/// <summary>Source options that keep the values a reader could not read as the type it wanted.</summary>
+public interface IUnreadOptionValues
+{
+    /// <summary>The option <paramref name="key"/> holds <paramref name="value"/>, which is not <paramref name="expected"/>
+    /// ("true or false", "a whole number"), so the reader goes by its default.</summary>
+    void Add(string key, string value, string expected);
 }

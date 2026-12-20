@@ -40,6 +40,20 @@ public sealed class UnreadSourceOptionsTests
     public void An_option_the_reader_does_not_read_is_named_with_its_line_and_what_was_meant(string type, string option, string expected)
         => Assert.Equal("line 6, column 5: " + expected, Assert.Single(Notices(type, option)));
 
+    [Theory]
+    [InlineData("csv", "maxRows: ten", "'source.options.maxRows' is 'ten', which is not a whole number, so the csv reader goes by its default.")]
+    [InlineData("csv", "header: yes", "'source.options.header' is 'yes', which is not true or false, so the csv reader goes by its default.")]
+    [InlineData("json", "searchSubDirectories: 1", "'source.options.searchSubDirectories' is '1', which is not true or false, so the json reader goes by its default.")]
+    [InlineData("duckdb", "unionByName: on", "'source.options.unionByName' is 'on', which is not true or false, so the duckdb reader goes by its default.")]
+    public void An_option_whose_value_the_reader_cannot_read_says_what_it_wants(string type, string option, string expected)
+        => Assert.Equal("line 6, column 5: " + expected, Assert.Single(Notices(type, option)));
+
+    [Theory]
+    [InlineData("csv", "maxRows: 10", "header: True", "trim: 'false'", "srcDeleteIngested:")] // one left blank is one not set
+    [InlineData("duckdb", "unionByName: true", "hivePartitioning: False")]
+    public void An_option_whose_value_reads_says_nothing(string type, params string[] options)
+        => Assert.Empty(Notices(type, options));
+
     [Fact]
     public void Each_unread_option_is_its_own_notice_and_the_others_are_left_alone()
         => Assert.Collection(
