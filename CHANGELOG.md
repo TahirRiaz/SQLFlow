@@ -338,8 +338,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already keeps its type, and the run warns ([decision order](docs/reference/concepts/type-inference.md#decision-order)).
 - A run could wait for, or fail on a deadlock with, another flow converting a column of another table: to find what depends
   on its own table it looked at every table in the database. It asks about its own only.
-- Repository syncs running side by side held up and deadlocked each other, each scanning every repository's pipelines and
-  column transforms under its transaction. Each reads its own rows now.
+- Repository syncs running side by side held up and deadlocked each other. A sync locks its own rows alone now, takes the
+  objects it shares with others in one order, and settles what concerns the whole estate after it has committed.
+- A target column created as `bit` could not follow a source that came to hold other numbers: the run stopped and asked for a
+  change by hand. `schema.allowTableRewrite: true` lets it grow into the number
+  ([tiers](docs/reference/concepts/column-type-changes.md#the-three-tiers)).
 - The chat assistant failed a question at Azure AI Foundry's first transient failure, even when Foundry's own message
   asked the caller to retry: only a 429 or a 503 before the answer started was sent again. The Foundry and OpenAI
   gateway now also retries a 500, 502 or 504 and a request that got no answer, and runs a stream again that broke before

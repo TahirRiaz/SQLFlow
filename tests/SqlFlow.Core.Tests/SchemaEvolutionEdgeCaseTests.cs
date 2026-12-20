@@ -161,7 +161,35 @@ public sealed class SchemaEvolutionEdgeCaseTests
     }
 
     [Theory]
-    [InlineData("bit", "int")]
+    [InlineData("tinyint")]
+    [InlineData("bigint")]
+    [InlineData("decimal(5,2)")]
+    [InlineData("float")]
+    public void BitToANumber_IsAWideningThatRewrites(string number)
+    {
+        // 0 and 1 are numbers: a column that held nothing else so far grows into one when another lands.
+        var change = Assert.Single(PlanOne("bit", number).TypeChanges);
+        Assert.Equal(TypeChangeTier.Widening, change.Tier);
+        Assert.Equal(TypeChangeMechanism.ShadowRewrite, change.Mechanism);
+        Assert.Equal(ColumnTypeChange.AllowTableRewrite, change.RequiresOptIn);
+        Assert.Equal(number, change.ToType.Render().Replace(" ", string.Empty, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("int")]
+    [InlineData("decimal(5,2)")]
+    public void ANumberColumn_HoldsABit_AndIsNotNarrowedToOne(string number)
+    {
+        var change = Assert.Single(PlanOne(number, "bit").TypeChanges);
+        Assert.True(change.IsNarrowing);
+        Assert.Contains("which holds every value of the source", change.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BitToADecimalWithNoWholeDigit_IsNotAWidening()
+        => Assert.Equal(TypeChangeTier.Manual, Assert.Single(PlanOne("bit", "decimal(2,2)").TypeChanges).Tier);
+
+    [Theory]
     [InlineData("uniqueidentifier", "nvarchar(36)")]
     [InlineData("int", "nvarchar(20)")]
     [InlineData("datetime2(3)", "bigint")]
