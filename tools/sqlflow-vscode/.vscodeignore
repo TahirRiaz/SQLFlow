@@ -12,3 +12,10 @@ dist/hosted/.vite/**
 dist/hosted/assets/*.worker-*.js
 dist/hosted/assets/worker-*.js
 dist/hosted/assets/*.wasm
+.gitignore
+publish/**
+package.mjs
+notices.mts
+programs.mts
+signing/**
+*.vsix

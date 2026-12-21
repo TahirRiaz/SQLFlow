@@ -101,21 +101,23 @@ cargo build --release -p sqlflow-lsp -p sqlflow-mcp
 # The GUI's packages, which the pages the extension shows are built with
 (cd ../gui && npm ci)
 
-# VSCode extension: typecheck, then bundle (also stages the binaries, the docs and the pages)
+# VSCode extension: bundle for a checkout (stages the programs, the docs and the pages)
 cd sqlflow-vscode
-npm install
-npm run bundle          # or: npm run package   (produces a .vsix)
+npm ci
+npm run bundle
+npm run package         # a .vsix for this machine's platform, with its three programs built (below)
 ```
 
-`esbuild.mjs` copies `../docs/reference` into `dist/reference` (so the docs
-browser works offline), stages the built `sqlflow-lsp` / `sqlflow-mcp`
-binaries into `bin/`, and builds the pages and the side bar the extension shows
-into `dist/hosted` (the GUI's hosted build, `npm run build:hosted` in `../gui`;
-`npm run bundle:hosted` builds them again after the GUI changed). The extension
-also discovers binaries from `../target/{release,debug}` when run from a
-checkout, or from the `sqlflow.lspBinaryPath` / `sqlflow.mcpBinaryPath`
-settings, which a workspace cannot set: only the person's own settings name a
-program it runs.
+`esbuild.mjs` copies `../docs/reference` into `dist/reference` and `../docs/wiki`
+into `dist/wiki` (so the docs browser works offline), stages the built programs
+into `bin/` (`programs.mts`: `sqlflow-lsp` and `sqlflow-mcp` from `target/`, and
+the `sqlflow` command line from `publish/cli/`), and builds the pages and the
+side bar the extension shows into `dist/hosted` (the GUI's hosted build,
+`npm run build:hosted` in `../gui`; `npm run bundle:hosted` builds them again
+after the GUI changed). A checkout runs a debug build of a server when it has no
+release one; the extension also takes a server from the `sqlflow.lspBinaryPath` /
+`sqlflow.mcpBinaryPath` settings, which a workspace cannot set: only the person's
+own settings name a program it runs.
 
 ### SQLFlow's version, and a product's
 
@@ -136,6 +138,74 @@ what it ships never reports SQLFlow's as its own:
   and the language server reports that in its `serverInfo`
   (`sqlflow_lang::version`). An MCP host already reports its own name and
   version (`McpHost::new`).
+
+### A package per platform
+
+A package holds three programs built for its platform (the language server, the
+MCP server and the `sqlflow` command line, a self-contained single file of
+`../src/SqlFlow.Cli.Host`), so there is one package per platform: `win32-x64`,
+`linux-x64`, `darwin-arm64` and `darwin-x64`. `npm run package` (`package.mjs`)
+builds the one for the machine it runs on, from release builds only, and stops
+when a program is missing. `node package.mjs --programs-only` builds the programs
+and lists where each is, for signing before packaging, and
+`node package.mjs --skip-programs` packages the ones already built.
+
+Every package carries `THIRD-PARTY-NOTICES.txt`, written as it is packaged from
+what the builds left (`notices.mts`): each npm package bundled into the pages and
+the extension, each Rust crate compiled into the two servers, and each NuGet
+package and the .NET runtime published into the command line, with its license.
+A component that states no license stops the package. A version is packaged only
+once the extension's `CHANGELOG.md` has its section, since the Marketplace shows
+it as the release notes. The extension carries SQLFlow's version, which
+`Directory.Build.props`, `Cargo.toml` and the GUI's `package.json` state too.
+
+```sh
+npm test                 # the unit tests, which need no packages installed
+npm run test:packaging   # the Windows signing step's tests, after npm ci
+```
+
+### Publishing it
+
+The extension is published as `delta-forge.sqlflow`, under DeltaForge's
+Marketplace publisher, in two workflows run by hand. **Nothing publishes it on
+its own.** Both start only when a person runs them (`workflow_dispatch`): no push,
+merge, tag, release or schedule builds or publishes the extension, and no other
+workflow starts either of them, which `test/package.test.ts` holds them to.
+
+1. **VS Code extension · build** (`.github/workflows/vscode-build.yml`) builds the
+   three programs on a GitHub runner of each platform, signs them, and packages
+   one `.vsix` per platform, kept as artifacts for 30 days. The macOS programs are
+   signed with a Developer ID certificate under the hardened runtime and
+   notarized, the command line with the entitlements its .NET runtime needs
+   (`signing/sqlflow.entitlements.plist`); the Linux ones are not signed. Signing
+   is on unless unticked.
+
+   The Windows programs are signed with DigiCert KeyLocker, which counts one
+   signature for every file it signs against an allowance that is paid for, so
+   they are signed in a job of their own, **Sign the Windows programs**, that
+   starts only when every platform has built, tested and packaged. It takes the
+   programs out of the finished Windows package, signs each once and puts them
+   back (`signing/windows.mts`), so a build spends exactly three signatures. It
+   stops before signing anything when the package holds any other Windows
+   program, or when the Marketplace already holds the version for Windows. It
+   keeps each program the moment it is signed, so when a build fails, **Re-run
+   failed jobs** finishes it without signing again; a new build signs again.
+2. **VS Code extension · publish** (`.github/workflows/vscode-publish.yml`)
+   publishes the packages of a build, the latest successful one unless a run is
+   named. It refuses an unsigned build. A platform the Marketplace already holds
+   at that version counts as published, so running it again retries only what
+   failed.
+
+| Secret | For |
+| --- | --- |
+| `VSCE_PAT` | Publishing: a token of the publisher `delta-forge` with the scope Marketplace (Manage). |
+| `SM_HOST`, `SM_API_KEY`, `SM_CLIENT_CERT_FILE_B64`, `SM_CLIENT_CERT_PASSWORD`, `SM_KEYPAIR_ALIAS` | Signing on Windows, with DigiCert KeyLocker. |
+| `APPLE_CERT_P12_B64`, `APPLE_CERT_PASSWORD`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` | Signing and notarizing on macOS. |
+
+The Marketplace takes a version once, so raise SQLFlow's version and add its
+section to the extension's `CHANGELOG.md` before the next one. A product that
+composes this extension (below) carries the same commands and views, so a person
+installs one of the two.
 
 ## The VSCode extension
 

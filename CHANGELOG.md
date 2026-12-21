@@ -163,6 +163,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   baseline comparison; queries no longer need it. The chat capability `dataOpsRunQuery` is `runQuery`.
 
 ### Added
+- **The VS Code extension on the Marketplace.** It is published as `delta-forge.sqlflow`, one package per platform
+  (Windows, Linux, macOS on Apple silicon and Intel), each carrying the language server, the MCP server and the `sqlflow`
+  command line built for it, signed, with the notices of every third-party component they ship and SQLFlow's wiki
+  beside its reference pages. Two workflows build and publish it, and only when a person runs them
+  ([Publishing it](tools/README.md#publishing-it)).
 - **A host narrows SQLFlow's census to what it offers.** A census file whose top level is `narrow`, registered as a
   module's census is, withholds values of a key, withholds keys with everything below them, and rewords a key's
   description, for a product that has no reader for a source type, say; the editor, the language server and the MCP
