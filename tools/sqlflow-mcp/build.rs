@@ -99,4 +99,18 @@ fn validate_entry(position: usize, doc: &serde_json::Value) {
             check(key, ok, "a list of strings");
         }
     }
+    // The keys build_manifest.py reads from yamlPath: each an object with a string path and lists of strings.
+    if let Some(value) = doc.get("yamlKeys") {
+        let strings = |item: &serde_json::Value, field: &str| {
+            item.get(field)
+                .is_none_or(|v| v.as_array().is_some_and(|list| list.iter().all(serde_json::Value::is_string)))
+        };
+        let ok = value.as_array().is_some_and(|keys| {
+            keys.iter().all(|key| {
+                key.get("path").is_some_and(serde_json::Value::is_string)
+                    && ["flowTypes", "documentTypes", "sourceTypes"].iter().all(|field| strings(key, field))
+            })
+        });
+        check("yamlKeys", ok, "a list of {path, flowTypes?, documentTypes?, sourceTypes?}");
+    }
 }

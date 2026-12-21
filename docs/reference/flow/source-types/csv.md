@@ -13,7 +13,7 @@ keywords:
   - encoding
   - hashkey
   - provenance
-yamlPath: source.options
+yamlPath: "source.options (type: csv)"
 related:
   - flow-source
   - concept-file-source-pipeline

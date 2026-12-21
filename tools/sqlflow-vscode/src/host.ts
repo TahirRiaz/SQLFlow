@@ -3,8 +3,8 @@ import * as vscode from 'vscode';
 import { checkingCli, cliCommand, offerCliInTerminals } from './cli';
 import { Docs } from './docs/docs';
 import { DocumentIndex, IndexedDocument, recogniseOpenedDocuments } from './documents/documentIndex';
-import { pagePathOf } from './documents/recognition';
-import { keyPathAtLine } from './documents/yamlPath';
+import { pagePathOf, recogniseDocument } from './documents/recognition';
+import { keyPathAtLine, scalarKeys } from './documents/yamlPath';
 import {
     cliTaskProvider,
     CliVerb,
@@ -324,12 +324,17 @@ export async function activateHost(context: vscode.ExtensionContext, host: Vscod
         if (!editor) {
             return;
         }
-        const key = keyPathAtLine(editor.document.getText().split(/\r?\n/), editor.selection.active.line);
+        const text = editor.document.getText();
+        const lines = text.split(/\r?\n/);
+        const key = keyPathAtLine(lines, editor.selection.active.line);
         if (!key) {
             void vscode.window.showInformationMessage('No key at the cursor.');
             return;
         }
-        if (!(await docs.openForYamlPath(key.path))) {
+        // A key several kinds share opens its own kind's page: the document's kind, and a file flow's source type.
+        const document = recogniseDocument(editor.document.uri.fsPath, text);
+        const sourceType = scalarKeys(lines).find((scalar) => scalar.path === 'source.type')?.value;
+        if (!(await docs.openForYamlPath(key.path, { flowType: document?.flowType, documentType: document?.documentType, sourceType }))) {
             void vscode.window.showInformationMessage(`No reference page documents '${key.path}'.`);
         }
     });

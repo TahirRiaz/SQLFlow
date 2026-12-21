@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::control_plane::{ControlPlane, PollOutcome, WhoAmI};
 use crate::diagram::{self, DiagramFiles};
-use crate::docs::DocsIndex;
+use crate::docs::{DocMeta, DocsIndex, KeyContext, QueryIntent};
 use crate::links::GuiLinks;
 use crate::modes::{self, Mode};
 use crate::module::{McpContext, ModuleSet, TASK_TEXT_LIMIT};
@@ -410,12 +410,18 @@ yours. Run sqlflow-mcp locally over stdio to use it, or run `sqlflow catalog sca
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchDocsInput {
-    /// Keywords to match across doc titles, keywords, and summaries. Prime the
+    /// The question, or its keywords, matched against each page's title, keywords, summary and text. Prime the
     /// query with SQLFlow terms: "job/trigger" → schedule; "folder" → repo;
     /// "upsert" → ingestion load; "wave" → lineage execution plan.
     pub query: String,
-    /// Optional type filter: cli-command, flow-reference, source-type, concept, guide, table. Table
-    /// pages (a database table each) are searched only when this is table.
+    /// The kind of answer the person asked for, judged from their question; it weighs the pages and never filters
+    /// them. explain: how something works. reference: exactly what a verb, key, option or table takes. howto: a task
+    /// walked through, or an example. troubleshoot: something fails. rationale: why it is this way. general: none of
+    /// these. Without it the question's own words decide.
+    pub intent: Option<String>,
+    /// Optional type filter: cli-command, flow-reference, source-type, concept, guide, table, or a wiki type
+    /// (decision, narrative, pattern, incident, map). Table pages (a database table each) are searched only when this
+    /// is table.
     #[serde(rename = "type")]
     pub doc_type: Option<String>,
     /// Maximum results (default 15, max 50).
@@ -433,6 +439,16 @@ pub struct YamlPathInput {
     /// A `.flow.yaml` dot-path, e.g. "source.options.header" or "load.mode".
     #[serde(rename = "yamlPath")]
     pub yaml_path: String,
+    /// The `flowType` of the document the key is in, when it has one: a key several kinds share leads to its own
+    /// kind's page.
+    #[serde(rename = "flowType")]
+    pub flow_type: Option<String>,
+    /// The `documentType` of the document the key is in, for a document that is not a flow.
+    #[serde(rename = "documentType")]
+    pub document_type: Option<String>,
+    /// A file flow's `source.type` (csv, json, xml, ...), for a key under `source.options`.
+    #[serde(rename = "sourceType")]
+    pub source_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1895,6 +1911,12 @@ fn parse_loader_answer(answer: &str) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+/// A reference page as the doc tools answer it: its title, a line naming its id, type and path, then its markdown. The
+/// editor's Open Docs for Key reads the id from that line to open the page's file.
+fn doc_answer(meta: &DocMeta, body: &str) -> String {
+    format!("# {}\n\n_id: {} · type: {} · path: {}_\n\n{}", meta.title, meta.id, meta.doc_type, meta.path, body)
+}
+
 // --- Tools -----------------------------------------------------------------
 
 #[tool_router]
@@ -1902,48 +1924,89 @@ impl SqlFlowMcp {
     // ---- Documentation (offline) -----------------------------------------
 
     #[tool(
-        description = "Search the embedded SQLFlow reference corpus (CLI commands, flow YAML reference, source types, concepts, guides). Returns ranked {id, path, title, summary}."
+        description = "Search the embedded documentation: the reference (CLI commands, flow YAML keys, source types, \
+concepts, guides) and the wiki (decisions, patterns, narratives). It ranks each page's title, keywords, summary and text, \
+matching word forms, and weighs a page by how well its kind answers the kind of question asked: pass `intent` as you judge \
+it from the person's question. Returns {intent, topic, results: [{id, type, kind, title, summary, score}]}, best first; \
+get_doc the page that answers."
     )]
     async fn search_docs(&self, Parameters(input): Parameters<SearchDocsInput>) -> String {
+        let intent = match input.intent.as_deref().map(str::trim).filter(|tag| !tag.is_empty()) {
+            None => None,
+            Some(tag) => match QueryIntent::from_tag(tag) {
+                Some(intent) => Some(intent),
+                None => {
+                    return json_str(&json!({
+                        "error": format!("'{tag}' is not an intent."),
+                        "validIntents": QueryIntent::TAGS,
+                        "hint": "Pass the kind of answer the person asked for, or leave intent out and the question's own words decide.",
+                    }))
+                }
+            },
+        };
         let limit = input.limit.unwrap_or(15).clamp(1, 50);
-        let hits = self.docs.search(&input.query, input.doc_type.as_deref(), limit);
-        if hits.is_empty() {
+        let ranking = self.docs.rank(&input.query, input.doc_type.as_deref(), intent, limit);
+        if ranking.hits.is_empty() {
             return format!("No docs matched '{}'.", input.query);
         }
-        let list: Vec<Value> = hits
+        let list: Vec<Value> = ranking
+            .hits
             .iter()
             .map(|h| {
-                json!({
+                let mut hit = json!({
                     "id": h.meta.id,
                     "type": h.meta.doc_type,
+                    "kind": h.kind.tag(),
                     "title": h.meta.title,
                     "summary": h.meta.summary,
-                    "yamlPath": h.meta.yaml_path,
-                    "cliCommand": h.meta.cli_command,
-                    "score": h.score,
-                })
+                    "score": (h.score * 1000.0).round() / 1000.0,
+                });
+                if let Some(path) = &h.meta.yaml_path {
+                    hit["yamlPath"] = json!(path);
+                }
+                if let Some(command) = &h.meta.cli_command {
+                    hit["cliCommand"] = json!(command);
+                }
+                hit
             })
             .collect();
-        json_str(&json!({ "query": input.query, "results": list }))
+        let mut answer = json!({
+            "query": input.query,
+            "intent": ranking.intent.tag(),
+            "topic": ranking.topic,
+            "results": list,
+        });
+        if let Some(corrected) = ranking.corrected {
+            answer["corrected"] = json!(corrected);
+        }
+        json_str(&answer)
     }
 
     #[tool(description = "Fetch the full markdown body of a reference page by its manifest id.")]
     async fn get_doc(&self, Parameters(input): Parameters<IdInput>) -> String {
         match (self.docs.get_meta(&input.id), self.docs.body(&input.id)) {
-            (Some(meta), Some(body)) => {
-                format!("# {}\n\n_id: {} · type: {} · path: {}_\n\n{}", meta.title, meta.id, meta.doc_type, meta.path, body)
-            }
+            (Some(meta), Some(body)) => doc_answer(meta, body),
             _ => format!("No doc with id '{}'. Use search_docs or list_docs to find one.", input.id),
         }
     }
 
     #[tool(
-        description = "Jump from a `.flow.yaml` dot-path to the reference page that documents it (exact, then longest documented prefix)."
+        description = "Jump from a `.flow.yaml` dot-path to the reference page that documents it (exact, then longest \
+documented prefix). Pass the document's flowType (or documentType) and a file flow's sourceType when you know them: a key \
+several kinds share then leads to its own kind's page."
     )]
     async fn get_doc_by_yaml_path(&self, Parameters(input): Parameters<YamlPathInput>) -> String {
-        match self.docs.by_yaml_path(&input.yaml_path) {
+        fn given(value: &Option<String>) -> Option<&str> {
+            value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+        }
+        let context = KeyContext {
+            flow_type: given(&input.flow_type),
+            document_type: given(&input.document_type),
+            source_type: given(&input.source_type),
+        };
+        match self.docs.by_yaml_path(&input.yaml_path, context) {
             Some(meta) => match self.docs.body(&meta.id) {
-                Some(body) => format!("# {} (yamlPath: {})\n\n{}", meta.title, meta.yaml_path.clone().unwrap_or_default(), body),
+                Some(body) => doc_answer(meta, body),
                 None => json_str(&json!({ "id": meta.id, "title": meta.title })),
             },
             None => format!("No reference page documents the YAML path '{}'.", input.yaml_path),
@@ -5309,6 +5372,10 @@ OFFLINE (always available):
 - Docs: search_docs, get_doc, get_doc_by_yaml_path, get_doc_by_cli_command, related_docs, list_docs.
   For ANY question about a SQLFlow CLI command, a `.flow.yaml` key, a source type, or a concept,
   search the docs FIRST and cite the page id; do not answer from memory.
+  Give search_docs the intent you judge from the person's question, as you put it in SQLFlow's terms:
+  explain (how something works), reference (exactly what a verb, key or option takes; get_doc_by_yaml_path or
+  get_doc_by_cli_command when you know the key or verb), howto (a task walked through, or an example), troubleshoot
+  (something fails), rationale (why it is this way), general (none of these).
 - Flow language: validate_flow (parse + census diagnostics), list_flow_kinds, list_flow_keys, describe_flow_key.
 - Scripting: the `sqlflow` command line is usually on this machine, signed in as this server is. Call get_environment
   before work a script does better than tools call by call (a working copy checked, a flow's preflight, a run triggered
@@ -5877,6 +5944,18 @@ mod tests {
         let registered = bare_server(false).registered_in(Mode::Data).expect("a stdio server registers in a mode");
         assert_eq!(registered.listing(None), Listing::Registered(Mode::Data));
         assert!(bare_server(true).registered_in(Mode::Data).is_err(), "an HTTP session names its mode on its address");
+    }
+
+    /// An assistant classifies the person's question once, and that one decision is the intent it passes to search_docs:
+    /// every intent the search weighs pages for is routed in the instructions, so a new one cannot ship unrouted.
+    #[test]
+    fn every_intent_the_search_weighs_is_routed_in_the_instructions() {
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let instructions = flat(&bare_server(true).instructions_for(Listing::Every));
+        assert!(instructions.contains("Give search_docs the intent you judge from the person's question"), "{instructions}");
+        for tag in QueryIntent::TAGS {
+            assert!(instructions.contains(&format!("{tag} (")), "the instructions do not route the intent '{tag}'");
+        }
     }
 
     /// The rules every client follows, the GUI chat and the Slack bot included: they read these instructions as their

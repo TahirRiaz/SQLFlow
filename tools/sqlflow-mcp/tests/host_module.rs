@@ -448,6 +448,74 @@ async fn a_module_is_served_beside_sqlflows_own_tools_over_http() {
     assert!(unknown["error"]["message"].as_str().unwrap_or_default().contains("tool not found"), "{unknown}");
 }
 
+/// The questions two sessions ask at once in `the_doc_search_answers_what_was_asked_and_every_session_shares_its_index`.
+const SHARED_QUESTIONS: [&str; 5] = [
+    "show me an example of a report",
+    "sqlflow run",
+    "probe",
+    "why are sql modules kept in the repository",
+    "schedulle",
+];
+
+async fn ask_every_shared_question(session: &mut HttpSession) -> Vec<String> {
+    let mut answers = Vec::new();
+    for question in SHARED_QUESTIONS {
+        answers.push(session.call("search_docs", json!({ "query": question })).await);
+    }
+    answers
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doc_search_answers_what_was_asked_and_every_session_shares_its_index() {
+    let estate = start_control_plane().await;
+    let server = probe_host()
+        .server(control_plane(&estate, None), "https://gui.example.com/", true)
+        .expect("the probe host composes");
+    let (url, _stop) = start_http(server).await;
+    let (mut first, _) = HttpSession::open(&url, "caller-a").await;
+    let (mut second, _) = HttpSession::open(&url, "caller-b").await;
+
+    // Two sessions search at once, and the first searches of the server build its ranking: each gets what one session
+    // asking alone gets.
+    let (a, b) = tokio::join!(ask_every_shared_question(&mut first), ask_every_shared_question(&mut second));
+    assert_eq!(a, b);
+    assert_eq!(ask_every_shared_question(&mut first).await, a);
+
+    // The answer says what the question was read as asking for and about, and each hit's kind.
+    let found: Value = serde_json::from_str(&a[0]).expect("json");
+    assert_eq!(found["intent"], json!("howto"));
+    assert_eq!(found["topic"], json!("report"));
+    assert_eq!(found["results"][0]["id"], json!("guide-write-a-report"));
+    assert_eq!(found["results"][0]["kind"], json!("guide"));
+    assert!(found.get("corrected").is_none(), "{found}");
+    let corrected: Value = serde_json::from_str(&a[4]).expect("json");
+    assert_eq!(corrected["corrected"], json!("schedule"));
+
+    // The intent an assistant passes is the one the pages are weighed for; one that is not an intent is refused, naming them.
+    let given: Value = serde_json::from_str(
+        &first.call("search_docs", json!({ "query": "report", "intent": "Reference" })).await,
+    )
+    .expect("json");
+    assert_eq!(given["intent"], json!("reference"));
+    assert_eq!(given["results"][0]["kind"], json!("reference"));
+    let refused: Value = serde_json::from_str(
+        &first.call("search_docs", json!({ "query": "report", "intent": "examples" })).await,
+    )
+    .expect("json");
+    assert_eq!(refused["error"], json!("'examples' is not an intent."));
+    assert_eq!(refused["validIntents"], json!(["explain", "reference", "howto", "troubleshoot", "rationale", "general"]));
+
+    // A key opens the page of its document's own kind, and the answer names the page it is.
+    let page = first.call("get_doc_by_yaml_path", json!({ "yamlPath": "load", "flowType": "ing" })).await;
+    assert!(page.contains("_id: flow-ing-load ·"), "{page}");
+    let page = first.call("get_doc_by_yaml_path", json!({ "yamlPath": "load" })).await;
+    assert!(page.contains("_id: flow-load ·"), "{page}");
+    let page = first
+        .call("get_doc_by_yaml_path", json!({ "yamlPath": "source.options.rowXPath", "sourceType": "xml" }))
+        .await;
+    assert!(page.contains("_id: source-type-xml ·"), "{page}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_http_caller_reaches_the_control_plane_as_itself() {
     let estate = start_control_plane().await;

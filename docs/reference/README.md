@@ -29,7 +29,21 @@ database holds, as `source-type` is one page per source format.
 
 Every page carries YAML frontmatter: `id`, `title`, `type`, `summary`, `keywords`, `related`,
 `sourceRefs`, plus `yamlPath` (flow-reference / source-type pages) or `cliCommand`
-(cli-command pages).
+(cli-command pages: the verb alone, such as `run` or `template register`).
+
+`keywords` are how a page is found: the words and phrases a person asks with, not only the page's own terms. A
+keyword of several words is also matched as a phrase, so a page whose keyword is `why a report cannot be scheduled`
+comes first for "why can a report not be scheduled". `type` decides the page's kind (reference, concept, guide or rationale), which the search weighs
+by the kind of answer a question asks for; `build_manifest.py` refuses a type the MCP server has no kind for.
+
+`yamlPath` names the keys a page documents, in a grammar `build_manifest.py` reads into the manifest's `yamlKeys`:
+paths joined by `,` or ` / `, clauses by `;`, `a.b.$x | $y` for alternatives of the last segment, `<name>` for a key a
+document names itself and `[]` after a list, and a qualifier in parentheses naming the kinds the keys are documented
+for: `(flowType: ing)`, `(documentType: glossary)` for a kind a host registers, `(type: json|jsonl)` for a file
+source, and `root` for the document itself. For example `load / matchKeys (flowType: ing)` or `(root, flowType: rpt)`.
+A clause with no qualifier takes the one before it. A value the grammar cannot read, or a key two pages document for
+the same kinds, stops the build: one page documents a key, and a page that documents a shared key for one kind says
+which.
 
 ## manifest.json (MCP server surface)
 
@@ -39,21 +53,31 @@ Shape:
   "version": 1,
   "product": "SQLFlow V3",
   "docs": [
-    { "id": "...", "path": "...", "title": "...", "type": "...",
-      "summary": "...", "keywords": ["..."], "yamlPath": "...", "cliCommand": "...",
-      "related": ["..."], "sourceRefs": ["..."] }
+    { "id": "...", "corpus": "reference", "path": "...", "title": "...", "type": "...",
+      "summary": "...", "keywords": ["..."], "yamlPath": "...",
+      "yamlKeys": [{ "path": "...", "flowTypes": ["..."], "documentTypes": ["..."], "sourceTypes": ["..."] }],
+      "cliCommand": "...", "related": ["..."], "sourceRefs": ["..."] }
   ]
 }
 ```
 
-Recommended MCP tool surface built directly from this file:
+The MCP server's documentation tools, built directly from this file:
 
-- `search_docs(query)`: match query tokens against `summary` + `keywords` + `title`, return
-  ranked `{id, path, summary}`. No embeddings needed at this corpus size; keyword or
-  BM25-style matching over the manifest fields is sufficient.
+- `search_docs(query, intent?, type?)`: ranks the pages for a question with a stemmed BM25 over each page's title,
+  keywords, summary and text (so "upserts" finds "upsert", and a key named only in a page's text finds the page). A
+  question that is a page's address (`sqlflow run`, `flowType ing`, a key path) or its name lifts that page, and a
+  keyword phrase the question holds counts. The score is weighed by how well the page's kind answers the kind of
+  question asked, its `intent`: `explain`, `reference`, `howto`, `troubleshoot`, `rationale` or `general`. An assistant
+  passes the intent it judges; without one the question's words decide ("what is" explains, "how do I" and "example"
+  ask how, "fails" troubleshoots, "why" asks the reason, "syntax" and `sqlflow <verb>` ask the reference). A weight never
+  filters a page out. When nothing matches, each word no page holds is corrected to the nearest one that does, once.
+  Returns `{intent, topic, corrected?, results: [{id, type, kind, title, summary, score}]}`. No embeddings are needed at
+  this corpus size.
 - `get_doc(id)`: look up `path` in the manifest, read and return that page's markdown body.
-- `get_doc_by_yaml_path(yamlPath)`: filter the manifest for a matching `yamlPath` (exact,
-  then longest-prefix) to jump from a YAML key straight to its page.
+- `get_doc_by_yaml_path(yamlPath, flowType?, documentType?, sourceType?)`: the page documenting a key, from
+  `yamlKeys`: the whole path first, then the longest documented prefix; a page documenting it for the document's own
+  kind before one documenting it for every kind; a page documenting the root of the document's kind when no page
+  documents the key.
 - `get_doc_by_cli_command(command)`: same idea keyed on `cliCommand`.
 - `related_docs(id)`: resolve `related` ids through the manifest for "see also" expansion.
 
@@ -113,9 +137,12 @@ LSP features map directly onto whichever file matches the open document's `flowT
 ## VSCode extension
 
 A thin client: register the `.flow.yaml` language id, start the LSP client pointed at the
-language server above, and add a "SQLFlow: Search Docs" command that calls the MCP server's
-`search_docs` / `get_doc` tools (or reads the bundled manifest directly when offline) to
-render a page in a webview.
+language server above, and add a "SQLFlow: Search Docs" command that ranks pages with the MCP
+server's `search_docs` (filtering the bundled manifest's titles, types and summaries when the
+server cannot be reached) and "Open Docs for Key", which asks `get_doc_by_yaml_path` with the
+document's `flowType` or `documentType` and its `source.type` (or takes the longest documented
+key from the bundled manifest's `yamlKeys` when the server cannot be reached). A page opens in
+VS Code's markdown preview.
 
 ## Maintenance
 

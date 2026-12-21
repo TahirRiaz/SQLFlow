@@ -105,6 +105,10 @@ to narrow a search to one kind of page.
   why the assistant's rules and tool lists live in the MCP server alone, why a conversation has a data mode and an
   estate mode with `!data` (or `!`), `!exit`, the switch tools and `get_mode`, why only the person's command moves it,
   and why a fence, not a tool list, bounds an assistant run.
+- [The documentation search ranks by the kind of answer a question asks for](decisions/doc-search-ranks-by-the-answer-asked-for.md) -
+  why `search_docs` reads a question's intent (the assistant's, or its words') and weighs a page by its type's kind, why
+  a stemmed BM25 over page text and no model call or search engine, why the vocabulary lives in keywords, why a key's
+  page depends on the document's kind, and how one index is shared by every session.
 - [A Power BI report travels as its specification](decisions/powerbi-report-specifications.md) - why the
   extractor stayed put while its output moved into committed files and the semantic layer, why uploads are read by
   an isolated service, and the silent model loss on control plane syncs that forced it.
