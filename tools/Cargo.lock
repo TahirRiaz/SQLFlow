@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "sqlflow-lang"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "sqlflow-lang-wasm"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "sqlflow-lsp"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "sqlflow-mcp"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64",

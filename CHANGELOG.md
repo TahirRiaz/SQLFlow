@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **SQLFlow states its version, 3.0.0, in everything it ships.** The assemblies said 1.0.0 (the default, as no version
+  was set), the language server and the MCP server 0.1.0, the GUI 0.1.0 and the VS Code extension 0.2.0. Each now says
+  3.0.0, as SQLFlow v3 is: `Directory.Build.props` sets it for the assemblies, and `tools/Cargo.toml` for the crates,
+  whose servers report it on startup. A product built on SQLFlow keeps its own version apart: `SqlFlow.Product.props`
+  beside SQLFlow's folder gives every assembly it builds the product's version, and `SQLFLOW_PRODUCT_VERSION` at build
+  time the language server's ([SQLFlow's version, and a product's](tools/README.md#sqlflows-version-and-a-products)).
 - **The documentation search answers the kind of question asked.** `search_docs` ranks a stemmed BM25 over each page's
   title, keywords, summary and text, and weighs a page by its type's kind (reference, concept, guide or rationale) for
   the question's intent: the `intent` an assistant passes (`explain`, `reference`, `howto`, `troubleshoot`, `rationale`,

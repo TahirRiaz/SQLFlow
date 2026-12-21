@@ -2,7 +2,7 @@
   "name": "sqlflow",
   "displayName": "SQLFlow",
   "description": "Language support for SQLFlow pipeline documents, the workbench's pages in the editor, and an AI assistant.",
-  "version": "0.2.0",
+  "version": "3.0.0",
   "publisher": "business-iq",
   "engines": {
     "vscode": "^1.101.0"

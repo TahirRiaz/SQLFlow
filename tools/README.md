@@ -117,6 +117,26 @@ checkout, or from the `sqlflow.lspBinaryPath` / `sqlflow.mcpBinaryPath`
 settings, which a workspace cannot set: only the person's own settings name a
 program it runs.
 
+### SQLFlow's version, and a product's
+
+Everything SQLFlow ships states SQLFlow's version, 3.0.0: `../Directory.Build.props`
+for every assembly, `Cargo.toml` for every crate (the servers report it on
+startup), and the `package.json` of the GUI and of this extension. Raise them
+together.
+
+A product that builds SQLFlow's code into its own keeps its version apart, so
+what it ships never reports SQLFlow's as its own:
+
+- **.NET.** It states its version as `Version` in `SqlFlow.Product.props`, in the
+  folder that holds SQLFlow's (beside `sqlflow/` when SQLFlow is vendored there).
+  `Directory.Build.props` imports that file first and sets SQLFlow's version only
+  when the product stated none, so every SQLFlow assembly the product builds
+  carries the product's version. SQLFlow built on its own has no such file.
+- **Rust.** Its packager names its version to the build in `SQLFLOW_PRODUCT_VERSION`,
+  and the language server reports that in its `serverInfo`
+  (`sqlflow_lang::version`). An MCP host already reports its own name and
+  version (`McpHost::new`).
+
 ## The VSCode extension
 
 The extension signs in through the MCP server and shows the GUI's own pages. It starts the server on first use and signs
