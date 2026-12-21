@@ -354,6 +354,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it completed (cut, closed early, or a streamed `server_error`) while nothing has reached the chat; after a tool call or
   answer text it fails and says why it was not retried. A streamed error shows its message instead of the whole event
   ([When the provider fails](docs/reference/guides/chat-assistant.md#when-the-provider-fails)).
+- The language engine refused every YAML anchor and alias as a syntax error (`an anchor (&name) is not read here`),
+  though the loaders read them, so a document that wrote a block once (`from: &amount`) and used it again
+  (`from: *amount`) was marked broken in the editor, in the GUI and by the MCP server's `validate_flow` while it ran.
+  An alias now reads as a copy of the block its anchor marks, as the loaders read it: what it brings in is checked under
+  the key it stands at, and a finding about it is marked on the alias. An alias inside the block its own anchor marks,
+  and aliases that repeat more than 100,000 values, are syntax errors. Each check reads the document once, where it read
+  it twice to find a key written twice in one block, and takes about half the time it did.
 - The language server painted every key as a `property` semantic token over the YAML grammar's colour, which most
   themes colour as a variable or not at all, and sent no tokens while a line was half typed, so a document's colours
   came and went in VS Code. It sends only an enum value its key allows. A YAML syntax error is marked on its whole line

@@ -14,6 +14,7 @@
 //! root, so `output.acl.owners` (a path in what the document makes, not in the document) matches nothing. A quoted key
 //! of a list (`columns['amount']`) is the element whose `name` it is. When the document holds only the start of a path
 //! (`export` of `'export.keyColumn' is required`), that start is the place: the block the missing key belongs in.
+//! A node an alias (`*name`) brings in is placed on the alias, where it stands in the document.
 
 use crate::document::{FlowDocument, Located, Step};
 use crate::text::{Position, Range};
@@ -86,7 +87,8 @@ pub fn range_of(doc: &FlowDocument, steps: &[Step]) -> Option<Range> {
 
 /// The node at a position, as its concrete path: the key or value under it when that node is written on the position's
 /// line, else the last node written on that line before it (the line's key, for a position past it), else the block the
-/// position is inside. None outside every node (a comment or a blank line at the top level).
+/// position is inside. None outside every node (a comment or a blank line at the top level). What an alias brings in is
+/// not written at a position: the alias is the value of the key it is written under.
 pub fn path_at(doc: &FlowDocument, position: Position) -> Option<Vec<Step>> {
     let offset = doc.line_index.offset_of(position);
     let start = |loc: &Located| loc.key_range.unwrap_or(loc.value_range).start;
@@ -97,6 +99,7 @@ pub fn path_at(doc: &FlowDocument, position: Position) -> Option<Vec<Step>> {
     doc.locations
         .iter()
         .rev()
+        .filter(|loc| !loc.aliased)
         .find(|loc| start(loc).line == position.line && start(loc).character <= position.character)
         .or(under)
         .map(|loc| loc.steps.clone())
@@ -166,7 +169,8 @@ fn named_element(doc: &FlowDocument, list: &[Step], name: &str) -> Option<Vec<St
 
 /// The node whose value a sentence quotes, when exactly one node of the document holds that value: `connection
 /// 'warehouse' is not declared` is about the line that says `warehouse`. A value several nodes hold is no place, and
-/// neither is a quoted text of fewer than two characters.
+/// neither is a quoted text of fewer than two characters. A value an alias repeats is held where it is written, at its
+/// anchor.
 fn quoted_value(doc: &FlowDocument, chars: &[char]) -> Option<Vec<Step>> {
     let mut index = 0;
     while index < chars.len() {
@@ -175,7 +179,8 @@ fn quoted_value(doc: &FlowDocument, chars: &[char]) -> Option<Vec<Step>> {
             if let Some(length) = chars[index + 1..].iter().position(|&c| c == quote) {
                 let text: String = chars[index + 1..index + 1 + length].iter().collect();
                 if text.chars().count() >= 2 {
-                    let mut holding = doc.locations.iter().filter(|loc| loc.value.as_deref() == Some(text.as_str()));
+                    let mut holding =
+                        doc.locations.iter().filter(|loc| !loc.aliased && loc.value.as_deref() == Some(text.as_str()));
                     if let (Some(only), None) = (holding.next(), holding.next()) {
                         return Some(only.steps.clone());
                     }
@@ -411,6 +416,22 @@ partitions:
         let doc = FlowDocument::parse("options:\n  fileDate:\n    \"odd.name\": 1\n");
         let steps = path_in_message(&doc, "options.fileDate['odd.name'] is not read").expect("a place");
         assert_eq!(steps.last(), Some(&Step::Key("odd.name".into())));
+    }
+
+    #[test]
+    fn a_node_an_alias_brings_in_is_placed_on_the_alias() {
+        let src = "writes:\n  - name: curated.orders\n    columns:\n      amount_eur:\n        from: &amount\n          - src.amount\n          - fx.rate\n      amount_usd:\n        from: *amount\n";
+        let doc = FlowDocument::parse(src);
+        let line_of = |steps: &[Step]| range_of(&doc, steps).map(|r| (r.start.line, r.start.character));
+        let steps = path_in_message(&doc, "writes[0].columns.amount_usd.from[1] names a column no source holds").expect("a place");
+        assert_eq!(steps.last(), Some(&Step::Index(1)));
+        assert_eq!(line_of(&steps), Some((8, 14)), "on *amount");
+        // A position on the alias's line is the key the alias is written under, and a quoted value is held at its anchor.
+        let at_alias = path_at(&doc, Position { line: 8, character: 17 }).expect("a node");
+        assert_eq!(at_alias.last(), Some(&Step::Key("from".into())));
+        assert_eq!(at_alias[3], Step::Key("amount_usd".into()));
+        let quoted = path_in_message(&doc, "the column 'fx.rate' is read twice").expect("a place");
+        assert_eq!(line_of(&quoted), Some((6, 12)));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Protocol-free position types and the char-offset ↔ LSP-position converter.
 //!
-//! marked-yaml reports positions as a character offset from the start of the
+//! The YAML reader reports positions as a character offset from the start of the
 //! document (the parser consumes a `chars()` iterator). LSP, by contrast, uses
 //! `(line, UTF-16 code unit)` positions. [`LineIndex`] bridges the two exactly,
 //! so a document containing astral-plane characters still gets correct ranges.
@@ -30,7 +30,7 @@ impl Range {
     }
 }
 
-/// Converts between marked-yaml character offsets and LSP positions.
+/// Converts between the YAML reader's character offsets and LSP positions.
 pub struct LineIndex {
     /// The document as a flat vector of chars (for O(1) slicing).
     chars: Vec<char>,
@@ -55,7 +55,12 @@ impl LineIndex {
         self.chars.len()
     }
 
-    /// Convert a marked-yaml character offset to an LSP position.
+    /// The document's characters, which the YAML reader reads and counts its offsets in.
+    pub fn chars(&self) -> &[char] {
+        &self.chars
+    }
+
+    /// Convert a character offset to an LSP position.
     pub fn position_of(&self, char_offset: usize) -> Position {
         let offset = char_offset.min(self.chars.len());
         // Largest line whose start is <= offset.
@@ -74,7 +79,7 @@ impl LineIndex {
         }
     }
 
-    /// Convert an LSP position to a marked-yaml character offset.
+    /// Convert an LSP position to a character offset.
     pub fn offset_of(&self, pos: Position) -> usize {
         let line = pos.line as usize;
         if line >= self.line_starts.len() {
