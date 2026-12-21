@@ -1,11 +1,21 @@
 <Project>
 
+  <!-- A product that builds SQLFlow's projects into its own keeps its version apart from SQLFlow's: it states it as
+       Version in SqlFlow.Product.props, in the folder that holds SQLFlow's, and every assembly built here carries the
+       product's version instead of SQLFlow's. SQLFlow built on its own has no such file. -->
+  <Import Project="$(MSBuildThisFileDirectory)..\SqlFlow.Product.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)..\SqlFlow.Product.props')" />
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
+
+    <!-- SQLFlow's version, which every program and package it ships states: the assemblies here, the Rust crates
+         (tools/Cargo.toml), the GUI and the VS Code extension. A product's own, when it states one, comes first. -->
+    <Version Condition="'$(Version)' == ''">3.0.0</Version>
 
     <!-- Quality gates -->
     <EnableNETAnalyzers>true</EnableNETAnalyzers>

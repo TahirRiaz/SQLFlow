@@ -1,0 +1,438 @@
+name: VS Code extension · build
+
+run-name: >-
+  Build the SQLFlow extension${{ inputs.sign && ' · signed' || ' · unsigned' }}
+
+# The expensive half of the extension's release, as DeltaForge builds its own (vscode-build.yml there): build the three
+# programs a package carries on a runner of each platform, sign them, and package one .vsix per platform with the
+# extension's own packager (tools/sqlflow-vscode/package.mjs, which a developer runs for their machine).
+# The packages are kept as artifacts for 30 days, and vscode-publish.yml publishes them. The two are apart so that a
+# publish that fails (a token, a version the Marketplace already holds, a passing 5xx) is retried in seconds against
+# the same packages, never by building and signing again.
+#
+# Signing is on by default, because these packages exist to be published; vscode-publish.yml refuses an unsigned build.
+#   Windows: DigiCert KeyLocker, through DigiCert's action (SM_HOST, SM_API_KEY, SM_CLIENT_CERT_FILE_B64,
+#            SM_CLIENT_CERT_PASSWORD, SM_KEYPAIR_ALIAS), in the job `sign-windows` alone. KeyLocker counts one signature
+#            for every file it signs, against an allowance that is paid for, so nothing is signed until every platform
+#            has built, tested and packaged, and each of the three programs is signed once a build: see that job.
+#   macOS:   a Developer ID Application certificate, the hardened runtime and notarization (APPLE_CERT_P12_B64,
+#            APPLE_CERT_PASSWORD, APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID), before the package is made. Apple counts
+#            no signatures. The command line is a .NET program and is signed with the entitlements its runtime needs
+#            (signing/sqlflow.entitlements.plist).
+#   Linux:   nothing to sign.
+# They are the secrets DeltaForge signs with, set on this repository too.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign the programs (required for a build that is published)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-build-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      # One platform failing says nothing of the others, and their packages are still worth having.
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            runner: windows-latest
+          - target: linux-x64
+            runner: ubuntu-latest
+          - target: darwin-arm64
+            runner: macos-latest
+          # The Intel image GitHub keeps after macos-13 was retired.
+          - target: darwin-x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The programs' release builds and the pages' build fill a Linux runner's disk unless the toolchains the runner
+      # image carries and this build never uses go first: the Android SDK, Haskell, CodeQL's bundle, Swift and Boost.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          free() { df --output=avail -BG / | tail -n 1 | tr -d ' G'; }
+          before=$(free)
+          for path in /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost; do
+            if [ -e "$path" ]; then
+              sudo rm -rf "$path"
+              echo "removed $path"
+            fi
+          done
+          echo "free on /: ${before} GB before, $(free) GB after"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      # The pages the extension shows are built from the GUI's sources, with the GUI's packages.
+      - name: Install the GUI's dependencies
+        working-directory: gui
+        run: npm ci
+
+      - name: Install the extension's dependencies
+        working-directory: tools/sqlflow-vscode
+        run: npm ci
+
+      - name: Unit test the extension
+        shell: bash
+        run: |
+          cd tools/sqlflow-vscode
+          npm run compile
+          npm test
+          npm run test:packaging
+
+      # Builds the three programs for this runner's platform and lists where each is: what the next steps sign is what
+      # the packager stages.
+      - name: Build the programs
+        working-directory: tools/sqlflow-vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          node package.mjs --target ${{ matrix.target }} --programs-only | tee "$RUNNER_TEMP/programs.log"
+          sed -n 's/^\[package\] program //p' "$RUNNER_TEMP/programs.log" | tr -d '\r' > "$RUNNER_TEMP/programs.txt"
+          if [ "$(wc -l < "$RUNNER_TEMP/programs.txt")" -ne 3 ]; then
+            echo "::error::The packager listed $(wc -l < "$RUNNER_TEMP/programs.txt") programs, not 3."
+            exit 1
+          fi
+
+      # The Windows programs are not signed here: `sign-windows` signs them once every platform's package is made.
+
+      # ---- macOS: Developer ID and notarization --------------------------------------------------------------------
+      - name: Import the Developer ID certificate
+        if: inputs.sign && runner.os == 'macOS'
+        env:
+          APPLE_CERT_P12_B64: ${{ secrets.APPLE_CERT_P12_B64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          set -eu
+          if [ -z "$APPLE_CERT_P12_B64" ]; then
+            echo "::error::Signing is asked for but the secret APPLE_CERT_P12_B64 is empty."
+            exit 1
+          fi
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          keychain="$RUNNER_TEMP/sqlflow.keychain-db"
+          printf '%s' "$APPLE_CERT_P12_B64" | base64 --decode > "$certificate"
+          security create-keychain -p "$APPLE_CERT_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$APPLE_CERT_PASSWORD" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$APPLE_CERT_PASSWORD" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate holds no Developer ID Application identity."
+            exit 1
+          fi
+          rm -f "$certificate"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Sign and notarize the programs
+        if: inputs.sign && runner.os == 'macOS'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          entitlements="$GITHUB_WORKSPACE/tools/sqlflow-vscode/signing/sqlflow.entitlements.plist"
+          stage="$RUNNER_TEMP/notarize"
+          mkdir -p "$stage"
+          while IFS= read -r program; do
+            echo "Signing $program"
+            if [ "$(basename "$program")" = "sqlflow" ]; then
+              codesign --force --options runtime --timestamp --entitlements "$entitlements" \
+                --keychain "$SIGNING_KEYCHAIN" -s "$APPLE_SIGNING_IDENTITY" "$program"
+            else
+              codesign --force --options runtime --timestamp \
+                --keychain "$SIGNING_KEYCHAIN" -s "$APPLE_SIGNING_IDENTITY" "$program"
+            fi
+            codesign --verify --strict --verbose=2 "$program"
+            cp "$program" "$stage/"
+          done < "$RUNNER_TEMP/programs.txt"
+          # A bare program cannot be stapled; notarizing it lets Gatekeeper find the ticket online.
+          ditto -c -k "$stage" "$RUNNER_TEMP/notarize.zip"
+          answer=$(xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait --output-format json)
+          echo "$answer"
+          status=$(printf '%s' "$answer" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+          if [ "$status" != "Accepted" ]; then
+            id=$(printf '%s' "$answer" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+            [ -n "$id" ] && xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+            echo "::error::Apple did not accept the programs for notarization (status '$status')."
+            exit 1
+          fi
+
+      # Packages the signed programs: the packager stages them from where they were built and signed.
+      - name: Package
+        working-directory: tools/sqlflow-vscode
+        run: node package.mjs --target ${{ matrix.target }} --skip-programs
+
+      # A signed build keeps the Windows package as `unsigned-win32-x64`, which vscode-publish.yml never takes (it takes
+      # `vsix-*`): `sign-windows` keeps the signed one as `vsix-win32-x64`.
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ (inputs.sign && matrix.target == 'win32-x64') && 'unsigned-win32-x64' || format('vsix-{0}', matrix.target) }}
+          path: tools/sqlflow-vscode/*.vsix
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove the signing material
+        if: always() && inputs.sign && runner.os == 'macOS'
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          if [ -n "${SIGNING_KEYCHAIN:-}" ]; then security delete-keychain "$SIGNING_KEYCHAIN" || true; fi
+
+  # ---- Windows: DigiCert KeyLocker --------------------------------------------------------------------------------
+  # KeyLocker counts one signature for every file it signs, against an allowance that is paid for. So the Windows
+  # programs are signed here, in a job of its own that starts only when every platform has built, tested and packaged:
+  # a failure anywhere before it costs no signature. It signs the programs of the finished Windows package and puts them
+  # back (tools/sqlflow-vscode/signing/windows.mts), so after a signature nothing remains to fail but that.
+  #   - It signs only the package's Windows programs, each once: the package must hold exactly the three the packager
+  #     ships (a Windows program under any other name stops it), and it never signs more than it has programs.
+  #   - It keeps each program the moment it is signed (`signed-win32-x64-<attempt>`), so running this job again, after
+  #     a failure or a cancel, takes those copies and signs only what no attempt of this run has signed.
+  #   - It refuses a version the Marketplace already holds for Windows: such a package can never be published.
+  # So re-run a failed build with "Re-run failed jobs", never by starting a new one: a new build signs again.
+  sign-windows:
+    name: Sign the Windows programs
+    needs: package
+    if: inputs.sign
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # To find and fetch what an earlier attempt of this run signed.
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Install the extension's dependencies
+        working-directory: tools/sqlflow-vscode
+        run: npm ci
+
+      - name: Fetch the unsigned package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-win32-x64
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Find signtool
+        run: |
+          $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter 'signtool.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { Write-Host "::error::signtool.exe is not on this runner."; exit 1 }
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+
+      # Writes each program to programs\ and lists it as `<sha256> <file>`. It stops unless the package's Windows programs
+      # are exactly the three it ships.
+      - name: Take the programs out of the package
+        id: programs
+        run: |
+          $packages = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'unsigned') -Filter '*.vsix')
+          if ($packages.Count -ne 1) { Write-Host "::error::The Windows package job kept $($packages.Count) packages, not 1."; exit 1 }
+          $list = Join-Path $env:RUNNER_TEMP 'programs.txt'
+          node tools/sqlflow-vscode/signing/windows.mts take $packages[0].FullName (Join-Path $env:RUNNER_TEMP 'programs') | Set-Content -LiteralPath $list
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::The programs could not be taken out of $($packages[0].Name); nothing was signed."; exit 1 }
+          Get-Content -LiteralPath $list | ForEach-Object { Write-Host "   $_" }
+          "package=$($packages[0].FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($packages[0].Name)" >> $env:GITHUB_OUTPUT
+
+      # A copy an earlier attempt signed is kept under the hash of the unsigned program it was signed from, so it is
+      # taken only for that same program.
+      - name: Take what this run has already signed
+        id: kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          $before = Join-Path $env:RUNNER_TEMP 'signed-before'
+          New-Item -ItemType Directory -Force -Path $before | Out-Null
+          $names = @(gh api "repos/$env:REPO/actions/runs/$env:RUN_ID/artifacts" --paginate --jq '.artifacts[] | select((.expired | not) and (.name | startswith("signed-win32-x64-"))) | .name')
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::This run's artifacts could not be listed; nothing was signed. Re-run this job."; exit 1 }
+          foreach ($name in $names) {
+            gh run download $env:RUN_ID --repo $env:REPO --name $name --dir (Join-Path $before $name)
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::$name could not be fetched; nothing was signed. Re-run this job."; exit 1 }
+          }
+          $programs = Join-Path $env:RUNNER_TEMP 'programs'
+          $toSign = 0
+          $reused = 0
+          foreach ($line in Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'programs.txt')) {
+            $sha, $file = $line -split ' ', 2
+            $copy = Get-ChildItem -LiteralPath $before -Recurse -File -Filter "$sha-$file" | Select-Object -First 1
+            if ($copy) {
+              & $env:SIGNTOOL verify /pa $copy.FullName | Out-Null
+              if ($LASTEXITCODE -ne 0) { Write-Host "::error::The signed $file this run kept does not verify; nothing more was signed."; exit 1 }
+              Copy-Item -LiteralPath $copy.FullName -Destination (Join-Path $programs $file) -Force
+              Write-Host "$file was signed by an earlier attempt of this run: its copy is taken."
+              $reused++
+            } else {
+              $toSign++
+            }
+          }
+          "to_sign=$toSign" >> $env:GITHUB_OUTPUT
+          "reused=$reused" >> $env:GITHUB_OUTPUT
+
+      - name: Refuse a version the Marketplace already holds
+        if: steps.kept.outputs.to_sign != '0'
+        working-directory: tools/sqlflow-vscode
+        run: |
+          node signing/windows.mts held win32-x64
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Nothing was signed."; exit 1 }
+
+      - name: Prepare the KeyLocker client certificate
+        if: steps.kept.outputs.to_sign != '0'
+        shell: bash
+        env:
+          SM_CLIENT_CERT_FILE_B64: ${{ secrets.SM_CLIENT_CERT_FILE_B64 }}
+        run: |
+          set -eu
+          if [ -z "$SM_CLIENT_CERT_FILE_B64" ]; then
+            echo "::error::Signing is asked for but the secret SM_CLIENT_CERT_FILE_B64 is empty."
+            exit 1
+          fi
+          printf '%s' "$SM_CLIENT_CERT_FILE_B64" | base64 --decode > "$RUNNER_TEMP/sm-client.p12"
+
+      - name: Install DigiCert's signing tool
+        if: steps.kept.outputs.to_sign != '0'
+        # Pinned to the commit of its v1.2.1 tag: a third-party action is taken by commit, never by a tag that can move.
+        uses: digicert/code-signing-software-trust-action@fae23a455ba4bde62b64fd7cb2f81ade788f5a95 # v1.2.1
+        with:
+          simple-signing-mode: true
+        env:
+          SM_HOST: ${{ secrets.SM_HOST }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_FILE: ${{ runner.temp }}\sm-client.p12
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+
+      # Signed one by one with smctl and verified with signtool, as DeltaForge signs its programs: smctl can print a
+      # failure and still exit 0, so its output is read, and signtool's verification is the gate. A program is counted
+      # as spent once DigiCert is asked, and none is signed past the number still unsigned.
+      - name: Sign the programs (Authenticode)
+        if: steps.kept.outputs.to_sign != '0'
+        env:
+          SM_HOST: ${{ secrets.SM_HOST }}
+          SM_API_KEY: ${{ secrets.SM_API_KEY }}
+          SM_CLIENT_CERT_FILE: ${{ runner.temp }}\sm-client.p12
+          SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+          SM_KEYPAIR_ALIAS: ${{ secrets.SM_KEYPAIR_ALIAS }}
+          TO_SIGN: ${{ steps.kept.outputs.to_sign }}
+          REUSED: ${{ steps.kept.outputs.reused }}
+        run: |
+          if (-not $env:SM_KEYPAIR_ALIAS) { Write-Host "::error::The secret SM_KEYPAIR_ALIAS is empty."; exit 1 }
+          $smctl = (Get-Command smctl -ErrorAction SilentlyContinue).Source
+          if (-not $smctl) {
+            $smctl = Get-ChildItem -Path $env:RUNNER_TOOL_CACHE, $env:RUNNER_TEMP, 'C:\Program Files\DigiCert' -Recurse -Filter 'smctl.exe' -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $smctl) { Write-Host "::error::smctl.exe is not where DigiCert's action installs it."; exit 1 }
+          $programs = Join-Path $env:RUNNER_TEMP 'programs'
+          $before = Join-Path $env:RUNNER_TEMP 'signed-before'
+          $now = Join-Path $env:RUNNER_TEMP 'signed-now'
+          New-Item -ItemType Directory -Force -Path $now | Out-Null
+          $budget = [int]$env:TO_SIGN
+          $spent = 0
+          try {
+            foreach ($line in Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'programs.txt')) {
+              $sha, $file = $line -split ' ', 2
+              if (Get-ChildItem -LiteralPath $before -Recurse -File -Filter "$sha-$file" | Select-Object -First 1) { continue }
+              if ($spent -ge $budget) { Write-Host "::error::$file would be signature $($spent + 1) of $budget; nothing more is signed."; exit 1 }
+              $program = Join-Path $programs $file
+              Write-Host "Signing $file"
+              $output = & $smctl sign --simple --keypair-alias $env:SM_KEYPAIR_ALIAS --input $program 2>&1
+              $exit = $LASTEXITCODE
+              $spent++
+              $output | ForEach-Object { Write-Host "   $_" }
+              if ($output -match 'Max Signatures consumed|signature_units') {
+                Write-Host "::error::DigiCert's signature allowance is used up: top it up on the CertCentral order, then re-run this job. What was signed is kept."
+                exit 1
+              }
+              if (($exit -ne 0) -or ($output -match 'FAILED|failed|error|access_denied')) {
+                Write-Host "::error::smctl did not sign $file (exit $exit)."
+                exit 1
+              }
+              & $env:SIGNTOOL verify /pa /v $program
+              if ($LASTEXITCODE -ne 0) { Write-Host "::error::signtool does not verify $file."; exit 1 }
+              Copy-Item -LiteralPath $program -Destination (Join-Path $now "$sha-$file")
+            }
+          } finally {
+            "DigiCert signatures asked for: $spent of the $budget programs left unsigned; $env:REUSED taken from an earlier attempt of this run." >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      # Kept the moment they are signed, whatever happens next, so that no attempt signs them again.
+      - name: Keep what was signed
+        if: always() && steps.kept.outputs.to_sign != '0' && steps.kept.outputs.to_sign != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-win32-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-now
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # The package again, with its signed programs; then each program in it is taken out once more and verified.
+      - name: Put the signed programs into the package
+        id: signed
+        env:
+          UNSIGNED: ${{ steps.programs.outputs.package }}
+          NAME: ${{ steps.programs.outputs.name }}
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'package'
+          New-Item -ItemType Directory -Force -Path $folder | Out-Null
+          $out = Join-Path $folder $env:NAME
+          node tools/sqlflow-vscode/signing/windows.mts put $env:UNSIGNED (Join-Path $env:RUNNER_TEMP 'programs') $out
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::The signed programs could not be put into the package."; exit 1 }
+          $check = Join-Path $env:RUNNER_TEMP 'check'
+          node tools/sqlflow-vscode/signing/windows.mts take $out $check | Out-Host
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::The signed package's programs could not be read back."; exit 1 }
+          foreach ($program in Get-ChildItem -LiteralPath $check -File) {
+            & $env:SIGNTOOL verify /pa $program.FullName | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::$($program.Name) in the signed package does not verify."; exit 1 }
+          }
+          "package=$out" >> $env:GITHUB_OUTPUT
+
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsix-win32-x64
+          path: ${{ steps.signed.outputs.package }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Remove the signing material
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/sm-client.p12"

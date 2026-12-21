@@ -1,15 +1,55 @@
 {
   "name": "sqlflow",
   "displayName": "SQLFlow",
-  "description": "Language support for SQLFlow pipeline documents, the workbench's pages in the editor, and an AI assistant.",
-  "version": "0.2.0",
-  "publisher": "business-iq",
+  "description": "Write the pipeline in YAML; SQLFlow writes the SQL. Self-evolving ETL for SQL Server, checked as you type, with runs and column lineage in the editor and an AI assistant that knows your estate.",
+  "version": "3.0.0",
+  "publisher": "delta-forge",
+  "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#283e56",
+    "theme": "dark"
+  },
+  "pricing": "Free",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TahirRiaz/SQLFlow"
+  },
+  "homepage": "https://github.com/TahirRiaz/SQLFlow/blob/master/tools/README.md#the-vscode-extension",
+  "bugs": {
+    "url": "https://github.com/TahirRiaz/SQLFlow/issues"
+  },
+  "keywords": [
+    "sql server",
+    "etl",
+    "elt",
+    "data pipeline",
+    "data engineering",
+    "data warehouse",
+    "yaml",
+    "schema evolution",
+    "schema drift",
+    "upsert",
+    "incremental load",
+    "ingestion",
+    "lineage",
+    "data lineage",
+    "orchestration",
+    "mcp",
+    "ai assistant"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
   "engines": {
     "vscode": "^1.101.0"
   },
   "categories": [
     "Programming Languages",
-    "Other"
+    "Data Science",
+    "Visualization",
+    "AI"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -297,7 +337,7 @@
         {
           "id": "sqlflow",
           "title": "SQLFlow",
-          "icon": "./resources/flow.svg"
+          "icon": "./resources/sqlflow.svg"
         }
       ]
     },
@@ -308,7 +348,7 @@
           "name": "",
           "type": "webview",
           "contextualTitle": "SQLFlow",
-          "icon": "./resources/flow.svg"
+          "icon": "./resources/sqlflow.svg"
         }
       ]
     },
@@ -404,9 +444,10 @@
     "bundle": "node esbuild.mjs",
     "bundle:watch": "node esbuild.mjs --watch",
     "vscode:prepublish": "node esbuild.mjs --production",
-    "package": "vsce package",
+    "package": "npm run compile && node package.mjs",
     "test": "node --test \"test/*.test.ts\"",
-    "bundle:hosted": "npm --prefix ../../gui run build:hosted"
+    "bundle:hosted": "npm --prefix ../../gui run build:hosted",
+    "test:packaging": "node --test \"test/packaging/*.test.ts\""
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
@@ -414,7 +455,9 @@
   "devDependencies": {
     "@types/node": "^26.6.5",
     "@types/vscode": "~1.101.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
+    "jszip": "^3.10.2",
     "typescript": "^7.0.2"
   },
   "overrides": {

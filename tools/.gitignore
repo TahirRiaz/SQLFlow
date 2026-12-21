@@ -6,3 +6,8 @@ sqlflow-vscode/node_modules/
 sqlflow-vscode/dist/
 sqlflow-vscode/bin/
 sqlflow-vscode/*.vsix
+# What a package is built from and leaves behind (package.mjs): the command line published for one platform, and the
+# licence and notices written into the extension's folder.
+sqlflow-vscode/publish/
+sqlflow-vscode/LICENSE
+sqlflow-vscode/THIRD-PARTY-NOTICES.txt

@@ -1,7 +1,7 @@
 {
   "name": "sqlflow-gui",
   "private": true,
-  "version": "0.1.0",
+  "version": "3.0.0",
   "type": "module",
   "description": "The SQLFlow control plane GUI: an observe-and-operate SPA over the control plane REST API.",
   "scripts": {
