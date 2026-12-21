@@ -11,6 +11,10 @@ Each entry carries a "corpus" field naming which root its "path" is relative to;
 resolves the two roots when it embeds the bodies. Consumers that predate the field can ignore it and
 still resolve reference pages, which are emitted with corpus "reference".
 
+A page's `yamlPath` is the text a reader sees; the entry also carries the keys it names as "yamlKeys"
+(parse_yaml_path), which is what leads a key to its page. A `yamlPath` the grammar cannot read, or a key two
+pages document for the same kinds, stops the build.
+
 Run after adding, removing, or renaming a page in either tree, or after editing any page's
 frontmatter (id, title, type, summary, keywords, yamlPath, cliCommand, related, sourceRefs).
 Usage: python docs/reference/build_manifest.py
@@ -43,6 +47,10 @@ PRODUCT = "SQLFlow V3"
 OUT_PATH = os.path.join(DOCS_ROOT, "manifest.json")
 # Ids of pages in other manifests (--known) that a page of this corpus may name in `related`.
 KNOWN_IDS = set()
+# The keys the pages of other manifests (--known) document, by identity (key_identity), with the page that documents each:
+# a key documented for the same kinds by two pages of one index leads nowhere certain, so a page of this corpus may not
+# claim one of them.
+KNOWN_KEYS = {}
 
 # `table` is one page per table a database holds, as `source-type` is one page per source format; a
 # product's corpus documents its own database with it.
@@ -55,6 +63,92 @@ DOC_TYPES = REFERENCE_TYPES | WIKI_TYPES
 NOT_PAGES = {"README.md", "index.md", "log.md"}
 
 FM_RE = re.compile(r"^---\s*\n(.*?\n)---\s*\n", re.DOTALL)
+
+# A key a page documents, as its `yamlPath` names it: the dotted path from the document's root, each segment a key, a
+# `$` key of a mapping, or a `<name>` placeholder for a key the document names itself, with `[]` after a list.
+KEY_SEGMENT = r"(?:\$?[A-Za-z_][A-Za-z0-9_-]*|<[A-Za-z][A-Za-z0-9]*>)(?:\[\])?"
+KEY_PATH_RE = re.compile(r"^{0}(?:\.{0})*$".format(KEY_SEGMENT))
+KIND_VALUE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# What a qualifier names, and the field of a key it fills: the document kinds and source types a key is documented for.
+QUALIFIERS = (("flowType", "flowTypes"), ("documentType", "documentTypes"), ("type", "sourceTypes"))
+
+
+def parse_yaml_path(text):
+    """The keys a page's `yamlPath` names, each as {path, flowTypes?, documentTypes?, sourceTypes?}.
+
+    The grammar, so that a key leads to its page (get_doc_by_yaml_path, the editor's Open Docs for Key):
+
+      yamlPath  := clause (";" clause)*
+      clause    := items with qualifiers anywhere in it, in parentheses
+      items     := item (("," | " / ") item)*
+      item      := path ("|" segment)*        alternatives of the path's last segment
+      qualifier := "(" part ("," part)* ")"
+      part      := "root"                     the clause documents the document's root as well
+                 | "flowType: " kind ("|" kind)*
+                 | "documentType: " kind ("|" kind)*
+                 | "type: " kind ("|" kind)*  a file source's `source.type`
+
+    A clause that names no kind takes the kinds of the clause before it. Raises ValueError naming what does not parse.
+    """
+    keys = []
+    inherited = {}
+    for clause in text.split(";"):
+        qualifiers = {}
+        root = False
+        rest = re.sub(r"\([^()]*\)", " ", clause)
+        if "(" in rest or ")" in rest:
+            raise ValueError("has a parenthesis that does not close: {0!r}".format(clause.strip()))
+        for group in re.findall(r"\(([^()]*)\)", clause):
+            for part in (p.strip() for p in group.split(",")):
+                if part == "root":
+                    root = True
+                    continue
+                name, colon, values = part.partition(":")
+                field = dict(QUALIFIERS).get(name.strip())
+                kinds = [v.strip() for v in values.split("|")]
+                if not colon or field is None or not all(KIND_VALUE_RE.match(k) for k in kinds):
+                    raise ValueError(
+                        "has the qualifier {0!r}, which is not root, flowType: <kind>, documentType: <kind> or "
+                        "type: <source type>".format(part))
+                qualifiers.setdefault(field, [])
+                qualifiers[field].extend(k for k in kinds if k not in qualifiers[field])
+        if qualifiers:
+            inherited = qualifiers
+        else:
+            qualifiers = inherited
+        items = [item.strip() for item in re.split(r",| / ", rest) if item.strip()]
+        if not items and not root:
+            raise ValueError("has a clause that names no key: {0!r}".format(clause.strip()))
+        paths = [""] if root else []
+        for item in items:
+            alternatives = [a.strip() for a in item.split("|")]
+            first = alternatives[0]
+            stem = first.rsplit(".", 1)[0] + "." if "." in first else ""
+            paths.append(first)
+            paths.extend(stem + a for a in alternatives[1:])
+        for path in paths:
+            if path and not KEY_PATH_RE.match(path):
+                raise ValueError(
+                    "names {0!r}, which is not a key path (keys joined by '.', a list's key followed by [], a key the "
+                    "document names itself written <name>)".format(path))
+            key = {"path": path}
+            for _, field in QUALIFIERS:
+                if qualifiers.get(field):
+                    key[field] = list(qualifiers[field])
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
+def key_identity(key):
+    """What makes two documented keys the same key: the path as the editor writes it (no [], any case) and its kinds."""
+    path = key["path"].replace("[]", "").lower()
+    return (path,) + tuple(tuple(sorted(key.get(field, []))) for _, field in QUALIFIERS)
+
+
+def describe_key(key):
+    kinds = ", ".join("{0}: {1}".format(name, "|".join(key[field])) for name, field in QUALIFIERS if key.get(field))
+    return "{0}{1}".format(key["path"] or "(root)", " ({0})".format(kinds) if kinds else "")
 
 
 def find_pages():
@@ -118,7 +212,7 @@ def derive_summary(body_text):
 
 def configure(argv):
     """Points the run at the trees, product and output the command line names; SQLFlow's own without arguments."""
-    global CORPORA, PRODUCT, OUT_PATH, KNOWN_IDS
+    global CORPORA, PRODUCT, OUT_PATH, KNOWN_IDS, KNOWN_KEYS
     parser = argparse.ArgumentParser(description="Regenerate a documentation corpus's manifest.json.")
     parser.add_argument("--reference", help="the reference tree (default: this script's folder)")
     parser.add_argument("--wiki", help="the wiki tree (default: docs/wiki beside SQLFlow's reference tree, "
@@ -143,6 +237,7 @@ def configure(argv):
     OUT_PATH = os.path.abspath(args.out) if args.out else os.path.join(reference, "manifest.json")
 
     known = set()
+    known_keys = {}
     for path in args.known:
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -152,8 +247,15 @@ def configure(argv):
         docs = other.get("docs") if isinstance(other, dict) else None
         if not isinstance(docs, list):
             parser.error(f"--known {path} has no 'docs' list")
-        known.update(d["id"] for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str))
+        for d in docs:
+            if not isinstance(d, dict) or not isinstance(d.get("id"), str):
+                continue
+            known.add(d["id"])
+            for key in d.get("yamlKeys") or []:
+                if isinstance(key, dict) and isinstance(key.get("path"), str):
+                    known_keys.setdefault(key_identity(key), d["id"])
     KNOWN_IDS = known
+    KNOWN_KEYS = known_keys
 
 
 def main(argv=None):
@@ -205,8 +307,11 @@ def main(argv=None):
             issues.append(f"{label}: missing 'title'; used filename as fallback")
             title = os.path.splitext(os.path.basename(rel))[0]
         if doc_type not in DOC_TYPES:
-            issues.append(f"{label}: missing or invalid 'type' ({doc_type!r}); left as-is, needs manual fix")
-        elif corpus == "wiki" and doc_type not in WIKI_TYPES:
+            # The MCP server weighs a page by its type's kind (tools/sqlflow-mcp/src/docs.rs, DOC_TYPES), and refuses to
+            # start on a type it has no kind for.
+            errors.append(f"{label}: missing or invalid 'type' ({doc_type!r}); one of {', '.join(sorted(DOC_TYPES))}")
+            continue
+        if corpus == "wiki" and doc_type not in WIKI_TYPES:
             issues.append(f"{label}: '{doc_type}' is a reference type but the page lives in the wiki corpus")
         elif corpus == "reference" and doc_type not in REFERENCE_TYPES:
             issues.append(f"{label}: '{doc_type}' is a wiki type but the page lives in the reference corpus")
@@ -237,6 +342,12 @@ def main(argv=None):
         }
         if fm.get("yamlPath"):
             entry["yamlPath"] = fm["yamlPath"]
+            if isinstance(fm["yamlPath"], str):
+                try:
+                    entry["yamlKeys"] = parse_yaml_path(fm["yamlPath"])
+                except ValueError as e:
+                    errors.append(f"{label}: 'yamlPath' {e}; write it as build_manifest.parse_yaml_path reads it")
+                    continue
         if fm.get("cliCommand"):
             entry["cliCommand"] = fm["cliCommand"]
         entry["related"] = pruned_related
@@ -247,6 +358,17 @@ def main(argv=None):
             errors.extend(f"{label}: {e}" for e in entry_errors)
             continue
         docs.append(entry)
+
+    claimed = dict((identity, f"the page {doc_id} of another manifest") for identity, doc_id in KNOWN_KEYS.items())
+    for entry in sorted(docs, key=lambda d: d["id"]):
+        for key in entry.get("yamlKeys", []):
+            identity = key_identity(key)
+            if identity in claimed:
+                errors.append(f"{entry['id']}: 'yamlPath' documents {describe_key(key)}, which {claimed[identity]} "
+                              "documents too; one page documents a key, so narrow one of them with a qualifier or a "
+                              "longer path")
+            else:
+                claimed[identity] = f"the page {entry['id']}"
 
     if errors:
         for e in errors:

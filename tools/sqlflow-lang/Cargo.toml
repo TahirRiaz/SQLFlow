@@ -10,8 +10,9 @@ name = "sqlflow_lang"
 path = "src/lib.rs"
 
 [dependencies]
-# Position-aware YAML parser: nodes carry source Spans (byte offset + line +
-# column) so cursor/offset resolution and diagnostic ranges are exact.
-marked-yaml = "0.8.0"
+# YAML's event parser, which marks each event with its character offset: the
+# engine builds its own tree from it (src/yaml.rs), reading anchors and aliases
+# as the loaders do, so cursor resolution and diagnostic ranges are exact.
+yaml-rust2 = "0.13.2"
 serde = { workspace = true }
 serde_json = { workspace = true }

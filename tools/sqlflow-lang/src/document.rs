@@ -1,11 +1,13 @@
 //! Parsing a `.flow.yaml` document into a position-indexed model.
 //!
-//! We parse with `marked-yaml` (which preserves source spans), detect the
-//! document's `flowType`, and flatten the tree into a list of [`Located`]
-//! nodes: every mapping key and list element with its authored census path and
-//! its source range. Hover, diagnostics, and symbols all read from this index;
-//! only completion (which must work on half-typed, unparseable lines) falls
-//! back to the text heuristics in `context.rs`.
+//! We read it with [`crate::yaml`] (which keeps each node's place in the text and reads anchors and aliases as the
+//! loaders do), detect the document's `flowType`, and flatten the tree into a list of [`Located`] nodes: every mapping
+//! key and list element with its authored census path and its source range. Hover, diagnostics, and symbols all read
+//! from this index; only completion (which must work on half-typed, unparseable lines) falls back to the text heuristics
+//! in `context.rs`.
+//!
+//! A node an alias (`*name`) brings in is indexed where the alias stands, so its keys are checked under the path the
+//! loader reads them at, and a finding about one of them is shown on the alias ([`Located::aliased`]).
 //!
 //! A document that does not parse is still indexed up to the line its syntax
 //! error is on: the text before that line is parsed on its own, so the keys
@@ -13,8 +15,7 @@
 
 use crate::census::AuthoredSeg;
 use crate::text::{LineIndex, Position, Range};
-use marked_yaml::types::{MarkedScalarNode, Node};
-use marked_yaml::Span;
+use crate::yaml::{self, YamlError, YamlKey, YamlNode, YamlValue, ALIASED_NODES_ALLOWED};
 
 /// One step of the concrete path to a node: a key, or an element of a list by its position (from 0).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -47,6 +48,10 @@ pub struct Located {
     pub value: Option<String>,
     /// The kind of the value/element.
     pub value_kind: NodeKind,
+    /// Brought in by an alias (`*name`): a copy of what its anchor marks, whose key and value ranges are the alias's,
+    /// since that is where it stands in the document, while its text is written at the anchor. Checked where it stands;
+    /// the text's own colours, outline and hover are the anchor's.
+    pub aliased: bool,
 }
 
 /// A parse failure with a location, surfaced as a diagnostic.
@@ -153,14 +158,11 @@ impl Discriminators {
     }
 
     /// The discriminators of a parsed root mapping.
-    fn of_node(node: &Node) -> Self {
-        match node.as_mapping() {
-            Some(map) => Self::read(
-                |key| map.get_scalar(key).map(|s| s.as_str().to_string()),
-                |key| map.get_node(key).is_some(),
-            ),
-            None => Self::read(|_| None, |_| false),
-        }
+    fn of_node(node: &YamlNode) -> Self {
+        Self::read(
+            |key| node.get(key).and_then(YamlNode::as_scalar).map(str::to_string),
+            |key| node.get(key).is_some(),
+        )
     }
 
     /// The discriminators of a document that does not parse, read from its text: a root key is a line that starts
@@ -216,20 +218,22 @@ fn root_keys_of_text(source: &str) -> Vec<(String, String)> {
 impl FlowDocument {
     pub fn parse(source: &str) -> FlowDocument {
         let line_index = LineIndex::new(source);
-        let mut locations = Vec::new();
 
-        let (discriminators, parse_error, repeated_key) = match marked_yaml::parse_yaml(0, source) {
-            Ok(node) => {
-                let discriminators = Discriminators::of_node(&node);
-                if node.as_mapping().is_some() {
-                    walk_mapping(&node, &[], &[], &line_index, &mut locations);
-                }
-                (discriminators, None, repeated_key(source, &line_index))
+        // One read gives the tree and the first key written twice, and the index takes the tree's text without a copy.
+        let (discriminators, locations, parse_error, repeated_key) = match yaml::parse(line_index.chars()) {
+            Ok(parsed) => {
+                let discriminators = Discriminators::of_node(&parsed.root);
+                let repeated = parsed.repeated.map(|r| RepeatedKey {
+                    range: key_range(&r.key, &line_index),
+                    first: key_range(&r.first, &line_index),
+                    key: r.key.text,
+                });
+                (discriminators, index(parsed.root, &line_index), None, repeated)
             }
             Err(err) => {
                 let error = load_error(&err, &line_index);
-                locations = lines_before(source, &line_index, error.range.start.line);
-                (Discriminators::of_text(source), Some(error), None)
+                let above = lines_before(&line_index, error.range.start.line);
+                (Discriminators::of_text(source), above, Some(error), None)
             }
         };
 
@@ -272,9 +276,11 @@ impl FlowDocument {
 
     /// The located node whose key or value range contains `offset`, if any.
     /// A containing key wins over a containing value so hover shows the key doc.
+    /// A node an alias brings in is not written at its range: the alias under the offset is the value of the key it is
+    /// written under.
     pub fn locate(&self, char_offset: usize) -> Option<&Located> {
         let mut best: Option<&Located> = None;
-        for loc in &self.locations {
+        for loc in self.locations.iter().filter(|loc| !loc.aliased) {
             if let Some(kr) = loc.key_range {
                 if contains(kr, char_offset, &self.line_index) {
                     return Some(loc);
@@ -298,165 +304,125 @@ fn contains(range: Range, offset: usize, idx: &LineIndex) -> bool {
     offset >= start && offset < end.max(start + 1)
 }
 
-/// Character offset of a node's span start (0 if the span is blank).
-fn start_offset(span: &Span) -> usize {
-    span.start().map(|m| m.character()).unwrap_or(0)
+/// The range `[start, end)` of the text, within it.
+fn char_range(start: usize, end: usize, idx: &LineIndex) -> Range {
+    idx.range_of(start.min(idx.char_len()), end.min(idx.char_len()))
 }
 
-/// Range of a scalar token, whose span carries only a start marker: the end is
-/// computed from the token's character length.
-fn scalar_range(node: &MarkedScalarNode, idx: &LineIndex) -> Range {
-    let start = start_offset(node.span());
-    let len = node.as_str().chars().count();
-    idx.range_of(start, (start + len).min(idx.char_len()))
+fn key_range(key: &YamlKey, idx: &LineIndex) -> Range {
+    char_range(key.start, key.end, idx)
 }
 
-/// Range of any node: scalars use their token length, collections use their
-/// span (which carries both markers).
-fn node_range(node: &Node, idx: &LineIndex) -> Range {
-    match node {
-        Node::Scalar(s) => scalar_range(s, idx),
-        other => {
-            let span = other.span();
-            let start = start_offset(span);
-            let end = span.end().map(|m| m.character()).unwrap_or(start + 1);
-            idx.range_of(start, end.min(idx.char_len()))
-        }
+/// The index of a document's tree: a `Located` per key and per list element, in document order. The tree is taken, so
+/// each value's text moves into the index rather than being copied, and the path to the node being walked is one stack,
+/// pushed and popped as the walk goes down and back, which each `Located` copies once.
+fn index(root: YamlNode, idx: &LineIndex) -> Vec<Located> {
+    let mut walk = Walk { idx, path: Vec::new(), steps: Vec::new(), out: Vec::new() };
+    if let YamlValue::Mapping(entries) = root.value {
+        walk.mapping(entries);
     }
+    walk.out
 }
 
-fn node_kind(node: &Node) -> NodeKind {
-    match node {
-        Node::Scalar(_) => NodeKind::Scalar,
-        Node::Mapping(_) => NodeKind::Mapping,
-        Node::Sequence(_) => NodeKind::Sequence,
-    }
+struct Walk<'a> {
+    idx: &'a LineIndex,
+    /// The census path of the node being walked.
+    path: Vec<AuthoredSeg>,
+    /// Its concrete path.
+    steps: Vec<Step>,
+    out: Vec<Located>,
 }
 
-/// Walk a mapping node, recording a `Located` per entry and recursing.
-fn walk_mapping(node: &Node, prefix: &[AuthoredSeg], steps: &[Step], idx: &LineIndex, out: &mut Vec<Located>) {
-    let Some(map) = node.as_mapping() else {
-        return;
-    };
-    for (key, value) in map.iter() {
-        let key_str = key.as_str().to_string();
-        let mut path = prefix.to_vec();
-        path.push(AuthoredSeg::Key(key_str.clone()));
-        let mut key_steps = steps.to_vec();
-        key_steps.push(Step::Key(key_str));
-
-        let key_start = start_offset(key.span());
-        let key_len = key.as_str().chars().count();
-        let key_range = idx.range_of(key_start, (key_start + key_len).min(idx.char_len()));
-
-        out.push(Located {
-            path: path.clone(),
-            steps: key_steps.clone(),
-            key_range: Some(key_range),
-            value_range: node_range(value, idx),
-            value: value.as_scalar().map(|s| s.as_str().to_string()),
-            value_kind: node_kind(value),
+impl Walk<'_> {
+    fn located(&mut self, key_range: Option<Range>, value: YamlNode, aliased: bool) -> Option<YamlValue> {
+        let value_range = char_range(value.start, value.end, self.idx);
+        let (text, kind, inner) = match value.value {
+            YamlValue::Scalar(text) => (Some(text), NodeKind::Scalar, None),
+            inner @ YamlValue::Mapping(_) => (None, NodeKind::Mapping, Some(inner)),
+            inner @ YamlValue::Sequence(_) => (None, NodeKind::Sequence, Some(inner)),
+        };
+        self.out.push(Located {
+            path: self.path.clone(),
+            steps: self.steps.clone(),
+            key_range,
+            value_range,
+            value: text,
+            value_kind: kind,
+            aliased,
         });
-
-        match value {
-            Node::Mapping(_) => walk_mapping(value, &path, &key_steps, idx, out),
-            Node::Sequence(seq) => walk_sequence(seq, &path, &key_steps, idx, out),
-            Node::Scalar(_) => {}
-        }
+        inner
     }
-}
 
-/// Walk a sequence, appending a `List` segment for its elements.
-fn walk_sequence(
-    seq: &marked_yaml::types::MarkedSequenceNode,
-    prefix: &[AuthoredSeg],
-    steps: &[Step],
-    idx: &LineIndex,
-    out: &mut Vec<Located>,
-) {
-    let mut path = prefix.to_vec();
-    path.push(AuthoredSeg::List);
-    for (position, element) in seq.iter().enumerate() {
-        let mut element_steps = steps.to_vec();
-        element_steps.push(Step::Index(position));
-        match element {
-            Node::Mapping(_) => walk_mapping(element, &path, &element_steps, idx, out),
-            Node::Sequence(inner) => walk_sequence(inner, &path, &element_steps, idx, out),
-            Node::Scalar(s) => {
-                out.push(Located {
-                    path: path.clone(),
-                    steps: element_steps,
-                    key_range: None,
-                    value_range: scalar_range(s, idx),
-                    value: Some(s.as_str().to_string()),
-                    value_kind: NodeKind::Scalar,
-                });
+    /// The entries of a block of keys, each with what it holds.
+    fn mapping(&mut self, entries: Vec<(YamlKey, YamlNode)>) {
+        for (key, value) in entries {
+            let range = key_range(&key, self.idx);
+            self.path.push(AuthoredSeg::Key(key.text.clone()));
+            self.steps.push(Step::Key(key.text));
+            if let Some(inner) = self.located(Some(range), value, key.aliased) {
+                self.inner(inner);
             }
+            self.path.pop();
+            self.steps.pop();
         }
     }
-}
 
-/// The first key written twice in one block of a document that parses: read again with repeated keys refused, which
-/// is the only way to see them, since a parse that allows them keeps one value and drops the other.
-fn repeated_key(source: &str, idx: &LineIndex) -> Option<RepeatedKey> {
-    let options = marked_yaml::LoaderOptions::default().error_on_duplicate_keys(true);
-    match marked_yaml::parse_yaml_with_options(0, source, options) {
-        Err(marked_yaml::LoadError::DuplicateKey(inner)) => {
-            let range_of = |key: &MarkedScalarNode| {
-                let start = start_offset(key.span());
-                idx.range_of(start, (start + key.as_str().chars().count()).min(idx.char_len()))
-            };
-            Some(RepeatedKey {
-                key: inner.key.as_str().to_string(),
-                range: range_of(&inner.key),
-                first: range_of(&inner.prev_key),
-            })
+    /// The elements of a list: a scalar is indexed itself, a block of keys or a list by what it holds.
+    fn sequence(&mut self, items: Vec<YamlNode>) {
+        self.path.push(AuthoredSeg::List);
+        for (position, element) in items.into_iter().enumerate() {
+            self.steps.push(Step::Index(position));
+            match element.value {
+                YamlValue::Scalar(_) => {
+                    let aliased = element.aliased;
+                    self.located(None, element, aliased);
+                }
+                inner => self.inner(inner),
+            }
+            self.steps.pop();
         }
-        // The same text parsed a moment ago with repeated keys allowed, so refusing them is the only new refusal.
-        _ => None,
+        self.path.pop();
+    }
+
+    fn inner(&mut self, inner: YamlValue) {
+        match inner {
+            YamlValue::Mapping(entries) => self.mapping(entries),
+            YamlValue::Sequence(items) => self.sequence(items),
+            YamlValue::Scalar(_) => {}
+        }
     }
 }
 
 /// The keys and elements of the lines before `line`, read from that part of the text alone: the index of a document
 /// whose syntax error is on `line`. Empty when the error is on the first line, or when the text before it does not
 /// parse on its own either (a quoted value or a bracket left open above the error).
-fn lines_before(source: &str, idx: &LineIndex, line: u32) -> Vec<Located> {
+fn lines_before(idx: &LineIndex, line: u32) -> Vec<Located> {
     if line == 0 {
         return Vec::new();
     }
     let cut = idx.offset_of(Position { line, character: 0 });
-    let end = source.char_indices().nth(cut).map(|(byte, _)| byte).unwrap_or(source.len());
-    let mut out = Vec::new();
     // The part is a prefix of the document, so its character offsets are the document's and `idx` maps them.
-    if let Ok(node) = marked_yaml::parse_yaml(0, &source[..end]) {
-        if node.as_mapping().is_some() {
-            walk_mapping(&node, &[], &[], idx, &mut out);
-        }
-    }
-    out
+    yaml::parse(&idx.chars()[..cut]).map(|parsed| index(parsed.root, idx)).unwrap_or_default()
 }
 
-/// Map a marked-yaml load error to a positioned diagnostic: the whole line the parser stopped on, so a syntax error in
-/// a long file is seen at a glance, and the parser's own words without the position it prefixes them with, which the
-/// editor shows already.
-fn load_error(err: &marked_yaml::LoadError, idx: &LineIndex) -> ParseError {
-    use marked_yaml::LoadError::*;
-    let (marker, words) = match err {
-        TopLevelMustBeMapping(m) => (Some(*m), "the document must be a set of keys (key: value) at its top level".to_string()),
-        TopLevelMustBeSequence(m) => (Some(*m), "the document must be a list at its top level".to_string()),
-        UnexpectedAnchor(m) => (Some(*m), "an anchor (&name) is not read here".to_string()),
-        MappingKeyMustBeScalar(m) => (Some(*m), "a key must be a single value, not a list or a block of keys".to_string()),
-        UnexpectedTag(m) => (Some(*m), "a tag (!name) is not read here".to_string()),
-        ScanError(m, e) => (Some(*m), e.info().to_string()),
-        DuplicateKey(inner) => (
-            inner.key.span().start().copied(),
-            format!("the key '{}' is written twice in this block", inner.key.as_str()),
+/// Map a load error to a positioned diagnostic: the whole line the parser stopped on, so a syntax error in a long file
+/// is seen at a glance, and the parser's own words without the position it prefixes them with, which the editor shows
+/// already.
+fn load_error(err: &YamlError, idx: &LineIndex) -> ParseError {
+    let words = match err {
+        YamlError::Syntax { words, .. } => words.clone(),
+        YamlError::TopLevelNotMapping { .. } => "the document must be a set of keys (key: value) at its top level".to_string(),
+        YamlError::KeyNotScalar { .. } => "a key must be a single value, not a list or a block of keys".to_string(),
+        YamlError::Tag { .. } => "a tag (!name) is not read here".to_string(),
+        YamlError::AliasInsideItsAnchor { .. } => {
+            "this alias (*name) is inside the block its anchor (&name) marks, so the block would hold itself".to_string()
+        }
+        YamlError::TooManyAliasedNodes { .. } => format!(
+            "the aliases (*name) up to here repeat more than {ALIASED_NODES_ALLOWED} values; an alias of a block that \
+             holds aliases repeats all of them, so write a block out rather than alias it"
         ),
     };
-    let line = marker
-        .map(|m| idx.position_of(m.character()).line as usize)
-        .and_then(|line| idx.nearest_content_line(line))
-        .unwrap_or(0);
+    let line = idx.nearest_content_line(idx.position_of(err.at()).line as usize).unwrap_or(0);
     ParseError {
         message: format!("invalid YAML: {words}{}", syntax_hint(&words)),
         range: idx.content_range(line),
@@ -519,6 +485,35 @@ mod tests {
     fn reports_parse_error() {
         let doc = FlowDocument::parse("name: demo\n  bad: : :\n:\n");
         assert!(doc.parse_error.is_some());
+    }
+
+    #[test]
+    fn an_aliased_block_is_indexed_where_its_alias_stands() {
+        let src = "flowType: lin\nwrites:\n  - name: curated.orders\n    columns:\n      amount_eur:\n        from: &amount\n          - src.amount\n          - fx.rate\n      amount_usd:\n        from: *amount\n";
+        let doc = FlowDocument::parse(src);
+        assert!(doc.parse_error.is_none(), "{:?}", doc.parse_error);
+        let alias = doc.line_index.range_of(src.find("*amount").unwrap(), src.find("*amount").unwrap() + 7);
+        let at = |steps: &[Step]| doc.locations.iter().find(|l| l.steps == steps).expect("indexed");
+        let key = |k: &str| Step::Key(k.to_string());
+        let column = |name: &str| vec![key("writes"), Step::Index(0), key("columns"), key(name), key("from")];
+
+        let anchored = at(&[column("amount_eur"), vec![Step::Index(0)]].concat());
+        assert!(!anchored.aliased);
+        assert_eq!(anchored.value.as_deref(), Some("src.amount"));
+        assert_eq!(anchored.value_range.start.line, 6, "written at the anchor");
+
+        let holding = at(&column("amount_usd"));
+        assert!(!holding.aliased, "the key is written where it is");
+        assert_eq!(holding.value_range, alias);
+        for position in 0..2 {
+            let copied = at(&[column("amount_usd"), vec![Step::Index(position)]].concat());
+            assert!(copied.aliased);
+            assert_eq!(copied.value_range, alias, "stands on the alias");
+        }
+
+        // Under the alias is the key it is written under, not what it brings in.
+        let located = doc.locate(src.find("*amount").unwrap() + 2).expect("a node");
+        assert_eq!(located.steps, holding.steps);
     }
 
     #[test]

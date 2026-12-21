@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **The documentation search answers the kind of question asked.** `search_docs` ranks a stemmed BM25 over each page's
+  title, keywords, summary and text, and weighs a page by its type's kind (reference, concept, guide or rationale) for
+  the question's intent: the `intent` an assistant passes (`explain`, `reference`, `howto`, `troubleshoot`, `rationale`,
+  `general`) or the one its words ask for. A question that is a page's address (`sqlflow run`, `flowType ing`, a key
+  path) or name finds it first, a keyword of several words counts as a phrase, and a question nothing matches is searched
+  once with its misspelt words corrected. The answer carries `intent`, `topic`, `corrected` when it was, and each hit's
+  `kind`; the editor's Search Docs ranks the same way. A page type the server has no kind for stops the manifest build
+  ([manifest.json](docs/reference/README.md#manifestjson-mcp-server-surface)).
 - **A target replaced on each run is replaced only by a read that returned rows.** With `target.truncateBeforeLoad`, a
   read that returns none keeps the rows the target holds and warns, where it emptied the target and reported success;
   `target.allowEmptySource: true` lets an empty source empty it. The truncate and the load commit together, so a load
@@ -334,6 +342,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit set for the SQL statements carries over ([Maintenance](docs/reference/concepts/maintenance.md)).
 
 ### Fixed
+- `get_doc_by_yaml_path` and the editor's Open Docs for Key Under Cursor reached only the pages whose `yamlPath` was one
+  plain path, and gave a key two pages shared to the first one loaded. `build_manifest.py` now reads `yamlPath` in a
+  grammar into the manifest's `yamlKeys` and refuses prose and a key two pages document for the same kinds; the lookup
+  takes the document's `flowType`, `documentType` and `sourceType`, so `load` in an ingestion flow opens
+  `flow-ing-load` and `source.options.rowXPath` in an XML flow opens `source-type-xml`.
+  `get_doc_by_cli_command("db")` finds `cli-db`, whose `cliCommand` was a usage line
+  ([manifest.json](docs/reference/README.md#manifestjson-mcp-server-surface)).
 - An export split by key (`export.by: key`) left out every key below 0 and every key with a fraction between two ranges
   (99.5, with 100 to a file), without a word: the first go to a `_NegativeKeys` file, the second to the range they fall in.
   A first load chunked by key leaves out no fraction either
@@ -354,6 +369,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it completed (cut, closed early, or a streamed `server_error`) while nothing has reached the chat; after a tool call or
   answer text it fails and says why it was not retried. A streamed error shows its message instead of the whole event
   ([When the provider fails](docs/reference/guides/chat-assistant.md#when-the-provider-fails)).
+- The language engine refused every YAML anchor and alias as a syntax error (`an anchor (&name) is not read here`),
+  though the loaders read them, so a document that wrote a block once (`from: &amount`) and used it again
+  (`from: *amount`) was marked broken in the editor, in the GUI and by the MCP server's `validate_flow` while it ran.
+  An alias now reads as a copy of the block its anchor marks, as the loaders read it: what it brings in is checked under
+  the key it stands at, and a finding about it is marked on the alias. An alias inside the block its own anchor marks,
+  and aliases that repeat more than 100,000 values, are syntax errors. Each check reads the document once, where it read
+  it twice to find a key written twice in one block, and takes about half the time it did.
 - The language server painted every key as a `property` semantic token over the YAML grammar's colour, which most
   themes colour as a variable or not at all, and sent no tokens while a line was half typed, so a document's colours
   came and went in VS Code. It sends only an enum value its key allows. A YAML syntax error is marked on its whole line

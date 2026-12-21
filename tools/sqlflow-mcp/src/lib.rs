@@ -23,7 +23,7 @@ pub mod module;
 pub mod server;
 pub mod sql_format;
 
-pub use docs::{DocMeta, DocPage};
+pub use docs::{DocKind, DocMeta, DocPage, KeyContext, QueryIntent, YamlKey};
 pub use host::{run, McpHost};
 pub use links::{encode, GuiLinks, LinkRule};
 pub use modes::Mode;

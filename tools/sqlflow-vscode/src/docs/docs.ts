@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { McpServer } from '../mcp/mcpServer';
+import { DocumentedKey, KeyContext, pageForKeyOffline, pageIdOf } from './keyLookup';
 
 interface DocMeta {
     id: string;
@@ -10,7 +11,8 @@ interface DocMeta {
     type: string;
     summary?: string;
     keywords?: string[];
-    yamlPath?: string;
+    /** The keys the page documents, as `build_manifest.py` reads them from its `yamlPath`. */
+    yamlKeys?: DocumentedKey[];
     cliCommand?: string;
     /** Which corpus of the manifest a page belongs to: a wiki page's path starts at the wiki beside the reference. */
     corpus?: string;
@@ -29,8 +31,10 @@ const SEARCH_DELAY_MS = 200;
  * beside SQLFlow's) into the extension; this reads their manifests and opens pages
  * in VS Code's own markdown preview, so "Search Docs" and "Open Docs for Key" work
  * fully offline with no external renderer. A search is ranked by the MCP server's
- * `search_docs`, which reads the pages' text; without the server the list filters
- * on titles, summaries and keywords.
+ * `search_docs`, which reads the pages' text and what kind of answer the words ask
+ * for; without the server the list filters on titles, types and summaries. A key
+ * opens the page the server's `get_doc_by_yaml_path` gives for the document's own
+ * kind; without the server, the page whose documented key is the longest match.
  */
 export class Docs {
     private readonly docs: LocatedDoc[];
@@ -107,18 +111,18 @@ export class Docs {
         }
     }
 
-    /** Open the page whose `yamlPath` matches (exact, then longest prefix). */
-    async openForYamlPath(yamlPath: string): Promise<boolean> {
-        const exact = this.docs.find((d) => d.yamlPath === yamlPath);
-        const match =
-            exact ??
-            this.docs
-                .filter((d) => d.yamlPath && (yamlPath === d.yamlPath || yamlPath.startsWith(d.yamlPath + '.')))
-                .sort((a, b) => (b.yamlPath?.length ?? 0) - (a.yamlPath?.length ?? 0))[0];
-        if (!match) {
+    /** Open the page that documents a key, for the kind of document it is in. False when no page documents it. */
+    async openForYamlPath(keyPath: string, context: KeyContext): Promise<boolean> {
+        let id: string | undefined;
+        try {
+            id = pageIdOf(await this.mcp.text('get_doc_by_yaml_path', { yamlPath: keyPath, ...context }));
+        } catch {
+            id = pageForKeyOffline(this.docs, keyPath);
+        }
+        if (!id || !this.docs.some((doc) => doc.id === id)) {
             return false;
         }
-        await this.open(match.id);
+        await this.open(id);
         return true;
     }
 

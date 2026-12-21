@@ -162,7 +162,7 @@
         "write-back",
         "ef migrations"
       ],
-      "cliCommand": "sqlflow db <migrate|sync|status> [path] [--db <conn-ref>] [--create] [--repo name] [--repo-url url] [--connect]",
+      "cliCommand": "db",
       "related": [
         "concept-shadow-catalog",
         "concept-control-plane",
@@ -2381,6 +2381,11 @@
         "earlier gui content"
       ],
       "yamlPath": "aiContext",
+      "yamlKeys": [
+        {
+          "path": "aiContext"
+        }
+      ],
       "related": [
         "concept-semantic-layer",
         "concept-data-operations",
@@ -2468,6 +2473,14 @@
         "inactive"
       ],
       "yamlPath": "(root, flowType: batch)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "batch"
+          ]
+        }
+      ],
       "related": [
         "cli-run",
         "concept-lineage-graph-and-plan",
@@ -2541,6 +2554,11 @@
         "postgres"
       ],
       "yamlPath": "connections",
+      "yamlKeys": [
+        {
+          "path": "connections"
+        }
+      ],
       "related": [
         "concept-connections-and-secrets",
         "concept-environment-variables",
@@ -2605,6 +2623,14 @@
         "source.filter"
       ],
       "yamlPath": "(root, flowType: exp)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "exp"
+          ]
+        }
+      ],
       "related": [
         "flow-overview",
         "source-type-parquet",
@@ -2643,6 +2669,14 @@
         "maturitydays"
       ],
       "yamlPath": "(root, flowType: hc)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "hc"
+          ]
+        }
+      ],
       "related": [
         "cli-healthcheck",
         "concept-run-artifacts",
@@ -2678,6 +2712,23 @@
         "invokes"
       ],
       "yamlPath": "preProcess / postProcess / desiredIndexes / preInvoke / postInvoke",
+      "yamlKeys": [
+        {
+          "path": "preProcess"
+        },
+        {
+          "path": "postProcess"
+        },
+        {
+          "path": "desiredIndexes"
+        },
+        {
+          "path": "preInvoke"
+        },
+        {
+          "path": "postInvoke"
+        }
+      ],
       "related": [
         "flow-sql-modules",
         "flow-inv",
@@ -2721,6 +2772,11 @@
         "incrementalafterdate"
       ],
       "yamlPath": "incremental",
+      "yamlKeys": [
+        {
+          "path": "incremental"
+        }
+      ],
       "related": [
         "concept-file-discovery-and-lifecycle",
         "guide-incremental-and-backfill",
@@ -2758,6 +2814,14 @@
         "sysalias"
       ],
       "yamlPath": "(root, flowType: ing)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "ing"
+          ]
+        }
+      ],
       "related": [
         "flow-sql-modules",
         "flow-ing-load",
@@ -2794,6 +2858,32 @@
         "datasetcolumn"
       ],
       "yamlPath": "load / matchKeys / change / systemColumns (flowType: ing)",
+      "yamlKeys": [
+        {
+          "path": "load",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "matchKeys",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "change",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "systemColumns",
+          "flowTypes": [
+            "ing"
+          ]
+        }
+      ],
       "related": [
         "concept-upsert-and-change-detection",
         "flow-ing",
@@ -2840,6 +2930,14 @@
         "run settings"
       ],
       "yamlPath": "matchKeys.thresholdPercent (flowType: ing)",
+      "yamlKeys": [
+        {
+          "path": "matchKeys.thresholdPercent",
+          "flowTypes": [
+            "ing"
+          ]
+        }
+      ],
       "related": [
         "flow-ing-load",
         "concept-upsert-and-change-detection",
@@ -2879,6 +2977,26 @@
         "keycolumns"
       ],
       "yamlPath": "assertions / surrogateKeys / virtualColumns (flowType: ing)",
+      "yamlKeys": [
+        {
+          "path": "assertions",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "surrogateKeys",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "virtualColumns",
+          "flowTypes": [
+            "ing"
+          ]
+        }
+      ],
       "related": [
         "flow-ing",
         "concept-shadow-catalog",
@@ -2917,6 +3035,26 @@
         "backfill"
       ],
       "yamlPath": "schema / incremental / initLoad (flowType: ing)",
+      "yamlKeys": [
+        {
+          "path": "schema",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "incremental",
+          "flowTypes": [
+            "ing"
+          ]
+        },
+        {
+          "path": "initLoad",
+          "flowTypes": [
+            "ing"
+          ]
+        }
+      ],
       "related": [
         "concept-schema-evolution",
         "concept-ingestion-run-pipeline",
@@ -2958,6 +3096,14 @@
         "trackedcolumns"
       ],
       "yamlPath": "versioning (flowType: ing)",
+      "yamlKeys": [
+        {
+          "path": "versioning",
+          "flowTypes": [
+            "ing"
+          ]
+        }
+      ],
       "related": [
         "flow-ing-load",
         "concept-upsert-and-change-detection"
@@ -2991,6 +3137,20 @@
         "serviceprincipal"
       ],
       "yamlPath": "(root, flowType: inv) / invokes",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "inv"
+          ]
+        },
+        {
+          "path": "invokes",
+          "flowTypes": [
+            "inv"
+          ]
+        }
+      ],
       "related": [
         "flow-overview",
         "flow-service-principals",
@@ -3037,6 +3197,14 @@
         "origin"
       ],
       "yamlPath": "(root, flowType: lin)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "lin"
+          ]
+        }
+      ],
       "related": [
         "flow-lin-columns",
         "concept-described-lineage",
@@ -3077,6 +3245,11 @@
         "flowtype lin"
       ],
       "yamlPath": "writes[].columns",
+      "yamlKeys": [
+        {
+          "path": "writes[].columns"
+        }
+      ],
       "related": [
         "flow-lin",
         "concept-described-lineage",
@@ -3114,6 +3287,11 @@
         "sqlbulkcopy"
       ],
       "yamlPath": "load",
+      "yamlKeys": [
+        {
+          "path": "load"
+        }
+      ],
       "related": [
         "flow-schema",
         "flow-hooks",
@@ -3203,6 +3381,14 @@
         "dashboard"
       ],
       "yamlPath": "(root, flowType: rpt)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "rpt"
+          ]
+        }
+      ],
       "related": [
         "flow-rpt-views",
         "concept-reports",
@@ -3261,6 +3447,11 @@
         "flowtype rpt"
       ],
       "yamlPath": "queries.<query>.show",
+      "yamlKeys": [
+        {
+          "path": "queries.<query>.show"
+        }
+      ],
       "related": [
         "flow-rpt",
         "concept-reports",
@@ -3292,6 +3483,14 @@
         "chat with data"
       ],
       "yamlPath": "(root, flowType: sch)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "sch"
+          ]
+        }
+      ],
       "related": [
         "flow-overview",
         "flow-schedule",
@@ -3351,6 +3550,11 @@
         "schedule plan"
       ],
       "yamlPath": "schedule",
+      "yamlKeys": [
+        {
+          "path": "schedule"
+        }
+      ],
       "related": [
         "concept-run-inputs",
         "concept-control-plane",
@@ -3404,6 +3608,11 @@
         "schema drift"
       ],
       "yamlPath": "schema",
+      "yamlKeys": [
+        {
+          "path": "schema"
+        }
+      ],
       "related": [
         "concept-schema-evolution",
         "flow-load",
@@ -3438,6 +3647,14 @@
         "ddl comparison"
       ],
       "yamlPath": "(root, flowType: scm)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "scm"
+          ]
+        }
+      ],
       "related": [
         "flow-overview",
         "flow-schedule",
@@ -3479,6 +3696,11 @@
         "automationaccountname"
       ],
       "yamlPath": "servicePrincipals",
+      "yamlKeys": [
+        {
+          "path": "servicePrincipals"
+        }
+      ],
       "related": [
         "flow-inv",
         "cli-auth",
@@ -3538,6 +3760,11 @@
         "defaultcoldatatype"
       ],
       "yamlPath": "source",
+      "yamlKeys": [
+        {
+          "path": "source"
+        }
+      ],
       "related": [
         "source-type-csv",
         "source-type-json",
@@ -3570,6 +3797,14 @@
         "onerrorresume"
       ],
       "yamlPath": "(root, flowType: sp)",
+      "yamlKeys": [
+        {
+          "path": "",
+          "flowTypes": [
+            "sp"
+          ]
+        }
+      ],
       "related": [
         "flow-sql-modules",
         "flow-overview",
@@ -3608,6 +3843,11 @@
         "quoted_identifier"
       ],
       "yamlPath": "sqlModules",
+      "yamlKeys": [
+        {
+          "path": "sqlModules"
+        }
+      ],
       "related": [
         "flow-hooks",
         "flow-ing",
@@ -3679,6 +3919,11 @@
         "schema registration"
       ],
       "yamlPath": "subscribers",
+      "yamlKeys": [
+        {
+          "path": "subscribers"
+        }
+      ],
       "related": [
         "flow-sch",
         "concept-lineage-graph-and-plan",
@@ -3723,6 +3968,11 @@
         "sql server target"
       ],
       "yamlPath": "target",
+      "yamlKeys": [
+        {
+          "path": "target"
+        }
+      ],
       "related": [
         "flow-source",
         "concept-connections-and-secrets",
@@ -3762,6 +4012,11 @@
         "excludefromview"
       ],
       "yamlPath": "transform",
+      "yamlKeys": [
+        {
+          "path": "transform"
+        }
+      ],
       "related": [
         "concept-type-inference",
         "concept-pre-ingestion-transform",
@@ -4651,7 +4906,15 @@
         "hashkey",
         "provenance"
       ],
-      "yamlPath": "source.options",
+      "yamlPath": "source.options (type: csv)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "csv"
+          ]
+        }
+      ],
       "related": [
         "flow-source",
         "concept-file-source-pipeline",
@@ -4689,6 +4952,14 @@
         "retry-after"
       ],
       "yamlPath": "source.options (type: dataverse)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "dataverse"
+          ]
+        }
+      ],
       "related": [
         "flow-source",
         "flow-incremental",
@@ -4726,6 +4997,15 @@
         "hive partitioning"
       ],
       "yamlPath": "source.options (type: duckdb|delta)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "duckdb",
+            "delta"
+          ]
+        }
+      ],
       "related": [
         "cli-auth",
         "source-type-parquet",
@@ -4762,6 +5042,16 @@
         "pathaliases"
       ],
       "yamlPath": "source.options (type: json|jsonl|ndjson)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "json",
+            "jsonl",
+            "ndjson"
+          ]
+        }
+      ],
       "related": [
         "concept-json-xml-flattening",
         "concept-file-discovery-and-lifecycle",
@@ -4799,6 +5089,15 @@
         "partitionlist"
       ],
       "yamlPath": "source.options (type: parquet|prq)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "parquet",
+            "prq"
+          ]
+        }
+      ],
       "related": [
         "source-type-duckdb",
         "flow-source",
@@ -4833,6 +5132,15 @@
         "workbook"
       ],
       "yamlPath": "source.options (type: xls|xlsx)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "xls",
+            "xlsx"
+          ]
+        }
+      ],
       "related": [
         "flow-source",
         "source-type-csv",
@@ -4869,6 +5177,14 @@
         "explodepaths"
       ],
       "yamlPath": "source.options (type: xml)",
+      "yamlKeys": [
+        {
+          "path": "source.options",
+          "sourceTypes": [
+            "xml"
+          ]
+        }
+      ],
       "related": [
         "concept-json-xml-flattening",
         "concept-file-discovery-and-lifecycle",
@@ -5341,6 +5657,45 @@
         "src/SqlFlow.Node/NodeTraceFeed.cs",
         "src/SqlFlow.ControlPlane/Dispatch/NodeProtocolEndpoints.cs",
         "src/SqlFlow.ControlPlane/Dispatch/DispatchService.cs"
+      ]
+    },
+    {
+      "id": "wiki-doc-search-ranks-by-the-answer-asked-for",
+      "corpus": "wiki",
+      "path": "decisions/doc-search-ranks-by-the-answer-asked-for.md",
+      "title": "The documentation search ranks by the kind of answer a question asks for",
+      "type": "decision",
+      "summary": "Why search_docs reads a question's intent as well as its words, weighs a page by its type's kind, ranks a stemmed BM25 over page text, and why a key's page d...",
+      "keywords": [
+        "search_docs",
+        "documentation search",
+        "doc search ranking",
+        "query intent",
+        "intent",
+        "page kind",
+        "BM25",
+        "stemming",
+        "keyword phrases",
+        "typo correction",
+        "get_doc_by_yaml_path",
+        "yamlKeys",
+        "yamlPath grammar",
+        "Open Docs for Key",
+        "thread safety"
+      ],
+      "related": [
+        "wiki-the-mcp-server-is-the-assistants-one-definition"
+      ],
+      "sourceRefs": [
+        "tools/sqlflow-mcp/src/docs.rs",
+        "tools/sqlflow-mcp/src/docs/query.rs",
+        "tools/sqlflow-mcp/src/docs/rank.rs",
+        "tools/sqlflow-mcp/src/server.rs",
+        "tools/sqlflow-mcp/tests/search_ranking.rs",
+        "tools/sqlflow-mcp/tests/host_module.rs",
+        "docs/reference/build_manifest.py",
+        "tools/sqlflow-vscode/src/docs/docs.ts",
+        "tools/sqlflow-vscode/src/docs/keyLookup.ts"
       ]
     },
     {
@@ -6412,7 +6767,8 @@
         "wiki-assistant-tool-sets-by-question",
         "wiki-semantic-layer-is-the-allow-list",
         "wiki-diagrams-drawn-from-mermaid",
-        "wiki-ai-clients-start-nothing-destructive"
+        "wiki-ai-clients-start-nothing-destructive",
+        "wiki-doc-search-ranks-by-the-answer-asked-for"
       ],
       "sourceRefs": [
         "tools/sqlflow-mcp/src/modes.rs",

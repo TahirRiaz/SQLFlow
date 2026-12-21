@@ -52,7 +52,8 @@ related:
   - wiki-semantic-layer-is-the-allow-list
   - wiki-diagrams-drawn-from-mermaid
   - wiki-ai-clients-start-nothing-destructive
-updated: 2026-12-11
+  - wiki-doc-search-ranks-by-the-answer-asked-for
+updated: 2026-12-21
 ---
 
 # The MCP server is the assistant's one definition

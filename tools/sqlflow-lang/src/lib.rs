@@ -13,6 +13,7 @@ pub mod document;
 pub mod features;
 pub mod placement;
 pub mod text;
+pub mod yaml;
 
 pub use document::FlowDocument;
 pub use text::{LineIndex, Position, Range};

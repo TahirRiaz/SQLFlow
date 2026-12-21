@@ -546,3 +546,11 @@ Sources: SQL Server's deadlock graphs over the catalog suites, each statement's 
 Updated [ignored-yaml-keys](incidents/ignored-yaml-keys.md): a reader option whose value does not parse is told like one no
 reader reads. What a sync locks is said where it is written (`CatalogSync`): its own rows by a seek, the shared objects for
 update in one order, and the work on the whole estate after the commit.
+
+## [2026-12-21] ingest | The documentation search ranks by the kind of answer asked for
+
+Sources: a replica of the old scorer run over a product's composed corpus and SQLFlow's own, the question sets of the MCP
+server's tests, and the ranking as built. New [doc-search-ranks-by-the-answer-asked-for](decisions/doc-search-ranks-by-the-answer-asked-for.md):
+why a question's intent weighs a page's kind, why a stemmed BM25 over page text with no model call, why keywords carry the
+vocabulary, and why a key's page depends on the document's kind. What the tools do is in the reference README's manifest
+section; `yamlPath`'s grammar is in its frontmatter section.

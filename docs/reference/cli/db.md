@@ -12,7 +12,7 @@ keywords:
   - repo
   - write-back
   - ef migrations
-cliCommand: "sqlflow db <migrate|sync|status> [path] [--db <conn-ref>] [--create] [--repo name] [--repo-url url] [--connect]"
+cliCommand: db
 related:
   - concept-shadow-catalog
   - concept-control-plane

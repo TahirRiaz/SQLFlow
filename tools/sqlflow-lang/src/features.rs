@@ -1017,11 +1017,14 @@ fn enum_ok(entry: &KeyEntry, value: &str, allowed: &[String]) -> bool {
 /// A document with a syntax error is coloured above the error, from the index of
 /// those lines alone (FlowDocument::is_complete), so the colours do not come and
 /// go while a line is being typed.
+///
+/// What an alias brings in is coloured where it is written, at its anchor; the
+/// alias itself is the value of its key.
 pub fn semantic_tokens(doc: &FlowDocument) -> Vec<SemanticToken> {
     let census = Census::for_document(doc);
     let mut out = Vec::new();
 
-    for loc in &doc.locations {
+    for loc in doc.locations.iter().filter(|loc| !loc.aliased) {
         if let Some(key_range) = loc.key_range {
             let kind = match census.resolve(&loc.path) {
                 Resolution::Unknown => SemanticTokenKind::UnknownKey,
@@ -1057,9 +1060,10 @@ pub fn semantic_tokens(doc: &FlowDocument) -> Vec<SemanticToken> {
 // --- Document symbols ------------------------------------------------------
 
 pub fn document_symbols(doc: &FlowDocument) -> Vec<DocumentSymbol> {
-    // Rebuild a tree from the flat, document-ordered location list.
+    // Rebuild a tree from the flat, document-ordered location list. The outline is of the text as written, so what an
+    // alias brings in is listed at its anchor and not again at the alias.
     let mut roots: Vec<DocumentSymbol> = Vec::new();
-    for loc in &doc.locations {
+    for loc in doc.locations.iter().filter(|loc| !loc.aliased) {
         let Some(key_range) = loc.key_range else {
             continue; // list scalar elements are not shown as symbols
         };
@@ -1992,6 +1996,45 @@ name: w
         let ing = "flowType: ing\nname: i\nsource:\n  connection: ${env:SRC}\n  object: Db.dbo.T\ntarget:\n  connection: ${env:DW}\n  provider: PROVIDER\n  object: Db.dbo.T\n";
         assert_eq!(enum_codes(&ing.replace("PROVIDER", "sqlserver")), 0);
         assert_eq!(enum_codes(&ing.replace("PROVIDER", "postgres")), 1);
+    }
+
+    #[test]
+    fn anchors_and_aliases_are_read_as_the_loader_reads_them() {
+        // A block written once and used again: the alias reads as the anchored block, so the flow is complete.
+        let src = "name: demo\nsource: &shared\n  type: csv\n  location: ./data\nother: *shared\n";
+        let found = codes(src);
+        assert!(!found.iter().any(|(_, c)| c == "flow-parse"), "{found:?}");
+
+        // What the alias brings in is checked where it stands: a key the block may hold under source is not one target
+        // takes, and the finding is on the alias, while the block at its anchor is clean.
+        let src = FILE_FLOW.replace("source:\n", "source: &src\n").replace("target:\n  connection: ${env:DB}\n  schema: dbo\n  table: demo\n", "target: *src\n");
+        let doc = FlowDocument::parse(&src);
+        assert!(doc.parse_error.is_none(), "{:?}", doc.parse_error);
+        let alias = src.find("*src").unwrap();
+        let unknown: Vec<_> = diagnostics(&doc).into_iter().filter(|d| d.code.as_deref() == Some("flow-unknown-key") || d.code.as_deref() == Some("flow-misplaced-key")).collect();
+        assert!(!unknown.is_empty());
+        assert!(unknown.iter().all(|d| d.range == doc.line_index.range_of(alias, alias + 4)), "{unknown:?}");
+
+        // The text is coloured and outlined as written: nothing twice, nothing on the alias but its key's value.
+        let tokens = semantic_tokens(&doc);
+        assert!(tokens.windows(2).all(|w| w[0].range.start != w[1].range.start), "{tokens:?}");
+        let symbols = document_symbols(&doc);
+        let target = symbols.iter().find(|s| s.name == "target").expect("target is outlined");
+        assert!(target.children.is_empty(), "{target:?}");
+        let source = symbols.iter().find(|s| s.name == "source").expect("source is outlined");
+        assert_eq!(source.children.len(), 2);
+
+        // An anchor (&name) on a value of a known key is read, not refused.
+        assert!(!codes("name: &n demo\nsource:\n  type: csv\n").iter().any(|(_, c)| c == "flow-parse"));
+    }
+
+    #[test]
+    fn an_alias_that_would_hold_itself_is_a_syntax_error_on_its_line() {
+        let src = "name: demo\nsource: &s\n  type: csv\n  again: *s\n";
+        let doc = FlowDocument::parse(src);
+        let error = doc.parse_error.as_ref().expect("refused");
+        assert_eq!(error.range.start.line, 3);
+        assert!(error.message.contains("inside the block its anchor (&name) marks"), "{}", error.message);
     }
 
     #[test]
